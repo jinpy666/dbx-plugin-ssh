@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Eye, EyeOff, RefreshCw, X } from "@lucide/vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import MonitorCard, { GROUP_COLOR_PALETTE, groupColorIndex } from "./MonitorCard.vue";
+import MonitorGroupManager from "./MonitorGroupManager.vue";
 import { workbenchMessage } from "../lib/i18n";
 import { pluginStore } from "../lib/pluginStore";
 import { useMonitorPanel } from "../composables/useMonitorPanel";
@@ -85,8 +86,10 @@ onBeforeUnmount(() => {
 const FILTER_KEYS = MONITOR_FILTER_KEYS;
 const REFRESH_OPTIONS = MONITOR_REFRESH_OPTIONS;
 
-// 分组管理浮层（新建/成员分节/全选三态）下沉 useMonitorGroupManager。
-const { groupManagerOpen, draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSection } = useMonitorGroupManager({
+// 分组管理浮层（新建/成员分节/全选三态）下沉 useMonitorGroupManager：浮层
+// 本体 MonitorGroupManager.vue 自持编辑态；父层只保留开合开关（打开时自动
+// 选中首个自建组的 watch 也在这里，浮层 tab 与内容区共用同一 activeTab）。
+const { groupManagerOpen } = useMonitorGroupManager({
   t,
   pluginGroups,
   treeGroups,

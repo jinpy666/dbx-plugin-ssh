@@ -19,6 +19,7 @@ import type { EditorConfig, KnownEditor, ResolvedEditor } from "../lib/editorRul
 import { canEditBytes, hexDump, PREVIEW_MAX_BYTES, READ_MAX_BYTES, SUDO_READ_MAX_BYTES } from "../lib/preview";
 import { resolvePreview, type PreviewResolution } from "../lib/previewResolver";
 import { useChunkedPreview, type PreviewMode } from "../composables/useChunkedPreview";
+import FileOpenWithMenu from "./FileOpenWithMenu.vue";
 import FileViewerPreview from "./FileViewerPreview.vue";
 import MarkdownRender from "./MarkdownRender.vue";
 import PreviewHeader from "./PreviewHeader.vue";

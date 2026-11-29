@@ -436,3 +436,71 @@ describe("SettingsDialog Ctrl+F 发送到远端（issue #332）", () => {
     wrapper.unmount();
   });
 });
+
+// 设置分类检索（新特性）：导航顶部搜索框按本地化分类名/id/labelKey 过滤，
+// 空白分词 AND、保持导航原序；输入即切到首个命中分类，清空不改当前分类。
+// 纯函数语义在 lib/settingsSearch.spec.ts；这里锁定与导航/会话级门控的联动。
+describe("SettingsDialog 设置分类检索", () => {
+  function typeQuery(value: string) {
+    const input = document.body.querySelector<HTMLInputElement>("[data-test='settings-nav-search']")!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  const activeNavLabel = () =>
+    document.body.querySelector(".settings-nav-item[data-state='active']")?.textContent?.trim() ?? null;
+
+  it("filters the nav by id, switches to the first hit, and restores on clear", async () => {
+    installInvoke(SSH_SETTINGS_META);
+    const wrapper = mountSettings("sess-1");
+    await openDialog(wrapper);
+
+    const allLabels = navLabels();
+    expect(allLabels).toHaveLength(13);
+    const before = activeNavLabel();
+
+    // 分类 id 命中：只有 MCP 服务的 labelKey 含 "mcp"。
+    typeQuery("mcp");
+    await flushPromises();
+    expect(navLabels()).toHaveLength(1);
+    expect(navLabels()[0]).toContain("MCP");
+    // 命中唯一分类后自动切过去。
+    expect(activeNavLabel()).toBe(navLabels()[0]);
+    expect(activeNavLabel()).not.toBe(before);
+
+    // 清空：导航恢复原序，当前分类保持（不跳回原分类）。
+    document.body.querySelector<HTMLButtonElement>("[data-test='settings-nav-search-clear']")!.click();
+    await flushPromises();
+    expect(navLabels()).toEqual(allLabels);
+    expect(activeNavLabel()).toBe(allLabels.find((label) => label.includes("MCP")));
+    wrapper.unmount();
+  });
+
+  it("shows a no-match hint and keeps the local-session gating ahead of search", async () => {
+    installInvoke(null);
+    const wrapper = mountSettings(undefined);
+    await openDialog(wrapper);
+
+    const localLabels = navLabels();
+    expect(localLabels).toHaveLength(11);
+    const before = activeNavLabel();
+
+    // 会话级门控先于检索：本地终端下 sudo 分类被过滤 → 搜 "sudo" 无命中。
+    typeQuery("sudo");
+    await flushPromises();
+    expect(navLabels()).toEqual([]);
+    expect(document.body.querySelector("[data-test='settings-nav-no-match']")).not.toBeNull();
+
+    // 清空后回到原分类（无命中不改当前分类）。
+    document.body.querySelector<HTMLButtonElement>("[data-test='settings-nav-search-clear']")!.click();
+    await flushPromises();
+    expect(navLabels()).toEqual(localLabels);
+    expect(activeNavLabel()).toBe(before);
+
+    // 无关词同样无命中。
+    typeQuery("不存在的分类");
+    await flushPromises();
+    expect(navLabels()).toEqual([]);
+    wrapper.unmount();
+  });
+});

@@ -250,3 +250,101 @@ describe("MonitorPanel", () => {
     mounted.wrapper.unmount();
   });
 });
+
+// 卡片检索（新特性）：多主机场按名称/类型/分组定位；空白分词 AND、标识字段
+// 子序列模糊，全本地过滤。这里锁定「过滤 → 清空恢复 → 无命中空态」链路
+// （纯函数语义在 lib/monitorSearch.spec.ts）。
+describe("MonitorPanel 卡片检索", () => {
+  const rows = [
+    connectionRow("c1", { name: "Production DB", groupName: "prod" }),
+    connectionRow("c2", { name: "staging-db-01", groupName: "stage" }),
+    connectionRow("c3", { name: "cache" }),
+  ];
+  const cardNames = (wrapper: VueWrapper) => wrapper.findAll(".monitor-card-name").map((node) => node.text());
+
+  it("filters by name/type/group, matches fuzzy subsequences, and clears", async () => {
+    const mounted = await mountPanel({ rows });
+    const search = mounted.wrapper.find("[data-testid='monitor-search']");
+    expect(cardNames(mounted.wrapper)).toEqual(["Production DB", "staging-db-01", "cache"]);
+
+    // 名称子串 + 分组名同词命中。
+    await search.setValue("prod");
+    expect(cardNames(mounted.wrapper)).toEqual(["Production DB"]);
+
+    // 空白分词 AND：两个词都得命中（名称内）。
+    await search.setValue("staging db");
+    expect(cardNames(mounted.wrapper)).toEqual(["staging-db-01"]);
+
+    // 子序列模糊："sgdb" 命中 "staging-db-01"。
+    await search.setValue("sgdb");
+    expect(cardNames(mounted.wrapper)).toEqual(["staging-db-01"]);
+
+    // 命中最后一个卡片（名称子串）。
+    await search.setValue("cache");
+    expect(cardNames(mounted.wrapper)).toEqual(["cache"]);
+
+    // 清空按钮恢复全量并复位输入框。
+    await mounted.wrapper.find("[data-testid='monitor-search-clear']").trigger("click");
+    expect((search.element as HTMLInputElement).value).toBe("");
+    expect(cardNames(mounted.wrapper)).toEqual(["Production DB", "staging-db-01", "cache"]);
+    mounted.wrapper.unmount();
+  });
+
+  it("shows the search-specific empty state instead of the empty-group copy", async () => {
+    const mounted = await mountPanel({ rows });
+    await mounted.wrapper.find("[data-testid='monitor-search']").setValue("zzz");
+    expect(mounted.wrapper.findAll("article")).toHaveLength(0);
+    expect(mounted.wrapper.find("[data-testid='monitor-empty-group']").exists()).toBe(false);
+    const empty = mounted.wrapper.find("[data-testid='monitor-no-match']");
+    expect(empty.exists()).toBe(true);
+    expect(empty.text()).toBe("No hosts match the search");
+    mounted.wrapper.unmount();
+  });
+
+  it("combines the search query with the status filter", async () => {
+    const mounted = await mountPanel({
+      rows,
+      samples: { c1: snapshot("live", [sample(10)]), c2: snapshot("failed", [sample(20)]) },
+    });
+    await mounted.wrapper.find("[data-testid='monitor-filter-issues']").trigger("click");
+    await mounted.wrapper.find("[data-testid='monitor-search']").setValue("db");
+    // 状态筛 issues 只留 failed/unsupported，检索再按名称过滤。
+    expect(mounted.wrapper.findAll("article").map((card) => card.attributes("data-connection-id"))).toEqual(["c2"]);
+    mounted.wrapper.unmount();
+  });
+
+  // 回归：分组管理浮层外抽成 MonitorGroupManager.vue 后父模板必须保持组件
+  // 导入（曾漏 import → 浮层永久不渲染、无任何既有用例报警）。
+  it("opens the extracted group-manager overlay and creates a group", async () => {
+    const mounted = await mountPanel({ rows });
+    expect(mounted.wrapper.find("[data-testid='monitor-group-manager']").exists()).toBe(false);
+
+    await mounted.wrapper.find("[data-testid='monitor-group-manage']").trigger("click");
+    const manager = mounted.wrapper.find("[data-testid='monitor-group-manager']");
+    expect(manager.exists()).toBe(true);
+
+    await manager.find(".monitor-group-new input").setValue("Ops");
+    await manager.find(".monitor-group-new").trigger("submit");
+    await flushPromises();
+    expect(mounted.wrapper.findAll(".monitor-group-row")).toHaveLength(1);
+    // 新建后自动选中该组 tab。
+    expect(mounted.wrapper.find(".monitor-tab.is-active").text()).toContain("Ops");
+
+    await mounted.wrapper.find("[data-testid='monitor-group-close']").trigger("click");
+    expect(mounted.wrapper.find("[data-testid='monitor-group-manager']").exists()).toBe(false);
+    mounted.wrapper.unmount();
+  });
+
+  it("auto-selects the first configured group when the manager opens", async () => {
+    pluginStore.setItem(
+      MONITOR_GROUPS_KEY,
+      JSON.stringify({ groups: [{ id: "g1", name: "Prod", color: "", connectionIds: ["c1"] }] }),
+    );
+    const mounted = await mountPanel({ rows: [connectionRow("c1")] });
+    await mounted.wrapper.find("[data-testid='monitor-group-manage']").trigger("click");
+    await flushPromises();
+    // 浮层打开 → 编辑目标自动切到首个自建组（成员区依赖它）。
+    expect(mounted.wrapper.find(".monitor-tab.is-active").text()).toContain("Prod");
+    mounted.wrapper.unmount();
+  });
+});

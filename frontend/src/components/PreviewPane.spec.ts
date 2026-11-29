@@ -347,6 +347,8 @@ describe("PreviewPane large file gate", () => {
     await vi.waitFor(() => expect(wrapper!.find("[data-test=preview-large]").exists()).toBe(true), { timeout: 4000 });
     const notice = wrapper.get("[data-test=preview-large]");
     expect(notice.text()).toContain("previewDialog.largeFileNotice");
+    // 回归：FileOpenWithMenu 在父模板里必须已导入（曾漏 import → 入口静默消失）。
+    expect(notice.find("[data-test=preview-open-with]").exists()).toBe(true);
     // 门禁阶段不发起任何分块读取。
     expect(calls.some((item) => item.method === "sftp/read")).toBe(false);
     // 下载出口直接交给 App 的既有下载链。
@@ -526,6 +528,8 @@ describe("PreviewPane chunked loading (sftp/read)", () => {
     await flush(12);
     const overCap = pane.get("[data-test=overcap]");
     expect(overCap.text()).toContain("previewDialog.overCap");
+    // 同 large gate：下载旁仍有「打开方式」入口。
+    expect(overCap.find("[data-test=preview-open-with]").exists()).toBe(true);
     expect(pane.findComponent({ name: "FileViewerPreview" }).exists()).toBe(false);
     await overCap.get("button").trigger("click");
     expect(pane.emitted("download")).toEqual([["/docs/big.pdf"]]);
