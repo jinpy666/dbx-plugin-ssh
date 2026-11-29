@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // DockerStatsBar（B2）：容器指标汇总条——CPU / 内存 / 网络速率 / 块 IO / PIDs。
-// 只渲染 props（快照由 DockerPanel 经 useDockerStats 轮询），无 RPC、无状态。
+// 只渲染 props（快照由 DockerWindow 经 useDockerStats 轮询），无 RPC、无状态。
 // 数据不可用（旧 sidecar、CLI 缺失、daemon 拒绝）时退回一行提示而不是占位空条。
 import { computed } from "vue";
 import {

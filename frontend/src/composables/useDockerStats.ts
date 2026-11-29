@@ -5,7 +5,7 @@
  * 用上一次快照在本机补算（`resolveDockerRates`）。
  *
  * 触发器契约与既有组合式一致：`containerIds` / `params` / `enabled` 是
- * getter（DockerPanel 每次刷新列表后自动换绑），组件只读返回的 ref。
+ * getter（DockerWindow 每次刷新列表后自动换绑），组件只读返回的 ref。
  * 方法不存在（旧 sidecar）会走 error 分支就地提示，不做静默探测。
  */
 

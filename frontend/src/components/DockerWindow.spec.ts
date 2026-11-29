@@ -1,0 +1,204 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import DockerWindow from "./DockerWindow.vue";
+import { DOCKER_ENGINE_STORE_KEY } from "../lib/dockerEngine";
+import { pluginStore } from "../lib/pluginStore";
+
+// Docker 独立浮窗：列表 + 详情分栏、首轮自动打开日志、行点击/行菜单换页签、
+// 分栏拖拽/键盘、详情收起与目标切换重载。日志/文件/终端页签以 stub 替换
+// （它们的生命周期由各自 composable 覆盖），这里锁浮窗编排与呈现契约。
+
+const t = (key: string, values?: Record<string, string | number>) =>
+  values ? `${key}|${JSON.stringify(values)}` : key;
+
+function row(overrides: Record<string, string> = {}) {
+  return {
+    id: "3f2a1b4c5d6e",
+    name: "web-1",
+    image: "nginx:1.27",
+    state: "running",
+    status: "Up 2 hours",
+    ports: "0.0.0.0:8080->80/tcp",
+    createdAt: "2026-11-20",
+    ...overrides,
+  };
+}
+
+const RUNNING = row();
+const STOPPED = row({ id: "9c8b7a6f5e4d", name: "db-1", image: "postgres:16", state: "exited", status: "Exited (0) 1h ago", ports: "" });
+const OTHER = row({ id: "112233aabbcc", name: "cache", image: "redis:7", state: "paused", status: "Paused", ports: "6379/tcp" });
+
+const stubs = {
+  DockerLogsPane: {
+    name: "DockerLogsPane",
+    props: ["active", "target", "text", "tail"],
+    template: `<div class="logs-stub" :data-active="String(active)" :data-target="target.id" :data-tail="tail">{{ text }}</div>`,
+  },
+  DockerFilesPane: {
+    name: "DockerFilesPane",
+    props: ["target"],
+    template: `<div class="files-stub" :data-target="target.id" />`,
+  },
+  DockerTerminalPane: {
+    name: "DockerTerminalPane",
+    props: ["target", "active"],
+    template: `<div class="terminal-stub" :data-target="target.id" :data-active="String(active)" />`,
+  },
+  DockerStatsBar: {
+    name: "DockerStatsBar",
+    props: ["snapshot"],
+    template: `<div class="stats-stub" :data-count="snapshot.stats.length" />`,
+  },
+};
+
+interface MountOptions {
+  containers?: Array<ReturnType<typeof row>>;
+  available?: boolean;
+}
+
+function mountWindow(options: MountOptions = {}) {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const lists: Record<string, Array<ReturnType<typeof row>>> = {
+    "s1": options.containers ?? [STOPPED, RUNNING],
+    "s2": [OTHER],
+  };
+  vi.stubGlobal("dbxPlugin", {
+    invoke: async (method: string, params: Record<string, unknown> = {}) => {
+      calls.push({ method, params });
+      if (method === "docker/list") {
+        const available = options.available ?? true;
+        return { available, needsSudo: false, containers: available ? lists[String(params.sessionId ?? "s1")] ?? [] : [] };
+      }
+      if (method === "docker/logs") return { logs: "hello-log", container: { id: "x", name: "web-1", image: "nginx", status: "Up", running: true, startedAt: "", health: null, restartPolicy: "no" } };
+      if (method === "docker/stats") return { available: false, needsSudo: false, sampledAt: 0, stats: [] };
+      if (method === "docker/action") return { success: true, output: "" };
+      throw new Error(`Unexpected host call: ${method}`);
+    },
+    onEvent: () => () => undefined,
+    onBinary: () => () => undefined,
+  });
+  const wrapper = mount(DockerWindow, {
+    attachTo: document.body,
+    props: { t, sessionId: "s1", connectionId: "conn-1", targetMode: "ssh" },
+    global: { stubs },
+  });
+  return { wrapper, calls };
+}
+
+const detailName = (wrapper: ReturnType<typeof mountWindow>["wrapper"]) =>
+  wrapper.find(".docker-detail-name").text();
+const activeTab = (wrapper: ReturnType<typeof mountWindow>["wrapper"]) =>
+  wrapper.find(".docker-detail-tab.is-active").attributes("data-test");
+
+beforeEach(() => {
+  pluginStore.removeItem(DOCKER_ENGINE_STORE_KEY);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  pluginStore.removeItem(DOCKER_ENGINE_STORE_KEY);
+  document.body.innerHTML = "";
+});
+
+describe("DockerWindow layout", () => {
+  it("auto-opens the first running container on the logs tab", async () => {
+    const { wrapper, calls } = mountWindow();
+    await flushPromises();
+
+    // 列表第一行是 exited，自动打开应优先 running。
+    expect(detailName(wrapper)).toBe("web-1");
+    expect(activeTab(wrapper)).toBe("docker-detail-tab-logs");
+    expect(wrapper.find(".logs-stub").attributes("data-active")).toBe("true");
+    expect(wrapper.find(".docker-row--selected").text()).toContain("web-1");
+    const logs = calls.find((call) => call.method === "docker/logs")!;
+    expect(logs.params).toMatchObject({ containerId: RUNNING.id, sessionId: "s1", tail: 200 });
+    expect(wrapper.find(".logs-stub").text()).toBe("hello-log");
+    wrapper.unmount();
+  });
+
+  it("switches containers without leaving the current tab", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.find("[data-test='docker-detail-tab-files']").trigger("click");
+    await flushPromises();
+
+    await wrapper.findAll(".docker-row")[0]!.trigger("click");
+    await flushPromises();
+    expect(detailName(wrapper)).toBe("db-1");
+    expect(activeTab(wrapper)).toBe("docker-detail-tab-files");
+    expect(wrapper.find(".files-stub").attributes("data-target")).toBe(STOPPED.id);
+    wrapper.unmount();
+  });
+
+  it("opens a tab directly from the row menu", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.findAll(".docker-row-trigger")[0]!.trigger("click");
+    await flushPromises();
+    const items = [...document.body.querySelectorAll<HTMLButtonElement>(".docker-row-menu-item")];
+    items.find((item) => item.textContent?.includes("docker.actionFiles"))!.click();
+    await flushPromises();
+    expect(detailName(wrapper)).toBe("db-1");
+    expect(activeTab(wrapper)).toBe("docker-detail-tab-files");
+    expect(wrapper.find(".files-stub").attributes("data-target")).toBe(STOPPED.id);
+    wrapper.unmount();
+  });
+
+  it("collapses the detail and leaves the list full width", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.find("[data-test='docker-detail-close']").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".docker-detail").exists()).toBe(false);
+    expect((wrapper.find(".docker-list-pane").element as HTMLElement).style.flexBasis).toBe("100%");
+    wrapper.unmount();
+  });
+
+  it("emits close from the window header", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.find("[data-test='docker-float-close']").trigger("click");
+    expect(wrapper.emitted("close")).toEqual([[]]);
+    wrapper.unmount();
+  });
+
+  it("renders the unavailable state without a split", async () => {
+    const { wrapper } = mountWindow({ available: false });
+    await flushPromises();
+    expect(wrapper.find(".docker-unavailable").text()).toContain("docker.unavailableTitle");
+    expect(wrapper.find(".docker-float-body").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe("DockerWindow split and target", () => {
+  it("resizes the list pane with arrow keys and clamps to 25%", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    const divider = wrapper.find("[data-test='docker-divider']");
+    const pane = wrapper.find(".docker-list-pane").element as HTMLElement;
+    expect(pane.style.flexBasis).toBe("32%");
+
+    await divider.trigger("keydown", { key: "ArrowLeft" });
+    expect(pane.style.flexBasis).toBe("30%");
+
+    for (let i = 0; i < 6; i += 1) await divider.trigger("keydown", { key: "ArrowLeft" });
+    expect(pane.style.flexBasis).toBe("25%");
+    expect(divider.attributes("aria-valuenow")).toBe("25");
+    wrapper.unmount();
+  });
+
+  it("reloads the list and auto-opens the new target", async () => {
+    const { wrapper, calls } = mountWindow();
+    await flushPromises();
+    expect(detailName(wrapper)).toBe("web-1");
+
+    await wrapper.setProps({ sessionId: "s2" });
+    await flushPromises();
+    expect(detailName(wrapper)).toBe("cache");
+    expect(calls.filter((call) => call.method === "docker/list").at(-1)!.params).toMatchObject({ sessionId: "s2" });
+    wrapper.unmount();
+  });
+});

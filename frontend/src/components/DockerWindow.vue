@@ -1,0 +1,578 @@
+<script setup lang="ts">
+// Docker 独立浮窗（对齐参考实现 RemoteX 的容器管理分屏交互）：
+// 左侧容器列表 + 右侧选中容器详情，详情页签 = 日志 / 文件 / 终端 / 资源。
+// 列表首轮非空后自动选中第一个运行中容器并以日志打开（只发生一次）；行点击
+// 重开快照、行菜单可直达日志/文件/终端；轮询只更新已打开的详情。分栏线可
+// 拖拽或方向键调整（25%–70%）。数据面（轮询/引擎/动作）在 useDockerContainers，
+// 页头与页签壳在 DockerDetailPane，各页签自治（日志流/文件/PTY/指标）。
+import { computed, onScopeDispose, ref, watch } from "vue";
+import { Loader2, RefreshCw, X } from "@lucide/vue";
+import DockerWhaleLogo from "./DockerWhaleLogo.vue";
+import DockerContainerList, { type DockerContainerRow } from "./DockerContainerList.vue";
+import DockerEngineSettingsPopover from "./DockerEngineSettings.vue";
+import DockerActionConfirmDialog from "./DockerActionConfirmDialog.vue";
+import DockerDetailPane, { type DockerDetailTab } from "./DockerDetailPane.vue";
+import DockerLogsPane from "./DockerLogsPane.vue";
+import DockerFilesPane from "./DockerFilesPane.vue";
+import DockerTerminalPane from "./DockerTerminalPane.vue";
+import DockerStatsBar from "./DockerStatsBar.vue";
+import { useDockerContainers, type DockerInspectSummary } from "../composables/useDockerContainers";
+
+const props = defineProps<{
+  t: (key: string, values?: Record<string, string | number>) => string;
+  /** 工作台当前连接的 SSH 会话（App 传入）：绑定一律以工作台为准。 */
+  sessionId?: string;
+  connectionId?: string;
+  /** 当前工作台目标：显式本机模式不得被其他存活 SSH 会话覆盖。 */
+  targetMode?: "ssh" | "local";
+}>();
+
+const emit = defineEmits<{ close: [] }>();
+
+const {
+  mode,
+  containers,
+  available,
+  needsSudo,
+  loading,
+  listError,
+  pollPaused,
+  statsSnapshot,
+  statsError,
+  engineSettings,
+  applyEngineSettings,
+  busyContainerId,
+  actionError,
+  confirmTarget,
+  confirmBusy,
+  confirmAction,
+  requestAction,
+  refresh,
+  retryPolling,
+  dockerParams,
+} = useDockerContainers({
+  sessionId: () => props.sessionId,
+  connectionId: () => props.connectionId,
+  targetMode: () => props.targetMode,
+});
+
+const enginePopover = ref<InstanceType<typeof DockerEngineSettingsPopover>>();
+
+// —— 选中 / 页签（显式点击与首轮自动打开分开，轮询不抢用户选择）——————
+const selectedId = ref("");
+const activeTab = ref<DockerDetailTab>("logs");
+const visitedTabs = ref<DockerDetailTab[]>(["logs"]);
+/** 首轮自动打开只发生一次；用户收起详情后轮询/刷新不再重开。 */
+const autoOpened = ref(false);
+
+const selected = computed<DockerContainerRow | undefined>(() =>
+  containers.value.find((container) => container.id === selectedId.value),
+);
+
+function rememberTab(tab: DockerDetailTab): void {
+  if (!visitedTabs.value.includes(tab)) visitedTabs.value = [...visitedTabs.value, tab];
+}
+
+function selectContainer(container: DockerContainerRow): void {
+  const wasOpen = selected.value !== undefined;
+  selectedId.value = container.id;
+  autoOpened.value = true;
+  if (!wasOpen) activeTab.value = "logs";
+  rememberTab(activeTab.value);
+}
+
+function openContainerTab(container: DockerContainerRow, tab: DockerDetailTab): void {
+  selectedId.value = container.id;
+  activeTab.value = tab;
+  autoOpened.value = true;
+  rememberTab(tab);
+}
+
+const openLogsTab = (container: DockerContainerRow) => openContainerTab(container, "logs");
+const openFilesTab = (container: DockerContainerRow) => openContainerTab(container, "files");
+const openTerminalTab = (container: DockerContainerRow) => openContainerTab(container, "terminal");
+
+function onDetailTab(tab: DockerDetailTab): void {
+  activeTab.value = tab;
+  rememberTab(tab);
+}
+
+function closeDetail(): void {
+  selectedId.value = "";
+  // 收起详情后再打开从日志页开始，避免隐藏的文件/终端页签在后台预取。
+  visitedTabs.value = ["logs"];
+  activeTab.value = "logs";
+}
+
+watch(
+  containers,
+  (list) => {
+    if (selectedId.value && !list.some((container) => container.id === selectedId.value)) {
+      selectedId.value = "";
+    }
+    if (!list.length || autoOpened.value || selectedId.value) return;
+    autoOpened.value = true;
+    const first = list.find((container) => container.state === "running") ?? list[0];
+    selectedId.value = first.id;
+    activeTab.value = "logs";
+  },
+  { immediate: true },
+);
+
+watch(activeTab, rememberTab);
+
+// 工作台切目标：清掉上一台主机的选中/自动打开标记，等新列表落地再自动开。
+watch(
+  () => [props.targetMode, props.sessionId, props.connectionId],
+  () => {
+    autoOpened.value = false;
+    selectedId.value = "";
+  },
+);
+
+// —— 日志快照（docker/logs；实时流在 DockerLogsPane 内）——————————
+const LOGS_TIMEOUT_MS = 35_000;
+const logsText = ref("");
+const logsMeta = ref<DockerInspectSummary | null>(null);
+const logsBusy = ref(false);
+const logsError = ref("");
+const logsTail = ref("200");
+/** 快速换容器/切页签时作废旧快照响应，避免慢请求覆盖新容器的日志。 */
+let logsRevision = 0;
+
+async function loadLogs(): Promise<void> {
+  const target = selected.value;
+  if (!target) return;
+  const revision = ++logsRevision;
+  logsBusy.value = true;
+  logsError.value = "";
+  try {
+    const payload = await window.dbxPlugin.invoke<{ logs?: string; container?: DockerInspectSummary | null }>(
+      "docker/logs",
+      dockerParams({ containerId: target.id, tail: Number(logsTail.value) || 200 }),
+      { timeoutMs: LOGS_TIMEOUT_MS },
+    );
+    if (revision !== logsRevision) return;
+    logsText.value = typeof payload.logs === "string" ? payload.logs : "";
+    logsMeta.value = payload.container && typeof payload.container === "object" ? payload.container : null;
+  } catch (cause) {
+    if (revision !== logsRevision) return;
+    logsError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (revision === logsRevision) logsBusy.value = false;
+  }
+}
+
+watch(selectedId, () => {
+  logsRevision += 1;
+  logsText.value = "";
+  logsMeta.value = null;
+  logsError.value = "";
+});
+
+// 切到日志页/换容器时补一次快照；其余页签不触发 docker/logs。
+watch([selectedId, activeTab], ([id, tab]) => {
+  if (id && tab === "logs") void loadLogs();
+});
+
+function onTailChange(value: string): void {
+  logsTail.value = value;
+  void loadLogs();
+}
+
+const selectedStats = computed(() => {
+  if (!selected.value) return null;
+  return {
+    ...statsSnapshot.value,
+    stats: statsSnapshot.value.stats.filter((stat) => stat.containerId === selected.value!.id),
+  };
+});
+
+// —— 分栏宽度（拖拽 + 方向键；夹取 25–70）—————————————————————
+const DEFAULT_LIST_WIDTH = 32;
+const MIN_LIST_WIDTH = 25;
+const MAX_LIST_WIDTH = 70;
+const listWidth = ref(DEFAULT_LIST_WIDTH);
+const bodyRef = ref<HTMLElement | null>(null);
+
+function clampWidth(value: number): number {
+  return Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, value));
+}
+
+function setListWidth(value: number): void {
+  listWidth.value = clampWidth(Math.round(value * 10) / 10);
+}
+
+let dragStartX = 0;
+let dragStartWidth = DEFAULT_LIST_WIDTH;
+let dragging = false;
+
+function onPointerMove(event: PointerEvent): void {
+  const rect = bodyRef.value?.getBoundingClientRect();
+  if (!dragging || !rect || !rect.width) return;
+  setListWidth(dragStartWidth + ((event.clientX - dragStartX) / rect.width) * 100);
+}
+
+function stopDrag(): void {
+  if (!dragging) return;
+  dragging = false;
+  window.removeEventListener("pointermove", onPointerMove);
+  window.removeEventListener("pointerup", stopDrag);
+  window.removeEventListener("pointercancel", stopDrag);
+}
+
+function startDrag(event: PointerEvent): void {
+  dragging = true;
+  dragStartX = event.clientX;
+  dragStartWidth = listWidth.value;
+  window.addEventListener("pointermove", onPointerMove);
+  window.addEventListener("pointerup", stopDrag);
+  window.addEventListener("pointercancel", stopDrag);
+}
+
+function onDividerKeydown(event: KeyboardEvent): void {
+  const step = event.shiftKey ? 6 : 2;
+  if (event.key === "ArrowLeft") setListWidth(listWidth.value - step);
+  else if (event.key === "ArrowRight") setListWidth(listWidth.value + step);
+  else return;
+  event.preventDefault();
+}
+
+onScopeDispose(stopDrag);
+</script>
+
+<template>
+  <section class="docker-float" :aria-label="props.t('docker.title')">
+    <header class="docker-float-header">
+      <DockerWhaleLogo class="docker-float-logo" />
+      <strong class="docker-float-title">{{ props.t("docker.title") }}</strong>
+      <span v-if="mode === 'local'" class="docker-source-badge">{{ props.t("docker.localSource") }}</span>
+      <span v-if="available && containers.length" class="docker-count">{{ containers.length }}</span>
+      <span class="docker-float-spacer" />
+      <button
+        v-if="engineSettings.cli"
+        type="button"
+        class="docker-engine-badge"
+        :title="props.t('docker.engineBadge', { cli: engineSettings.cli })"
+        :aria-label="props.t('docker.engineBadge', { cli: engineSettings.cli })"
+        @click="enginePopover?.toggle()"
+      >
+        {{ engineSettings.cli }}
+      </button>
+      <button
+        v-if="pollPaused"
+        type="button"
+        class="docker-link-button"
+        :title="props.t('docker.pollStopped')"
+        :aria-label="props.t('docker.pollStopped')"
+        @click="retryPolling"
+      >
+        {{ props.t("docker.refresh") }}
+      </button>
+      <button v-else type="button" class="icon-button" :title="props.t('docker.refresh')" :aria-label="props.t('docker.refresh')" @click="refresh">
+        <Loader2 v-if="loading" class="spinning" />
+        <RefreshCw v-else />
+      </button>
+      <button
+        type="button"
+        class="icon-button docker-float-close"
+        :title="props.t('docker.close')"
+        :aria-label="props.t('docker.close')"
+        data-test="docker-float-close"
+        @click="emit('close')"
+      >
+        <X />
+      </button>
+      <DockerEngineSettingsPopover
+        ref="enginePopover"
+        :t="props.t"
+        :settings="engineSettings"
+        @apply="applyEngineSettings"
+      />
+    </header>
+
+    <p v-if="pollPaused" class="docker-hint docker-hint-warn">{{ props.t("docker.pollStopped") }}</p>
+    <p v-if="listError && !pollPaused" class="docker-hint docker-hint-warn" :title="listError">
+      {{ props.t("docker.listFailed") }}
+    </p>
+    <p v-if="actionError" class="docker-hint docker-hint-error" :title="actionError">
+      {{ props.t("docker.actionFailed", { error: actionError }) }}
+    </p>
+
+    <p v-if="loading && available === null" class="docker-empty">
+      <Loader2 class="spinning" />{{ props.t("docker.loading") }}
+    </p>
+
+    <div v-else-if="available === false" class="docker-empty docker-unavailable">
+      <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
+      <p class="docker-empty-hint">
+        <template v-if="!needsSudo">{{ props.t("docker.unavailableMissing") }}</template>
+        <template v-else-if="mode === 'local'">{{ props.t("docker.unavailableSudoLocal") }}</template>
+        <template v-else>{{ props.t("docker.unavailableSudo") }}</template>
+      </p>
+    </div>
+
+    <div v-else ref="bodyRef" class="docker-float-body">
+      <div class="docker-list-pane" :style="{ flexBasis: selected ? `${listWidth}%` : '100%' }">
+        <DockerContainerList
+          :t="props.t"
+          :containers="containers"
+          :busy-ids="busyContainerId ? [busyContainerId] : []"
+          :selected-id="selectedId"
+          @select="selectContainer"
+          @action="requestAction"
+          @logs="openLogsTab"
+          @files="openFilesTab"
+          @terminal="openTerminalTab"
+        />
+      </div>
+
+      <template v-if="selected">
+        <div
+          class="docker-divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-valuemin="25"
+          aria-valuemax="70"
+          :aria-valuenow="Math.round(listWidth)"
+          tabindex="0"
+          data-test="docker-divider"
+          @pointerdown.prevent="startDrag"
+          @keydown="onDividerKeydown"
+        />
+        <DockerDetailPane
+          :t="props.t"
+          :container="selected"
+          :active-tab="activeTab"
+          @update:active-tab="onDetailTab"
+          @close="closeDetail"
+        >
+          <template #logs>
+            <DockerLogsPane
+              :key="`${selected.id}-logs`"
+              :t="props.t"
+              :active="activeTab === 'logs'"
+              :target="selected"
+              :text="logsText"
+              :meta="logsMeta"
+              :busy="logsBusy"
+              :error="logsError"
+              :tail="logsTail"
+              :stream-base="dockerParams()"
+              @update:tail="onTailChange"
+              @refresh="loadLogs"
+            />
+          </template>
+          <template #files>
+            <DockerFilesPane
+              v-if="visitedTabs.includes('files')"
+              :key="`${selected.id}-files`"
+              :t="props.t"
+              :target="selected"
+              :params="dockerParams"
+            />
+          </template>
+          <template #terminal>
+            <DockerTerminalPane
+              v-if="visitedTabs.includes('terminal')"
+              :key="`${selected.id}-terminal`"
+              :t="props.t"
+              :target="selected"
+              :params="dockerParams"
+              :active="activeTab === 'terminal'"
+            />
+          </template>
+          <template #monitor>
+            <DockerStatsBar
+              v-if="selectedStats && selectedStats.stats.length"
+              :t="props.t"
+              :snapshot="selectedStats"
+              :error="statsError"
+            />
+            <p v-else class="docker-empty">{{ props.t("docker.statsUnavailable") }}</p>
+          </template>
+        </DockerDetailPane>
+      </template>
+    </div>
+
+    <DockerActionConfirmDialog
+      :t="props.t"
+      :target="confirmTarget"
+      :busy="confirmBusy"
+      :cli="engineSettings.cli"
+      @confirm="confirmAction"
+    />
+  </section>
+</template>
+
+<style scoped>
+.docker-float {
+  position: absolute;
+  z-index: 10;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  width: min(1040px, calc(100% - 16px));
+  height: min(680px, calc(100% - 16px));
+  min-height: 320px;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--popover);
+  box-shadow: var(--shadow-popover);
+}
+
+.docker-float-header {
+  display: flex;
+  min-height: 36px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding: 3px 4px 3px 10px;
+}
+
+.docker-float-logo {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: #2496ed;
+}
+
+.docker-float-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.docker-float-spacer {
+  flex: 1 1 auto;
+}
+
+.docker-count {
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.docker-source-badge,
+.docker-engine-badge {
+  border: none;
+  border-radius: 8px;
+  background: rgba(90, 140, 220, 0.22);
+  padding: 0 6px;
+  color: inherit;
+  font: inherit;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.docker-engine-badge {
+  cursor: pointer;
+}
+
+.docker-float-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.docker-list-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  flex-grow: 0;
+  flex-shrink: 0;
+  overflow: auto;
+  padding: 0 2px 6px 4px;
+}
+
+.docker-divider {
+  position: relative;
+  flex: 0 0 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.docker-divider::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  border-left: 1px solid var(--border);
+  content: "";
+}
+
+.docker-divider:hover::after,
+.docker-divider:focus-visible::after {
+  border-left: 2px solid var(--accent, #3b82f6);
+}
+
+.docker-divider:focus-visible {
+  outline: none;
+}
+
+.docker-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  opacity: 0.65;
+}
+
+.docker-unavailable {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px;
+}
+
+.docker-empty-title {
+  font-weight: 600;
+  opacity: 0.95;
+}
+
+.docker-empty-hint {
+  margin: 0;
+}
+
+.docker-hint {
+  padding: 4px 10px 0;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.docker-hint-warn {
+  opacity: 0.85;
+}
+
+.docker-hint-error {
+  color: var(--danger, #d64545);
+  opacity: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docker-link-button {
+  border: none;
+  background: none;
+  padding: 2px;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.spinning {
+  animation: docker-spin 1s linear infinite;
+}
+
+@keyframes docker-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

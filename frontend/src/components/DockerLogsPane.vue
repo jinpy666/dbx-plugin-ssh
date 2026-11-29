@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// Docker Logs 抽屉（B1 外抽，B3 增加实时跟随）：快照式 docker/logs 保留为
-// 降级视图；抽屉打开时用只读 xterm 渲染 `docker/logs/stream/start` 的持续
-// 输出（ANSI 颜色 / UTF-8 多字节 / \r 覆盖行都由 xterm 正确处理）。跟随
-// 开关只控制是否自动滚到底部；tail 选择仍走父组件的快照刷新，并重启流。
-import { Loader2, RefreshCw, X } from "@lucide/vue";
+// 容器日志页（自 DockerLogsDrawer 内嵌化）：快照式 docker/logs 保留为降级
+// 视图；页签激活时用只读 xterm 渲染 `docker/logs/stream/start` 的持续输出
+// （ANSI 颜色 / UTF-8 多字节 / \r 覆盖行都由 xterm 正确处理）。跟随开关只
+// 控制是否自动滚到底部；tail 选择仍走父组件的快照刷新，并重启流。
+//
+// 与抽屉版的差异只有外壳：不再自持 Dialog/标题/关闭（由 DockerDetailPane
+// 提供页头），`active` 表示页签是否可见——不可见即停流，重回时按新快照重开。
+import { Loader2, RefreshCw } from "@lucide/vue";
 import { onBeforeUnmount, nextTick, ref, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
-import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { useDockerLogStream } from "../composables/useDockerLogStream";
 import { createOutputGate, type OutputGate } from "../lib/terminalBackpressure";
@@ -29,19 +31,19 @@ interface LogsMeta {
 
 const props = defineProps<{
   t: (key: string, values?: Record<string, string | number>) => string;
-  open: boolean;
-  target: LogsTarget | null;
+  /** 页签是否可见；false 时停流并显示快照。 */
+  active: boolean;
+  target: LogsTarget;
   text: string;
   meta: LogsMeta | null;
   busy: boolean;
   error: string;
   tail: string;
-  /** 通用参数（target/sessionId/cli/socket/host），由面板的 dockerParams 计算。 */
+  /** 通用参数（target/sessionId/cli/socket/host），由浮窗的 dockerParams 计算。 */
   streamBase?: Record<string, unknown>;
 }>();
 
 const emit = defineEmits<{
-  "update:open": [value: boolean];
   "update:tail": [value: string];
   refresh: [];
 }>();
@@ -56,7 +58,7 @@ let terminal: Terminal | null = null;
 let throttle: TerminalWriteThrottle | null = null;
 let gate: OutputGate | null = null;
 
-const { active, start, stop } = useDockerLogStream({
+const { active: streamActive, start, stop } = useDockerLogStream({
   onData(data) {
     if (!terminal || !throttle || !gate) return;
     gate.feed(throttle.pendingBytes);
@@ -108,7 +110,7 @@ function ensureTerminal(): boolean {
 }
 
 function disposeTerminal(): void {
-  throttle?.dispose();
+  throttle?.flush();
   throttle = null;
   gate = null;
   terminal?.dispose();
@@ -116,15 +118,13 @@ function disposeTerminal(): void {
 }
 
 async function beginStream(): Promise<void> {
-  const target = props.target;
-  if (!target) return;
   streamError.value = "";
   endedReason.value = "";
   await nextTick();
   if (!ensureTerminal()) return;
   const started = await start({
     ...(props.streamBase ?? {}),
-    containerId: target.id,
+    containerId: props.target.id,
     tail: Number(props.tail) || 200,
     timestamps: false,
   });
@@ -144,25 +144,25 @@ function toggleFollow(): void {
 }
 
 watch(
-  () => props.open,
-  (open) => {
-    if (open) void beginStream();
+  () => props.active,
+  (active) => {
+    if (active) void beginStream();
     else void endStream();
   },
-  { flush: "post" },
+  { immediate: true },
 );
 
 watch(
-  () => props.target?.id,
+  () => props.target.id,
   () => {
-    if (props.open) void beginStream();
+    if (props.active) void beginStream();
   },
 );
 
 watch(
   () => props.tail,
   () => {
-    if (props.open) void beginStream();
+    if (props.active) void beginStream();
   },
 );
 
@@ -173,70 +173,54 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Logs 抽屉 -->
-  <Dialog :open="props.open" @update:open="(open: boolean) => emit('update:open', open)">
-    <DialogContent class="docker-dialog docker-logs-dialog" @escape-key-down.prevent>
-      <div class="docker-dialog-header">
-        <DialogTitle>
-          {{ props.target ? props.t("docker.logsTitle", { name: props.target.name || props.target.id.slice(0, 12) }) : "" }}
-        </DialogTitle>
-        <button type="button" class="icon-button" :title="props.t('docker.close')" :aria-label="props.t('docker.close')" @click="emit('update:open', false)"><X /></button>
-      </div>
-      <div class="docker-logs-bar">
-        <label class="docker-tail-label">
-          <span>{{ props.t("docker.logsTail") }}</span>
-          <Select
-            :model-value="props.tail"
-            @update:model-value="(value: unknown) => { emit('update:tail', String(value)); emit('refresh'); }"
-          >
-            <SelectTrigger size="xs"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="option in TAIL_OPTIONS" :key="option" :value="option">{{ option }}</SelectItem>
-            </SelectContent>
-          </Select>
-        </label>
-        <button
-          type="button"
-          class="docker-follow-toggle"
-          :class="{ 'is-on': follow }"
-          :aria-pressed="follow"
-          @click="toggleFollow"
+  <div class="docker-logs-pane">
+    <div class="docker-logs-bar">
+      <label class="docker-tail-label">
+        <span>{{ props.t("docker.logsTail") }}</span>
+        <Select
+          :model-value="props.tail"
+          @update:model-value="(value: unknown) => { emit('update:tail', String(value)); emit('refresh'); }"
         >
-          {{ props.t("docker.logsFollow") }}
-        </button>
-        <button type="button" class="icon-button" :title="props.t('docker.logsRefresh')" :aria-label="props.t('docker.logsRefresh')" @click="emit('refresh')">
-          <Loader2 v-if="props.busy" class="spinning" />
-          <RefreshCw v-else />
-        </button>
-      </div>
-      <p v-if="props.error" class="docker-hint docker-hint-error">{{ props.t("docker.logsLoadFailed", { error: props.error }) }}</p>
-      <p v-if="streamError" class="docker-hint docker-hint-error">{{ props.t("docker.logsStreamError", { error: streamError }) }}</p>
-      <p v-else-if="endedReason && !active" class="docker-hint">{{ props.t("docker.logsStreamEnded", { reason: endedReason }) }}</p>
-      <div v-if="props.meta" class="docker-logs-meta mono">
-        {{ props.meta.image }} · {{ props.meta.status }}<template v-if="props.meta.health"> · {{ props.meta.health }}</template>
-      </div>
-      <div ref="terminalHost" v-show="active" class="docker-logs-term"></div>
-      <pre v-if="!active && props.text" class="docker-logs-pre mono">{{ props.text }}</pre>
-      <p v-else-if="!active && !props.busy && !props.error" class="docker-empty">{{ props.t("docker.logsEmpty") }}</p>
-    </DialogContent>
-  </Dialog>
+          <SelectTrigger size="xs"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="option in TAIL_OPTIONS" :key="option" :value="option">{{ option }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </label>
+      <button
+        type="button"
+        class="docker-follow-toggle"
+        :class="{ 'is-on': follow }"
+        :aria-pressed="follow"
+        @click="toggleFollow"
+      >
+        {{ props.t("docker.logsFollow") }}
+      </button>
+      <button type="button" class="icon-button" :title="props.t('docker.logsRefresh')" :aria-label="props.t('docker.logsRefresh')" @click="emit('refresh')">
+        <Loader2 v-if="props.busy" class="spinning" />
+        <RefreshCw v-else />
+      </button>
+    </div>
+    <p v-if="props.error" class="docker-hint docker-hint-error">{{ props.t("docker.logsLoadFailed", { error: props.error }) }}</p>
+    <p v-if="streamError" class="docker-hint docker-hint-error">{{ props.t("docker.logsStreamError", { error: streamError }) }}</p>
+    <p v-else-if="endedReason && !streamActive" class="docker-hint">{{ props.t("docker.logsStreamEnded", { reason: endedReason }) }}</p>
+    <div v-if="props.meta" class="docker-logs-meta mono">
+      {{ props.meta.image }} · {{ props.meta.status }}<template v-if="props.meta.health"> · {{ props.meta.health }}</template>
+    </div>
+    <div ref="terminalHost" v-show="streamActive" class="docker-logs-term"></div>
+    <pre v-if="!streamActive && props.text" class="docker-logs-pre mono">{{ props.text }}</pre>
+    <p v-else-if="!streamActive && !props.busy && !props.error" class="docker-empty">{{ props.t("docker.logsEmpty") }}</p>
+  </div>
 </template>
 
 <style scoped>
-.docker-dialog {
-  max-width: 460px;
-}
-
-.docker-logs-dialog {
-  max-width: 820px;
-  width: min(820px, 90vw);
-}
-
-.docker-dialog-header {
+.docker-logs-pane {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  height: 100%;
+  padding: 8px 10px 10px;
 }
 
 .docker-empty {
@@ -295,7 +279,8 @@ onBeforeUnmount(() => {
 }
 
 .docker-logs-term {
-  height: min(50vh, 420px);
+  flex: 1 1 auto;
+  min-height: 160px;
   padding: 6px;
   border-radius: 6px;
   overflow: hidden;
@@ -303,11 +288,12 @@ onBeforeUnmount(() => {
 }
 
 .docker-logs-pre {
+  flex: 1 1 auto;
+  min-height: 0;
   margin: 0;
   padding: 8px;
   border-radius: 6px;
   background: rgba(128, 128, 128, 0.1);
-  max-height: 50vh;
   overflow: auto;
   font-size: 11px;
   line-height: 1.45;

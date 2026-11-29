@@ -16,7 +16,6 @@ import {
   X,
 } from "@lucide/vue";
 import GpuNpuMonitor from "./GpuNpuMonitor.vue";
-import DockerWhaleLogo from "./DockerWhaleLogo.vue";
 import { Progress } from "./ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
@@ -50,7 +49,7 @@ interface NetworkPanelRow {
   txTotal: number;
 }
 
-type MetricsTab = "overview" | "processes" | "disks" | "network" | "docker";
+type MetricsTab = "overview" | "processes" | "disks" | "network";
 
 const props = withDefaults(defineProps<{
   locale: string;
@@ -101,7 +100,6 @@ const tabs = [
   { id: "processes" as const, label: "metricsProcesses", icon: TerminalIcon },
   { id: "disks" as const, label: "metricsDisk", icon: HardDrive },
   { id: "network" as const, label: "metricsNetwork", icon: Wifi },
-  { id: "docker" as const, label: "docker.toolbarTitle", icon: DockerWhaleLogo },
 ];
 
 const cpuPercent = computed(() => Math.round(props.metrics?.cpu?.percent ?? 0));
@@ -195,10 +193,7 @@ function onSelectProcessSort(value: unknown) {
     </Tabs>
 
     <div class="metrics-content">
-      <section v-if="activeTab === 'docker'" class="metrics-docker-page">
-        <slot name="docker" />
-      </section>
-      <div v-else-if="loading && !metrics" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
+      <div v-if="loading && !metrics" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
       <p v-else-if="error" class="task-error">{{ error }} <button class="link-button" @click="emit('refresh')">{{ t("refresh") }}</button></p>
 
       <template v-else-if="metrics">
@@ -420,8 +415,6 @@ function onSelectProcessSort(value: unknown) {
 .metrics-core-item { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
 .metrics-core-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted-foreground); font: 10px var(--terminal-font-family); }
 .metrics-core-label strong { color: var(--foreground); font-weight: 600; }
-.metrics-docker-page { display: flex; min-height: 0; flex: 1; overflow: hidden; }
-.metrics-docker-page :deep(.docker-panel) { flex: 1; }
 .metrics-section-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .metrics-section-toolbar > div { display: flex; align-items: center; gap: 4px; font-size: 11px; }
 .metrics-process-title { min-height: 30px; }

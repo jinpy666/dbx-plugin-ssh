@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// kill/rm 强制确认弹窗（自 DockerPanel 外抽）：确认状态机在 lib/dockerActions，
+// kill/rm 强制确认弹窗（自容器面板外抽）：确认状态机在 lib/dockerActions，
 // 父层持有 confirmTarget/busy 并驱动执行；本组件只呈现动作名与影响面文案。
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { X } from "@lucide/vue";

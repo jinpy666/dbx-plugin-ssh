@@ -16,9 +16,8 @@ const metrics: ServerMetrics = {
 const processRow = { pid: 812, ppid: 1, user: "www-data", cpuPercent: 12.6, memPercent: 3.1, etime: "01:23", state: "S", command: "nginx: worker process", fdCount: 64, listenPorts: [80, 443] };
 const otherRow = { ...processRow, pid: 1042, user: "demo", command: "htop", listenPorts: [] };
 
-function mountPanel(overrides: Record<string, unknown> = {}, slots: Record<string, string> = {}) {
+function mountPanel(overrides: Record<string, unknown> = {}) {
   const wrapper = mount(MetricsPanel, {
-    slots,
     props: {
       locale: "en",
       modelValue: "overview",
@@ -42,7 +41,7 @@ function mountPanel(overrides: Record<string, unknown> = {}, slots: Record<strin
       processCap: 100,
       ...overrides,
     },
-    "onUpdate:modelValue": (value: "overview" | "processes" | "disks" | "network" | "docker") => void wrapper.setProps({ modelValue: value }),
+    "onUpdate:modelValue": (value: "overview" | "processes" | "disks" | "network") => void wrapper.setProps({ modelValue: value }),
   });
   return wrapper;
 }
@@ -124,21 +123,10 @@ describe("MetricsPanel", () => {
     expect(wrapper.emitted("toggleProcesses")).toHaveLength(1);
   });
 
-  it("exposes Docker as a sibling module", async () => {
+  it("keeps the metrics tabs free of the Docker window", async () => {
     const wrapper = mountPanel();
-    expect(wrapper.findAll(".metrics-tabs button")).toHaveLength(5);
-    await wrapper.findAll(".metrics-tabs button")[4].trigger("mousedown", { button: 0 });
-    await wrapper.vm.$nextTick();
-    expect(wrapper.emitted("update:modelValue")?.at(-1)).toEqual(["docker"]);
-    expect(wrapper.find(".metrics-docker-page").exists()).toBe(true);
-  });
-
-  it("renders Docker slot without waiting for metrics data", () => {
-    const wrapper = mountPanel(
-      { modelValue: "docker", metrics: undefined, loading: false },
-      { docker: "<div data-testid='docker-content'>Docker containers</div>" },
-    );
-    expect(wrapper.find('[data-testid="docker-content"]').exists()).toBe(true);
-    expect(wrapper.text()).toContain("Docker containers");
+    expect(wrapper.findAll(".metrics-tabs button")).toHaveLength(4);
+    expect(wrapper.find(".metrics-tabs").text()).not.toContain("docker.toolbarTitle");
+    expect(wrapper.find(".metrics-docker-page").exists()).toBe(false);
   });
 });

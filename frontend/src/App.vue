@@ -406,7 +406,7 @@ import MetricsPanel from "./components/MetricsPanel.vue";
 import FolderPickerDialog from "./components/FolderPickerDialog.vue";
 import FileOpenWithMenu from "./components/FileOpenWithMenu.vue";
 import SideNavPanel from "./components/SideNavPanel.vue";
-import DockerPanel from "./components/DockerPanel.vue";
+import DockerWindow from "./components/DockerWindow.vue";
 import DockerWhaleLogo from "./components/DockerWhaleLogo.vue";
 import { Switch } from "./components/ui/switch";
 import { defaultPatternFor, newCustomEditorId, resolveEditorForFile, sanitizeEditorConfig, type CustomEditor, type EditorConfig, type KnownEditor, type ResolvedEditor } from "./lib/editorRules";
@@ -5924,16 +5924,13 @@ const {
 // 这里只保留工具栏入口的开关状态。
 const forwardsOpen = ref(false);
 
-// 监控与 Docker 共用同一工作台；Docker 只在对应 tab 激活时挂载并轮询。
-const metricsTab = ref<"overview" | "processes" | "disks" | "network" | "docker">("overview");
-const dockerPanelOpen = computed(() => metricsOpen.value && metricsTab.value === "docker");
+// Docker 浮窗与监控相互独立，工具栏按钮只控制它自己。
+const metricsTab = ref<"overview" | "processes" | "disks" | "network">("overview");
+const dockerOpen = ref(false);
+const closeDocker = () => { dockerOpen.value = false; };
 function toggleDockerPanel() {
-  if (dockerPanelOpen.value) {
-    closeMetrics();
-    return;
-  }
-  metricsTab.value = "docker";
-  if (!metricsOpen.value) toggleMetrics();
+  dockerOpen.value = !dockerOpen.value;
+  if (dockerOpen.value) closeMetrics();
 }
 
 // 关键词高亮：规则表 CRUD 收口在 composables/useHighlightRules（渲染引擎在下方）。
@@ -9026,9 +9023,12 @@ function onDocumentKeydown(event: KeyboardEvent) {
     settingsOpen.value = false;
     return;
   }
-  // 右键菜单与九个工具栏 popover 均已迁移 reka（ContextMenu/Popover）：Esc 与外点
-  // 由 reka 自行消费（见上方 content 守卫），不再占 Esc 链一层。本层只剩
-  // 统一监控工作台、录制浮层与批量保存态（带草稿清理）。
+  // 本层只剩 Docker 浮窗、统一监控工作台、录制浮层与批量保存态。
+  // Docker 浮窗里有 xterm：焦点在终端时 Esc 属于终端输入，不关窗。
+  if (dockerOpen.value && !(event.target as HTMLElement | null)?.closest?.(".xterm")) {
+    closeDocker();
+    return;
+  }
   if (metricsOpen.value || recordingsOpen.value || batchSaveMode.value) {
     if (batchSaveMode.value) cancelBatchBarSave();
     if (metricsOpen.value) closeMetrics();
@@ -9898,8 +9898,8 @@ function flagHintsSource(command: string): string {
         <button v-if="!localUiMode && toolbarButtonVisible('forwards')" class="icon-button icon-cyan" :title="t('forwards.title')" :aria-label="t('forwards.title')" :disabled="!connectionId" @click="forwardsOpen = true"><Network /></button>
         <!-- 监控面板入口（多服务器 dashboard 独立 tab，与连接右键 manage-monitor 同一落点）：SSH 专属，本地模式隐藏。 -->
         <button v-if="!localUiMode && canOpenMonitorPanel && toolbarButtonVisible('monitor')" class="icon-button icon-cyan" :title="t('monitor.title')" :aria-label="t('monitor.title')" :disabled="!connectionId" @click="openMonitorPanel"><Activity /></button>
-        <!-- 鲸鱼按钮打开统一工作台并定位 Docker tab；再次点击关闭。 -->
-        <button v-if="toolbarButtonVisible('docker')" class="icon-button icon-blue" :class="{ 'is-active': dockerPanelOpen }" :title="t('docker.toolbarTitle')" :aria-label="t('docker.toolbarTitle')" :aria-pressed="dockerPanelOpen" @click.stop="toggleDockerPanel"><DockerWhaleLogo /></button>
+        <!-- 鲸鱼按钮独立开合 Docker 浮窗；不占用监控工作台 tab。 -->
+        <button v-if="toolbarButtonVisible('docker')" class="icon-button icon-blue" :class="{ 'is-active': dockerOpen }" :title="t('docker.toolbarTitle')" :aria-label="t('docker.toolbarTitle')" :aria-pressed="dockerOpen" @click.stop="toggleDockerPanel"><DockerWhaleLogo /></button>
         <label v-if="!localUiMode" class="follow-directory-control" :title="t('followTerminal')">
           <Switch size="sm" :model-value="followDirectory" :disabled="!connected || panelSurface" @update:model-value="setDirectoryTracking" />
           <span>{{ t("followTerminal") }}</span>
@@ -10646,16 +10646,15 @@ function flagHintsSource(command: string): string {
             @set-process-sort="processSortKey = $event"
             @kill="killProcessRow"
           >
-            <template #docker>
-              <DockerPanel
-                :t="t"
-                :target-mode="localTerminalActive ? 'local' : 'ssh'"
-                :session-id="localTerminalActive ? '' : session?.sessionId ?? ''"
-                :connection-id="localTerminalActive ? '' : connectionId"
-              />
-            </template>
           </MetricsPanel>
         </section>
+        <DockerWindow
+          v-if="dockerOpen"
+          :t="t" :target-mode="localTerminalActive ? 'local' : 'ssh'"
+          :session-id="localTerminalActive ? '' : session?.sessionId ?? ''"
+          :connection-id="localTerminalActive ? '' : connectionId"
+          @close="closeDocker"
+        />
         <!-- 录制记录浮条：列出 .cast 录制，可回放/导出/删除；
              M14 增加名称+内容搜索（命中行摘录）与 transcript 导出。 -->
         <section v-if="recordingsOpen" class="metrics-float recordings-float">

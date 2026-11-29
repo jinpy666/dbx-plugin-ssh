@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 引擎连接设置弹层（自 DockerPanel 外抽）：Podman / 自定义 socket / tcp host
+// 引擎连接设置弹层（自容器面板外抽）：Podman / 自定义 socket / tcp host
 // 的紧凑表单，草稿与校验在本组件，保存经 apply 交给父层落盘并重采列表
 // （非法草稿——红线不满足——不落盘，弹层保持打开）。按连接持久化的权威态
 // 在父层（connectionId 为键，local 模式 "local"）。

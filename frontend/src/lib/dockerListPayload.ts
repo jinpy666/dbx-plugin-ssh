@@ -1,4 +1,4 @@
-// docker/list 响应归一化（自 DockerPanel 纯搬移）：防收敛不受信任的动态面，
+// docker/list 响应归一化（自容器面板纯搬移）：防收敛不受信任的动态面，
 // 只放行形态完整的行；行结构与 DockerContainerList 的 DockerContainerRow
 // 结构化一致（lib 不反向依赖组件，由调用方按结构赋值）。
 

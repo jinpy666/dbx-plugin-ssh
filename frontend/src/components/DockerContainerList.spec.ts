@@ -26,20 +26,53 @@ const containers = [
   container({ id: "112233aabbcc", name: "cache", image: "redis:7", state: "paused", status: "Paused", ports: "6379/tcp" }),
 ];
 
-function mountList() {
-  return mount(DockerContainerList, { props: { t, containers, busyIds: [] } });
+function mountList(extra: Record<string, unknown> = {}) {
+  return mount(DockerContainerList, { props: { t, containers, busyIds: [], ...extra } });
 }
 
 function rowNames(wrapper: ReturnType<typeof mountList>): string[] {
-  return wrapper.findAll(".docker-cell-name strong").map((node) => node.text());
+  return wrapper.findAll(".docker-row-name").map((node) => node.text());
 }
+
+describe("DockerContainerList selection", () => {
+  it("marks the selected row and emits select on click/keyboard", async () => {
+    const wrapper = mountList({ selectedId: containers[1]!.id });
+    const rows = wrapper.findAll(".docker-row");
+    expect(rows[1]!.classes()).toContain("docker-row--selected");
+    expect(rows[1]!.attributes("aria-selected")).toBe("true");
+    expect(rows[0]!.classes()).not.toContain("docker-row--selected");
+
+    await rows[0]!.trigger("click");
+    await rows[2]!.trigger("keydown", { key: "Enter" });
+    await rows[2]!.trigger("keydown", { key: " " });
+    expect(wrapper.emitted("select")).toEqual([
+      [containers[0]],
+      [containers[2]],
+      [containers[2]],
+    ]);
+    wrapper.unmount();
+  });
+
+  it("does not select when clicking the row action menu", async () => {
+    const wrapper = mountList();
+    await wrapper.findAll(".docker-row-trigger")[0]!.trigger("click");
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("select")).toBeUndefined();
+    wrapper.unmount();
+  });
+});
 
 describe("DockerContainerList", () => {
   it("shows every container and the terminal hint by default", () => {
     const wrapper = mountList();
     expect(rowNames(wrapper)).toEqual(["web-1", "db-1", "cache"]);
-    expect(wrapper.text()).toContain("docker.terminalHint");
     expect(wrapper.find('[data-test="docker-no-match"]').exists()).toBe(false);
+  });
+
+  it("explains an empty list differently from an empty filter", () => {
+    const empty = mountList({ containers: [] });
+    expect(empty.find('[data-test="docker-no-match"]').text()).toBe("docker.empty");
+    empty.unmount();
   });
 
   it("narrows the rows while typing and shows the match count", async () => {

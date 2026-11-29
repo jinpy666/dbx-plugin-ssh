@@ -7,7 +7,7 @@
 // 它们是纯面板内状态（不进 App.vue 的持久化协议，App.vue 的 setSftpSideTab
 // 契约保持 "tree" | "quick" 不变），由本组件 extraTab 记忆当前激活项；切回
 // tree/quick 时清空并恢复上抛。docker tab 已迁出：入口独立为工具条鲸鱼按钮
-// （App.vue DockerPanel 弹层），面板不再寄生在 SFTP 侧栏里。
+// （App.vue Docker 浮窗），面板不再寄生在 SFTP 侧栏里。
 import { computed, ref } from "vue";
 import { ChevronsLeft, ChevronsRight, FileUp, Folder, FolderTree, Home, KeyRound, RefreshCw, Star } from "@lucide/vue";
 import DirTree from "./DirTree.vue";
