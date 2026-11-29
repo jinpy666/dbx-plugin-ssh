@@ -246,27 +246,35 @@ try {
   check("exactly one tab is selected", await page.locator('.metrics-tabs button[data-state="active"]').count() === 1);
   await page.screenshot({ path: `${SHOT_DIR}/01b-metrics.png`, fullPage: false });
   console.log("  screenshot: docs/screenshots-ui-mock/01b-metrics.png");
-  await page.locator(".metrics-tabs button").nth(4).click();
-  await expect(page, ".metrics-docker-page .docker-panel", "Docker mounts as sibling tab");
-  const dockerActionsStay = await page.evaluate(() => {
-    const table = document.querySelector(".docker-table-wrap");
-    const action = document.querySelector(".docker-table tbody td.docker-col-actions");
-    if (!table || !action) return false;
-    const before = action.getBoundingClientRect().right;
-    table.scrollLeft = table.scrollWidth;
-    const after = action.getBoundingClientRect().right;
-    table.scrollLeft = 0;
-    const overflows = table.scrollWidth > table.clientWidth;
-    return getComputedStyle(action).position === "sticky" && (!overflows || Math.abs(before - after) < 1);
-  });
-  check("Docker actions stay visible during horizontal scroll", dockerActionsStay);
+  // Docker 已从指标面板拆成独立浮窗：指标面板保留四个页签，浮窗由工具条
+  // 鲸鱼按钮一级开合（列表 + 详情分栏、四页签、Esc/关闭返回工作台）。
+  check("metrics keeps four tabs after the Docker split", await page.locator(".metrics-tabs button").count() === 4);
+  const DOCKER_BTN = 'button[title="Containers (Docker / Podman)"], button[data-tooltip="Containers (Docker / Podman)"]';
+  await page.click(DOCKER_BTN);
+  await expect(page, ".docker-float", "Docker opens as an independent float");
+  check("whale closes the metrics panel", await page.locator(".metrics-panel").count() === 0);
+  await expect(page, ".docker-float .docker-row", "container rows render in the float");
+  check(
+    "float splits the list and the detail",
+    await page.locator(".docker-float .docker-list-pane").count() === 1 && await page.locator(".docker-float .docker-detail").count() === 1,
+  );
+  check("detail exposes four tabs", await page.locator(".docker-detail-tab").count() === 4);
+  check(
+    "first running container auto-opens logs",
+    (await page.locator(".docker-detail-tab[aria-selected='true']").getAttribute("data-test")) === "docker-detail-tab-logs",
+  );
+  await page.locator("[data-test='docker-detail-tab-monitor']").click();
+  await sleep(3_500);
+  check("resource tab renders four stat cards", await page.locator(".docker-metric-card").count() === 4);
   await page.screenshot({ path: `${SHOT_DIR}/01c-docker.png`, fullPage: false });
   console.log("  screenshot: docs/screenshots-ui-mock/01c-docker.png");
-  await page.locator('button[title="Containers (Docker / Podman)"], button[data-tooltip="Containers (Docker / Podman)"]').click();
-  check("whale closes unified workbench", await page.locator(".metrics-panel").count() === 0);
-  await page.locator('button[title="Containers (Docker / Podman)"], button[data-tooltip="Containers (Docker / Podman)"]').click();
-  await expect(page, ".metrics-docker-page .docker-panel", "whale reopens Docker tab");
-  await page.locator(".metrics-header-actions .icon-button:last-child").click();
+  await page.click("[data-test='docker-float-close']");
+  check("float close returns to the workbench", await page.locator(".docker-float").count() === 0);
+  await page.click(DOCKER_BTN);
+  await expect(page, ".docker-float", "whale reopens Docker");
+  await page.keyboard.press("Escape");
+  await sleep(300);
+  check("Esc closes the Docker float", await page.locator(".docker-float").count() === 0);
 
   // --- global quick commands: manage in Settings, execute in toolbar -------
   console.log("==> quick commands: settings-managed global store add");
