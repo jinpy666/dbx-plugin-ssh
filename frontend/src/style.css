@@ -340,6 +340,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .error-banner svg { width: 13px; height: 13px; }
 
 .panes {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 0;

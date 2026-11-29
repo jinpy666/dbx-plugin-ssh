@@ -55,6 +55,7 @@ const stubs = {
 interface MountOptions {
   containers?: Array<ReturnType<typeof row>>;
   available?: boolean;
+  stats?: Array<Record<string, unknown>>;
 }
 
 function mountWindow(options: MountOptions = {}) {
@@ -71,7 +72,10 @@ function mountWindow(options: MountOptions = {}) {
         return { available, needsSudo: false, containers: available ? lists[String(params.sessionId ?? "s1")] ?? [] : [] };
       }
       if (method === "docker/logs") return { logs: "hello-log", container: { id: "x", name: "web-1", image: "nginx", status: "Up", running: true, startedAt: "", health: null, restartPolicy: "no" } };
-      if (method === "docker/stats") return { available: false, needsSudo: false, sampledAt: 0, stats: [] };
+      if (method === "docker/stats") {
+        const stats = options.stats ?? [];
+        return { available: stats.length > 0, needsSudo: false, sampledAt: 1, stats };
+      }
       if (method === "docker/action") return { success: true, output: "" };
       throw new Error(`Unexpected host call: ${method}`);
     },
@@ -161,6 +165,29 @@ describe("DockerWindow layout", () => {
     await flushPromises();
     await wrapper.find("[data-test='docker-float-close']").trigger("click");
     expect(wrapper.emitted("close")).toEqual([[]]);
+    wrapper.unmount();
+  });
+
+  it("matches stats rows by the short container id", async () => {
+    const { wrapper } = mountWindow({
+      stats: [{
+        containerId: RUNNING.id.slice(0, 12),
+        name: "web-1",
+        cpuPercent: 1.5,
+        memBytes: 1024,
+        memLimitBytes: 2048,
+        memPercent: 50,
+        netRxBytes: 0,
+        netTxBytes: 0,
+        blockReadBytes: 0,
+        blockWriteBytes: 0,
+        pids: 3,
+      }],
+    });
+    await flushPromises();
+    await wrapper.find("[data-test='docker-detail-tab-monitor']").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".stats-stub").attributes("data-count")).toBe("1");
     wrapper.unmount();
   });
 

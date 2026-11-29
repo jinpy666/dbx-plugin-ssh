@@ -10648,13 +10648,6 @@ function flagHintsSource(command: string): string {
           >
           </MetricsPanel>
         </section>
-        <DockerWindow
-          v-if="dockerOpen"
-          :t="t" :target-mode="localTerminalActive ? 'local' : 'ssh'"
-          :session-id="localTerminalActive ? '' : session?.sessionId ?? ''"
-          :connection-id="localTerminalActive ? '' : connectionId"
-          @close="closeDocker"
-        />
         <!-- 录制记录浮条：列出 .cast 录制，可回放/导出/删除；
              M14 增加名称+内容搜索（命中行摘录）与 transcript 导出。 -->
         <section v-if="recordingsOpen" class="metrics-float recordings-float">
@@ -11314,6 +11307,13 @@ function flagHintsSource(command: string): string {
         </div>
         <div v-if="dragActive" class="drop-overlay"><Download /><strong>{{ t("upload") }}</strong></div>
       </section>
+        <DockerWindow
+          v-if="dockerOpen"
+          :t="t" :target-mode="localTerminalActive ? 'local' : 'ssh'"
+          :session-id="localTerminalActive ? '' : session?.sessionId ?? ''"
+          :connection-id="localTerminalActive ? '' : connectionId"
+          @close="closeDocker"
+        />
     </section>
 
     <!-- 弹层统一迁移 reka Dialog（Strategy B）：portal/遮罩/焦点陷阱/外点关闭由 reka

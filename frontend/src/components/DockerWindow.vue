@@ -181,11 +181,17 @@ function onTailChange(value: string): void {
 }
 
 const selectedStats = computed(() => {
-  if (!selected.value) return null;
-  return {
-    ...statsSnapshot.value,
-    stats: statsSnapshot.value.stats.filter((stat) => stat.containerId === selected.value!.id),
-  };
+  const target = selected.value;
+  if (!target) return null;
+  // sidecar 的 stats 行可能用 12 位短 id（docker stats 原样）而列表是 64 位
+  // 全 id；名称兜底覆盖被引擎改写 id 的情况。
+  const stats = statsSnapshot.value.stats.filter(
+    (stat) =>
+      stat.containerId === target.id ||
+      target.id.startsWith(stat.containerId) ||
+      (target.name !== "" && stat.name === target.name),
+  );
+  return { ...statsSnapshot.value, stats };
 });
 
 // —— 分栏宽度（拖拽 + 方向键；夹取 25–70）—————————————————————
