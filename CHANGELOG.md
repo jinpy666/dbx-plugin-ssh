@@ -4,6 +4,11 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.18-beta.1] — 2026-11-29
+
+- **Docker 容器管理独立浮窗（预发布）**。容器列表与详情分栏（日志 / 文件 / 终端 / 资源四页签），首轮自动以日志打开运行中容器，分栏可拖拽或用方向键调整（25%–70%）；容器终端与日志流复用工作台终端的宿主主题、配色方案、字体覆盖、Unicode 11 宽度表与 OSC 10/11 颜色应答，宿主切主题或改字号时就地跟随；资源页改为 CPU / 内存仪表盘 + 网络 / IO 趋势卡片，按容器保留 3 分钟采样；窄分栏下页头折行、页签去图标、资源页单列、文件页收起类型/大小并上下堆叠预览；确认弹窗回退默认 `docker` CLI，portal 弹层恢复既定宽度，容器终端重开前清理旧会话输出。
+  **0.7.18-beta.1 (prerelease).** Docker now has its own floating window with a list/detail split (logs, files, terminal, resources); the first running container opens on Logs automatically and the split is resizable by drag or arrow keys (25%–70%). The container terminal and log stream reuse the workbench terminal's host theme, colour schemes, font overrides, Unicode 11 width table and OSC 10/11 colour replies, following live theme and font-size changes. The resource tab mirrors the metrics panel with CPU/memory gauges plus network/IO trend cards and per-container three-minute history. Narrow splits wrap the detail header, drop tab icons, collapse the monitor to one column and stack the file preview while hiding type/size columns; the confirm dialog falls back to the default `docker` CLI, portaled dialogs/popovers regain their intended widths, and reopening a container PTY clears stale output.
+
 ## [0.7.17] — 2026-11-28
 
 - **0.7.17 正式版**。汇总 beta.1～beta.2：只读连接禁止命令执行与终端注入（P0 安全加固——原只读命令白名单可被进程替换、重定向与带写参数的动词穿透，只读连接现为 inspection-only，巡检走 `sftp_list_dir` / `sftp_stat` / `sftp_read_file`）；SFTP 跨会话传输「发送到会话…」——右键把选中的文件/文件夹经前端中继泵到其他在线服务器，进度/取消/暂停全在传输面板，文件夹按 cp -r 语义整树中继、目标侧逐级建目录（#334）；修复撞名上传「自动重命名」策略**静默覆盖远端同名文件**的数据丢失 bug——`sftp/rename-unique` 探测极性在 10 月加固批次被改反，撞名烧满 999 次探测后失败、前端回落原名，慢链路上表现为任务长时间停在「等待中」（#337）；修复 sz 下载 ~10MB 文件进度走完无任何反馈——完成结算早于落盘保存，成功提示被静默跳过而文件其实已存盘（#336）；SFTP 面板快捷键 `F2` 重命名 / `Delete` 删除（面板空白焦点下也生效）+ 传输 tab 改叫「传输」、上传设置独立分组（#337）。
