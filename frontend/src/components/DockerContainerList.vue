@@ -154,7 +154,7 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
                 :class="{ 'is-active': rowMenu.isOpen(container.id) }"
                 :title="props.t('docker.colActions')"
                 :aria-label="props.t('docker.colActions')"
-                aria-haspopup="menu"
+                aria-haspopup="dialog"
                 :aria-expanded="rowMenu.isOpen(container.id)"
                 @pointerenter="rowMenu.hoverTrigger(container.id)"
                 @pointerleave="rowMenu.leaveToClose()"

@@ -4,9 +4,8 @@ import type { TerminalWriteThrottle } from "../lib/terminalWriteThrottle";
 import type { TerminalSyncOutput } from "../lib/terminalModeQueries";
 import { computed, type Ref, onBeforeUnmount } from "vue";
 import { applyAppearanceColorVars } from "../../../shared/frontend/hostThemeRuntime";
-import { DBX_POPOVER, resolveAppearance, TERMINAL_ANSI, type DbxPluginAppearanceInput } from "../lib/appearance";
-import { applySchemeToTerminalTheme, CUSTOM_SCHEME_LIMIT, CUSTOM_THEME_LIMIT, persistTerminalAppearance, sanitizeAppearanceSettings, terminalOptionPatch, terminalPaddingVars, type TerminalAppearanceProfile, type TerminalAppearanceSettings } from "../lib/terminalAppearance";
-import { sanitizeTerminalBackground } from "../lib/terminalBackground";
+import { DBX_POPOVER, resolveAppearance, type DbxPluginAppearanceInput } from "../lib/appearance";
+import { applySchemeToTerminalTheme, baseHostTerminalTheme, CUSTOM_SCHEME_LIMIT, CUSTOM_THEME_LIMIT, persistTerminalAppearance, sanitizeAppearanceSettings, terminalOptionPatch, terminalPaddingVars, type TerminalAppearanceProfile, type TerminalAppearanceSettings } from "../lib/terminalAppearance";
 import { registerTerminalModeQueryHandlers } from "../lib/terminalModeQueries";
 import { handleTerminalColorQuery } from "../lib/terminalOsc";
 import { schemeIdFromName, schemeTone, uniqueSchemeId, type TerminalColorScheme, type TerminalThemeLike } from "../lib/terminalScheme";
@@ -43,21 +42,8 @@ let oscColorQueryDisposables: { dispose(): void }[] = [];
 let modeQueryDisposables: { dispose(): void }[] = [];
 
 function hostTerminalTheme(): TerminalThemeLike {
-  const colors = appearance.value.colors;
-  // issue #73：宿主设了背景图片时下发的底色常是 transparent 或
-  // var()/color-mix() 这类需级联求值的形态，xterm 的 ITheme 颜色解析拿不到值
-  // 就静默回退内建默认底 #000（另有 alpha=0 被压成不透明黑）。进 xterm 前净化
-  // 一次；净化只覆盖终端底色（含同源的 --ssh-terminal-background 变量），
-  // --background 等 UI 变量仍用宿主原值。
-  const terminalBackground = sanitizeTerminalBackground(colors.background, appearance.value.colorScheme);
-  return {
-    background: terminalBackground,
-    foreground: colors.foreground,
-    cursor: colors.foreground,
-    cursorAccent: terminalBackground,
-    selectionBackground: appearance.value.colorScheme === "dark" ? "#5f6f8a88" : "#93b4e088",
-    ...TERMINAL_ANSI[appearance.value.colorScheme],
-  };
+  // 底色净化（issue #73）与 ANSI 合成收敛到 lib：容器终端复用同一起点。
+  return baseHostTerminalTheme(appearance.value.colors, appearance.value.colorScheme);
 }
 
 // 实际生效的主题：宿主基底 + 用户选定方案（未启用方案时原样返回基底）。

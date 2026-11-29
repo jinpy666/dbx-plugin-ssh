@@ -12,6 +12,7 @@ import {
   activeProfileId,
   allAppearanceProfiles,
   applySchemeToTerminalTheme,
+  baseHostTerminalTheme,
   defaultTerminalAppearanceState,
   findScheme,
   loadTerminalAppearance,
@@ -197,6 +198,24 @@ describe("方案槽位解析", () => {
     expect(findScheme([], "dracula")?.name).toBe("Dracula");
     expect(findScheme([], "no-such-scheme")).toBeNull();
     expect(findScheme([], null)).toBeNull();
+  });
+});
+
+describe("宿主基底主题", () => {
+  it("净化不可用底色并补齐 ANSI/光标/选区字段", () => {
+    const theme = baseHostTerminalTheme({ background: "transparent", foreground: "#d7d7db" }, "dark");
+    expect(theme.background).toBe("rgb(19 20 22)");
+    expect(theme.foreground).toBe("#d7d7db");
+    expect(theme.cursor).toBe("#d7d7db");
+    expect(theme.cursorAccent).toBe(theme.background);
+    expect(theme.selectionBackground).toBe("#5f6f8a88");
+    expect(Object.keys(theme)).toEqual(expect.arrayContaining(["black", "brightWhite", "blue"]));
+  });
+
+  it("浅色方案使用浅色选区与规范底色", () => {
+    const theme = baseHostTerminalTheme({ background: "", foreground: "#0a0a0a" }, "light");
+    expect(theme.background).toBe("rgb(255 255 255)");
+    expect(theme.selectionBackground).toBe("#93b4e088");
   });
 });
 

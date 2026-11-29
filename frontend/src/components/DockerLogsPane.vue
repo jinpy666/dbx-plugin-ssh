@@ -13,10 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { useDockerLogStream } from "../composables/useDockerLogStream";
 import { createOutputGate, type OutputGate } from "../lib/terminalBackpressure";
 import { createTerminalWriteThrottle, type TerminalWriteThrottle } from "../lib/terminalWriteThrottle";
-import { loadTerminalAppearance, terminalOptionPatch } from "../lib/terminalAppearance";
-import { loadTerminalFontOverride } from "../lib/terminalFont";
-import { DBX_APPEARANCE_PALETTES, TERMINAL_ANSI } from "../lib/appearance";
-import { pluginStore } from "../lib/pluginStore";
+import { currentHostTerminalOptions } from "../lib/terminalHostTheme";
 
 interface LogsTarget {
   id: string;
@@ -76,27 +73,22 @@ function ensureTerminal(): boolean {
   if (terminal) return true;
   const host = terminalHost.value;
   if (!host) return false;
-  const settings = loadTerminalAppearance(pluginStore).settings;
-  const patch = terminalOptionPatch(settings);
-  const font = loadTerminalFontOverride(pluginStore);
-  const scheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
-  const palette = DBX_APPEARANCE_PALETTES[scheme];
+  // 只读日志视图也走工作台终端的主题/字体合成，和容器 PTY 保持一致。
+  const { patch, behavior, font, theme } = currentHostTerminalOptions();
   terminal = new Terminal({
     disableStdin: true,
     convertEol: false,
-    scrollback: 5000,
-    fontFamily: font.fontFamily ?? undefined,
-    fontSize: font.fontSize ?? 12,
+    fontFamily: font.fontFamily,
+    fontSize: font.fontSize,
     fontWeight: patch.fontWeight,
+    fontWeightBold: patch.fontWeightBold,
     lineHeight: patch.lineHeight,
     letterSpacing: patch.letterSpacing,
-    theme: {
-      background: palette.background,
-      foreground: palette.foreground,
-      cursor: palette.foreground,
-      selectionBackground: palette.muted,
-      ...TERMINAL_ANSI[scheme],
-    },
+    drawBoldTextInBrightColors: patch.drawBoldTextInBrightColors,
+    minimumContrastRatio: patch.minimumContrastRatio,
+    scrollback: behavior.scrollback,
+    wordSeparator: behavior.wordSeparator,
+    theme,
   });
   terminal.open(host);
   throttle = createTerminalWriteThrottle({
@@ -281,10 +273,10 @@ onBeforeUnmount(() => {
 .docker-logs-term {
   flex: 1 1 auto;
   min-height: 160px;
-  padding: 6px;
   border-radius: 6px;
   overflow: hidden;
-  background: var(--terminal-bg, rgba(0, 0, 0, 0.4));
+  /* 内边距与底色交给共享的 .xterm 规则（见 style.css），和工作台终端一致。 */
+  background: var(--ssh-terminal-background);
 }
 
 .docker-logs-pre {

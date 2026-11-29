@@ -241,6 +241,7 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
   const {
     snapshot: statsSnapshot,
     history: statsHistory,
+    histories: statsHistories,
     error: statsError,
   } = useDockerStats({
     params: dockerParams,
@@ -315,6 +316,7 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     pollPaused,
     statsSnapshot,
     statsHistory,
+    statsHistories,
     statsError,
     engineSettings,
     applyEngineSettings,

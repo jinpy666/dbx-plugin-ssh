@@ -85,7 +85,9 @@ function apply(): void {
 </template>
 
 <style scoped>
-.docker-engine-popover {
+/* PopoverContent 由子组件 portal 渲染，根节点不带本组件的 scoped 标记；
+   根级样式必须 :global 才能在弹层上生效（字段内部样式仍走 scoped）。 */
+:global(.docker-engine-popover) {
   min-width: 300px;
   display: flex;
   flex-direction: column;

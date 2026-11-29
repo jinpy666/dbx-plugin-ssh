@@ -42,6 +42,15 @@ describe("DockerActionConfirmDialog", () => {
     wrapper.unmount();
   });
 
+  it("falls back to the default docker CLI when no engine CLI is configured", async () => {
+    const wrapper = mountDialog({ id: "c1", name: "web", action: "kill" }, { cli: "" });
+    await flushPromises();
+    const text = body().querySelector(".docker-confirm-body")?.textContent ?? "";
+    expect(text).toContain('"cli":"docker"');
+    expect(text).not.toContain('"cli":""');
+    wrapper.unmount();
+  });
+
   it("maps every action to its label key", async () => {
     for (const [action, key] of [
       ["start", "docker.actionStart"],

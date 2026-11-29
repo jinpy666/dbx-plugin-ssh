@@ -45,10 +45,10 @@ const stubs = {
     props: ["target", "active"],
     template: `<div class="terminal-stub" :data-target="target.id" :data-active="String(active)" />`,
   },
-  DockerStatsBar: {
-    name: "DockerStatsBar",
-    props: ["snapshot"],
-    template: `<div class="stats-stub" :data-count="snapshot.stats.length" />`,
+  DockerMonitorPane: {
+    name: "DockerMonitorPane",
+    props: ["snapshot", "history"],
+    template: `<div class="stats-stub" :data-count="snapshot.stats.length" :data-history="history.length" />`,
   },
 };
 

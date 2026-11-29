@@ -390,7 +390,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 /* 内边距可经外观设置覆盖：四个方向各自一个变量，变量缺失时回落内置值
    （左 10 / 右 0 / 上 5 / 下 8）。必须挂在 .xterm（terminal.element）上——
    FitAddon 只读 element 自身 padding 扣减行数，挂宿主 div 会多算一行。 */
-.terminal-host .xterm {
+.terminal-host .xterm,
+.docker-terminal-host .xterm,
+.docker-logs-term .xterm {
   height: 100%;
   padding: var(--ssh-terminal-padding-top, 5px) var(--ssh-terminal-padding-right, 0) var(--ssh-terminal-padding-bottom, 8px) var(--ssh-terminal-padding-left, 10px);
   background: var(--ssh-terminal-background);
@@ -400,7 +402,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
    是 `.xterm .xterm-viewport`（0,2,0），靠导入顺序即可覆盖；升 beta 后特异性
    变高，低特异性写法静默失效、padding 环带复现黑边。这里提到 .xterm .xterm-viewport
    （同为 0,3,0），本文件在 xterm.css 之后导入，同特异性后者生效。 */
-.terminal-host .xterm .xterm-viewport {
+.terminal-host .xterm .xterm-viewport,
+.docker-terminal-host .xterm .xterm-viewport,
+.docker-logs-term .xterm .xterm-viewport {
   scrollbar-width: none !important;
   /* xterm 6：主题背景色改内联到 .xterm-scrollable-element（内容盒，避开了
      .xterm 的 padding），viewport 不再内联着色、保留库默认 #000，其矩形

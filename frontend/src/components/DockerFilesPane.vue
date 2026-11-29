@@ -556,4 +556,17 @@ watch(
     grid-template-columns: 1fr;
   }
 }
+/* 窄详情（分栏拖到 55%+）：文件区不能保持「列表 + 预览」双栏，改为上下
+   堆叠并收起类型/大小列，否则文件名只剩 2–3 个字。container 在
+   DockerDetailPane 的 .docker-detail 上。 */
+@container (max-width: 560px) {
+  .docker-files-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .docker-files-kind,
+  .docker-files-size {
+    display: none;
+  }
+}
 </style>

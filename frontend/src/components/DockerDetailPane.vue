@@ -51,7 +51,7 @@ const displayName = (container: DockerContainerRow): string =>
   <section class="docker-detail">
     <header class="docker-detail-head">
       <span class="docker-detail-logo" aria-hidden="true"><Box /></span>
-      <strong class="docker-detail-name mono" :title="props.container.id">{{ displayName(props.container) }}</strong>
+      <strong class="docker-detail-name mono" :title="props.container.name || props.container.id">{{ displayName(props.container) }}</strong>
       <span class="docker-badge" :class="dockerStateClass(props.container.state)">{{ props.container.state }}</span>
       <div
         class="docker-detail-tabs"
@@ -105,6 +105,8 @@ const displayName = (container: DockerContainerRow): string =>
 
 <style scoped>
 .docker-detail {
+  /* 容器宽度查询：分栏拖到 70% 时详情只剩 ~300px，页头/监控页按此收窄。 */
+  container-type: inline-size;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -141,6 +143,7 @@ const displayName = (container: DockerContainerRow): string =>
 }
 
 .docker-detail-name {
+  min-width: 0;
   max-width: 30%;
   overflow: hidden;
   font-size: 12px;
@@ -232,5 +235,38 @@ const displayName = (container: DockerContainerRow): string =>
   flex: 1 1 auto;
   flex-direction: column;
   overflow: auto;
+}
+
+/* 窄详情（分栏拖到 55%+ 时详情约 300px）：页头折成两行、页签去图标，
+  四个页签都保持可点；否则会横向裁掉「Terminal / Resource usage」。 */
+@container (max-width: 520px) {
+  .docker-detail-head {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .docker-detail-name {
+    max-width: none;
+    flex: 1 1 auto;
+  }
+
+  .docker-detail-close {
+    margin-left: auto;
+  }
+
+  .docker-detail-tabs {
+    order: 3;
+    flex: 1 1 100%;
+  }
+
+  .docker-detail-tab {
+    gap: 4px;
+    padding: 4px 6px;
+    font-size: 10px;
+  }
+
+  .docker-detail-tab :deep(svg) {
+    display: none;
+  }
 }
 </style>

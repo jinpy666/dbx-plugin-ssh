@@ -203,6 +203,7 @@ const theme: DbxPluginTheme = {
 };
 theme.tokens["--color-primary"] = light ? "rgb(23 23 23)" : "rgb(59 130 246)";
 theme.tokens["--color-primary-foreground"] = "rgb(255 255 255)";
+theme.tokens["--font-mono"] = appearance.terminal.fontFamily; theme.tokens["--font-sans"] = "Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif";
 theme.tokens["--color-success"] = light ? "rgb(22 163 74)" : "rgb(74 222 128)";
 theme.tokens["--color-warning"] = light ? "rgb(217 119 6)" : "rgb(251 191 36)";
 theme.tokens["--color-info"] = light ? "rgb(37 99 235)" : "rgb(96 165 250)";
@@ -211,7 +212,6 @@ theme.tokens["--color-info"] = light ? "rgb(37 99 235)" : "rgb(96 165 250)";
 // Tailwind fallback aliases back into themselves in the visual fixture.
 for (const [key, value] of Object.entries(theme.tokens)) document.documentElement.style.setProperty(key, value);
 document.documentElement.dataset.dbxTheme = theme.appearance;
-
 function terminalFrame(sequence: number, text: string) {
   const data = new TextEncoder().encode(text);
   const frame = new Uint8Array(9 + data.length);

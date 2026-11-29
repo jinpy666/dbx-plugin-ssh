@@ -8,13 +8,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { Loader2, RotateCw } from "@lucide/vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { useDockerTerminal } from "../composables/useDockerTerminal";
 import { writeDockerTerminalFrames } from "../lib/dockerTerminalFrames";
 import { createOutputGate, type OutputGate } from "../lib/terminalBackpressure";
 import { createTerminalWriteThrottle, type TerminalWriteThrottle } from "../lib/terminalWriteThrottle";
-import { loadTerminalAppearance, terminalOptionPatch } from "../lib/terminalAppearance";
-import { loadTerminalFontOverride } from "../lib/terminalFont";
-import { DBX_APPEARANCE_PALETTES, TERMINAL_ANSI } from "../lib/appearance";
+import { currentHostTerminalOptions, currentHostTerminalTheme } from "../lib/terminalHostTheme";
+import { handleTerminalColorQuery } from "../lib/terminalOsc";
 
 interface TerminalTarget {
   id: string;
@@ -39,6 +39,9 @@ let fitAddon: FitAddon | null = null;
 let throttle: TerminalWriteThrottle | null = null;
 let gate: OutputGate | null = null;
 let resizeObserver: ResizeObserver | null = null;
+let appearanceObserver: MutationObserver | null = null;
+let appearanceFrame = 0;
+let oscDisposables: Array<{ dispose(): void }> = [];
 
 const handle = useDockerTerminal({
   onData(data) {
@@ -71,33 +74,71 @@ const statusText = computed(() => {
   return "";
 });
 
+/** 外观设置变更（宿主切主题/改配色/改字号）时就地刷新，不重建终端。 */
+function applyAppearanceToTerminal(): void {
+  if (!terminal) return;
+  const { patch, behavior, font, theme } = currentHostTerminalOptions();
+  terminal.options.theme = theme;
+  terminal.options.fontFamily = font.fontFamily;
+  terminal.options.fontSize = font.fontSize;
+  terminal.options.fontWeight = patch.fontWeight;
+  terminal.options.fontWeightBold = patch.fontWeightBold;
+  terminal.options.lineHeight = patch.lineHeight;
+  terminal.options.letterSpacing = patch.letterSpacing;
+  terminal.options.cursorStyle = patch.cursorStyle;
+  terminal.options.cursorBlink = patch.cursorBlink;
+  terminal.options.cursorInactiveStyle = patch.cursorInactiveStyle;
+  terminal.options.drawBoldTextInBrightColors = patch.drawBoldTextInBrightColors;
+  terminal.options.minimumContrastRatio = patch.minimumContrastRatio;
+  terminal.options.scrollback = behavior.scrollback;
+  terminal.options.scrollOnUserInput = behavior.scrollOnUserInput;
+  terminal.options.wordSeparator = behavior.wordSeparator;
+  terminal.options.ignoreBracketedPasteMode = behavior.ignoreBracketedPasteMode;
+  terminal.options.macOptionIsMeta = behavior.macOptionIsMeta;
+  fitAddon?.fit();
+  void handle.resize(terminal.cols, terminal.rows);
+}
+
 function ensureTerminal(): boolean {
   if (terminal) return true;
   if (!host.value) return false;
-  const appearance = loadTerminalAppearance();
-  const patch = terminalOptionPatch(appearance.settings);
-  const font = loadTerminalFontOverride();
-  const scheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
-  const palette = DBX_APPEARANCE_PALETTES[scheme];
+  const { patch, behavior, font, theme } = currentHostTerminalOptions();
   terminal = new Terminal({
     convertEol: false,
-    scrollback: 5000,
-    fontFamily: font.fontFamily ?? undefined,
-    fontSize: font.fontSize ?? 12,
+    cursorBlink: patch.cursorBlink,
+    cursorStyle: patch.cursorStyle,
+    cursorInactiveStyle: patch.cursorInactiveStyle,
+    fontFamily: font.fontFamily,
+    fontSize: font.fontSize,
     fontWeight: patch.fontWeight,
+    fontWeightBold: patch.fontWeightBold,
     lineHeight: patch.lineHeight,
     letterSpacing: patch.letterSpacing,
-    theme: {
-      background: palette.background,
-      foreground: palette.foreground,
-      cursor: palette.foreground,
-      selectionBackground: palette.muted,
-      ...TERMINAL_ANSI[scheme],
-    },
+    drawBoldTextInBrightColors: patch.drawBoldTextInBrightColors,
+    minimumContrastRatio: patch.minimumContrastRatio,
+    scrollback: behavior.scrollback,
+    scrollOnUserInput: behavior.scrollOnUserInput,
+    wordSeparator: behavior.wordSeparator,
+    ignoreBracketedPasteMode: behavior.ignoreBracketedPasteMode,
+    macOptionIsMeta: behavior.macOptionIsMeta,
+    // Unicode11Addon 的 activeVersion 走 proposed API（与工作台终端一致）。
+    allowProposedApi: true,
+    theme,
   });
   fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
   terminal.open(host.value);
+  // 与工作台终端一致：emoji/新版 CJK 按两列计宽，表格/对齐输出不会错位。
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = "11";
+  // vim/tmux 启动时用 OSC 10/11 查询前景/背景色；xterm 内核不应答，需按当前
+  // 生效主题补答，否则容器内 TUI 会按内建色板渲染。颜色"设置"分支交回内核。
+  oscDisposables = [
+    terminal.parser.registerOscHandler(10, (data) =>
+      handleTerminalColorQuery(terminal!, 10, currentHostTerminalTheme().foreground, "#c9d1d9", data)),
+    terminal.parser.registerOscHandler(11, (data) =>
+      handleTerminalColorQuery(terminal!, 11, currentHostTerminalTheme().background, "#0d1117", data)),
+  ];
   terminal.onData((data) => {
     handle.sendInput(new TextEncoder().encode(data));
   });
@@ -116,6 +157,8 @@ function ensureTerminal(): boolean {
 }
 
 function disposeTerminal(): void {
+  for (const disposable of oscDisposables) disposable.dispose();
+  oscDisposables = [];
   throttle?.dispose();
   throttle = null;
   gate = null;
@@ -133,6 +176,9 @@ async function begin(): Promise<void> {
   if (!ensureTerminal()) return;
   fitAddon?.fit();
   const size = terminal;
+  // 每次打开都是新 PTY：清掉上一段会话的横幅/提示，避免切页签回来看到两份
+  // 起始输出（关闭时只停流，xterm 缓冲仍在）。
+  size?.reset();
   connecting.value = true;
   const started = await handle.open({
     ...props.params(),
@@ -144,6 +190,8 @@ async function begin(): Promise<void> {
   connecting.value = false;
   if (!started) {
     error.value = error.value || props.t("docker.terminalStartFailed");
+  } else {
+    terminal?.focus();
   }
 }
 
@@ -176,11 +224,34 @@ onMounted(() => {
     });
     resizeObserver.observe(host.value);
   }
+  // 宿主外观（主题/配色方案/字体）经 documentElement 的 class/style 下发；
+  // 与工作台终端一样就地跟随，容器终端不必重开就能换主题。
+  if (typeof MutationObserver === "function") {
+    appearanceObserver = new MutationObserver(() => {
+      if (appearanceFrame) return;
+      if (typeof requestAnimationFrame !== "function") {
+        applyAppearanceToTerminal();
+        return;
+      }
+      appearanceFrame = requestAnimationFrame(() => {
+        appearanceFrame = 0;
+        applyAppearanceToTerminal();
+      });
+    });
+    appearanceObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme"],
+    });
+  }
 });
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = null;
+  appearanceObserver?.disconnect();
+  appearanceObserver = null;
+  if (appearanceFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(appearanceFrame);
+  appearanceFrame = 0;
   void handle.close();
   disposeTerminal();
 });
@@ -211,11 +282,12 @@ onBeforeUnmount(() => {
   gap: 0.25rem;
 }
 .docker-terminal-host {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background: var(--terminal-background, #111);
-  padding: 0.25rem;
+  /* 与工作台终端同一底色变量；内边距/视口规则在 style.css 里共用。 */
+  background: var(--ssh-terminal-background);
 }
 .docker-terminal-status {
   display: flex;

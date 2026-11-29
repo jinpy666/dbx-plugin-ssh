@@ -3,6 +3,7 @@
 // 父层持有 confirmTarget/busy 并驱动执行；本组件只呈现动作名与影响面文案。
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { X } from "@lucide/vue";
+import { DEFAULT_DOCKER_CLI } from "../lib/dockerEngine";
 import type { DockerActionName, DockerActionTarget } from "../lib/dockerActions";
 
 // 动作动词 → 静态 i18n key（i18nKeyReferences.spec 只认字面量 key）。
@@ -37,7 +38,7 @@ const emit = defineEmits<{
         <button type="button" class="icon-button" :title="t('docker.cancel')" :aria-label="t('docker.cancel')" @click="emit('confirm', false)"><X /></button>
       </div>
       <p class="docker-confirm-body mono">
-        {{ target ? t("docker.confirmBody", { cli, action: target.action, name: target.name }) : "" }}
+        {{ target ? t("docker.confirmBody", { cli: cli || DEFAULT_DOCKER_CLI, action: target.action, name: target.name }) : "" }}
       </p>
       <div class="docker-dialog-actions">
         <button type="button" class="docker-secondary-button" :disabled="busy" @click="emit('confirm', false)">
@@ -52,7 +53,9 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
-.docker-dialog {
+/* DialogContent 是子组件渲染的 portal 根节点，scoped 选择器命中不了，
+   根级宽度约束必须 :global。 */
+:global(.docker-dialog) {
   max-width: 460px;
 }
 

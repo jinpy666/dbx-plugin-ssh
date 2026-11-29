@@ -14,7 +14,9 @@
 // 见 pluginStore.ts）；读写在函数体 try 内完成——历史上直读 window.localStorage
 // 在 opaque origin 下「访问属性」本身就抛 SecurityError（同 terminalFont.ts 的约定）。
 
+import { TERMINAL_ANSI } from "./appearance";
 import { pluginStore } from "./pluginStore";
+import { sanitizeTerminalBackground } from "./terminalBackground";
 import {
   builtinSchemeById,
   normalizeHexColor,
@@ -374,6 +376,26 @@ export function resolveActiveScheme(
  *   `ls`/`git diff` 等彩色输出跟随方案而与宿主 UI 不打架。
  * - 未启用方案时原样返回 base，确保默认路径零行为变化。
  */
+/**
+ * 宿主基底主题：底色净化（issue #73）+ 宿主前景/光标/选区 + 16 色 ANSI。
+ * App 的 useTerminalAppearance 与容器终端共用这一合成起点，配色方案再经
+ * `applySchemeToTerminalTheme` 叠加——两处终端才不会一套主题两种字号观感。
+ */
+export function baseHostTerminalTheme(
+  colors: { background: string; foreground: string },
+  colorScheme: "light" | "dark",
+): TerminalThemeLike {
+  const background = sanitizeTerminalBackground(colors.background, colorScheme);
+  return {
+    background,
+    foreground: colors.foreground,
+    cursor: colors.foreground,
+    cursorAccent: background,
+    selectionBackground: colorScheme === "dark" ? "#5f6f8a88" : "#93b4e088",
+    ...TERMINAL_ANSI[colorScheme],
+  };
+}
+
 export function applySchemeToTerminalTheme(
   base: TerminalThemeLike,
   settings: TerminalAppearanceSettings,

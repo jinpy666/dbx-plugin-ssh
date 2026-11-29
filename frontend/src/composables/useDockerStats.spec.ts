@@ -84,15 +84,28 @@ describe("useDockerStats history", () => {
     scope.stop();
   });
 
+  it("records a per-container series keyed by the sidecar id", async () => {
+    const { histories, refresh, scope } = setup();
+    await settle();
+    expect(histories.value.c1).toHaveLength(1);
+    await refresh();
+    await settle();
+    expect(histories.value.c1.map((point) => point.cpuPercent)).toEqual([10, 15]);
+    expect(Object.keys(histories.value)).toEqual(["c1"]);
+    scope.stop();
+  });
+
   it("clears the trend when the watched container set changes", async () => {
-    const { history, ids, enabled, scope } = setup();
+    const { history, histories, ids, enabled, scope } = setup();
     await settle();
     expect(history.value.length).toBeGreaterThan(0);
+    expect(histories.value.c1.length).toBeGreaterThan(0);
     enabled.value = false;
     await settle();
     ids.value = ["c2"];
     await settle();
     expect(history.value).toEqual([]);
+    expect(histories.value).toEqual({});
     scope.stop();
   });
 

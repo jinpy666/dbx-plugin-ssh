@@ -37,7 +37,7 @@ describe("DockerDetailPane", () => {
   it("renders the container identity and four tabs", () => {
     const wrapper = mountDetail();
     expect(wrapper.find(".docker-detail-name").text()).toBe("web-1");
-    expect(wrapper.find(".docker-detail-name").attributes("title")).toBe(container.id);
+    expect(wrapper.find(".docker-detail-name").attributes("title")).toBe(container.name);
     expect(wrapper.find(".docker-badge").text()).toBe("running");
     expect(wrapper.find(".docker-badge").classes()).toContain("docker-state-running");
     expect(wrapper.findAll("[role='tab']").map((tab) => tab.attributes("data-test"))).toEqual([

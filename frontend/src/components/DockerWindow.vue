@@ -15,7 +15,7 @@ import DockerDetailPane, { type DockerDetailTab } from "./DockerDetailPane.vue";
 import DockerLogsPane from "./DockerLogsPane.vue";
 import DockerFilesPane from "./DockerFilesPane.vue";
 import DockerTerminalPane from "./DockerTerminalPane.vue";
-import DockerStatsBar from "./DockerStatsBar.vue";
+import DockerMonitorPane from "./DockerMonitorPane.vue";
 import { useDockerContainers, type DockerInspectSummary } from "../composables/useDockerContainers";
 
 const props = defineProps<{
@@ -38,6 +38,7 @@ const {
   listError,
   pollPaused,
   statsSnapshot,
+  statsHistories,
   statsError,
   engineSettings,
   applyEngineSettings,
@@ -192,6 +193,12 @@ const selectedStats = computed(() => {
       (target.name !== "" && stat.name === target.name),
   );
   return { ...statsSnapshot.value, stats };
+});
+
+/** 选中容器的趋势序列：键与快照同一份容器 id（可能是 12 位短 id）。 */
+const selectedHistory = computed(() => {
+  const stat = selectedStats.value?.stats[0];
+  return stat ? statsHistories.value[stat.containerId] ?? [] : [];
 });
 
 // —— 分栏宽度（拖拽 + 方向键；夹取 25–70）—————————————————————
@@ -389,10 +396,11 @@ onScopeDispose(stopDrag);
             />
           </template>
           <template #monitor>
-            <DockerStatsBar
+            <DockerMonitorPane
               v-if="selectedStats && selectedStats.stats.length"
               :t="props.t"
               :snapshot="selectedStats"
+              :history="selectedHistory"
               :error="statsError"
             />
             <p v-else class="docker-empty">{{ props.t("docker.statsUnavailable") }}</p>
@@ -531,8 +539,10 @@ onScopeDispose(stopDrag);
 .docker-unavailable {
   align-items: flex-start;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   padding: 14px;
+  /* 不可用原因是要读的正文，不再随空态整体压暗。 */
+  opacity: 1;
 }
 
 .docker-empty-title {
@@ -541,7 +551,10 @@ onScopeDispose(stopDrag);
 }
 
 .docker-empty-hint {
+  max-width: 68ch;
   margin: 0;
+  color: var(--muted-foreground);
+  line-height: 1.55;
 }
 
 .docker-hint {

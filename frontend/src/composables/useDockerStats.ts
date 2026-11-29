@@ -49,6 +49,8 @@ export interface UseDockerStatsResult {
   snapshot: Ref<DockerStatsSnapshot>;
   /** 面板打开期间的总量趋势（60 点 × 3s ≈ 3 分钟），换容器集合即清空。 */
   history: Ref<DockerStatsPoint[]>;
+  /** 每个容器各自的趋势（键为 sidecar 返回的 id，可能是 12 位短 id）。 */
+  histories: Ref<Record<string, DockerStatsPoint[]>>;
   error: Ref<string>;
   loading: Ref<boolean>;
   refresh: () => Promise<void>;
@@ -67,6 +69,7 @@ function defaultInvoke(
 export function useDockerStats(options: UseDockerStatsOptions): UseDockerStatsResult {
   const snapshot = ref<DockerStatsSnapshot>({ ...EMPTY_DOCKER_STATS, stats: [] });
   const history = ref<DockerStatsPoint[]>([]);
+  const histories = ref<Record<string, DockerStatsPoint[]>>({});
   const error = ref("");
   const loading = ref(false);
   const intervalMs = options.intervalMs ?? DOCKER_STATS_INTERVAL_MS;
@@ -86,6 +89,7 @@ export function useDockerStats(options: UseDockerStatsOptions): UseDockerStatsRe
     const ids = normalizeContainerIds(options.containerIds());
     if (!isEnabled() || ids.length === 0) {
       snapshot.value = { ...EMPTY_DOCKER_STATS, stats: [] };
+      histories.value = {};
       error.value = "";
       previous = null;
       return;
@@ -115,12 +119,27 @@ export function useDockerStats(options: UseDockerStatsOptions): UseDockerStatsRe
       });
       snapshot.value = { ...next, stats };
       const totals = aggregateDockerStats(stats);
+      const pointAt = next.sampledAt || at;
       history.value = pushDockerStatsPoint(history.value, {
-        at: next.sampledAt || at,
+        at: pointAt,
         cpuPercent: totals.cpuPercent,
         memPercent: totals.memPercent,
         netBytesPerSec: totals.netRxRate + totals.netTxRate,
       });
+      // 每容器一条环缓冲：资源页按选中容器取序列，切容器不必重新等一轮采样。
+      const nextHistories: Record<string, DockerStatsPoint[]> = {};
+      for (const sample of stats) {
+        nextHistories[sample.containerId] = pushDockerStatsPoint(
+          histories.value[sample.containerId] ?? [],
+          {
+            at: pointAt,
+            cpuPercent: sample.cpuPercent,
+            memPercent: sample.memPercent,
+            netBytesPerSec: (sample.netRxRate ?? 0) + (sample.netTxRate ?? 0),
+          },
+        );
+      }
+      histories.value = nextHistories;
       previous = { at, samples: new Map(stats.map((sample) => [sample.containerId, sample])) };
       error.value = "";
     } catch (cause) {
@@ -162,7 +181,10 @@ export function useDockerStats(options: UseDockerStatsOptions): UseDockerStatsRe
     [() => normalizeContainerIds(options.containerIds()).join(","), () => isEnabled()],
     ([idsKey, enabled], [previousIdsKey]) => {
       // 换了容器集合，旧曲线不再可比：清空趋势但保留轮询状态机。
-      if (idsKey !== previousIdsKey) history.value = [];
+      if (idsKey !== previousIdsKey) {
+        history.value = [];
+        histories.value = {};
+      }
       if (enabled) start();
       else stop();
     },
@@ -176,5 +198,5 @@ export function useDockerStats(options: UseDockerStatsOptions): UseDockerStatsRe
     }
   });
 
-  return { snapshot, history, error, loading, refresh, start, stop };
+  return { snapshot, history, histories, error, loading, refresh, start, stop };
 }
