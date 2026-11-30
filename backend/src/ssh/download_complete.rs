@@ -357,6 +357,8 @@ impl SshRuntime {
             "fileCount": tree.file_count, "failedCount": failed_count, "skippedCount": tree.skipped,
         });
         task["localPath"] = json!(final_root.to_string_lossy());
+        // 自主下载的工作台拿不到 finish 的返回值，失败样本随终态事件走。
+        task["failedFiles"] = json!(failed_files);
         self.record_transfer(task.clone());
         emitter
             .event("sftp/transfer/progress", task)

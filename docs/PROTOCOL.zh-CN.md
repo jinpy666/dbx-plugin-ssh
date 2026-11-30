@@ -97,6 +97,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `filesystem/list`、`filesystem/read`、`filesystem/write`、`filesystem/delete`、`filesystem/rename`、`filesystem/createDirectory` | 宿主 filesystem-provider 面（manifest 贡献点）：会话归属 `sessionId` 可省、改传 `connectionId` 自动解析到该连接的存活会话；路径参数统一为 `uri`（`sftp:` scheme，归一化剥 `.`/`..`，**无 `..` 逃逸**）。`list {uri}` → `{entries}`（同 `sftp/list` 形状，固定 auto 编码、不支持 `includeOwner`）；`read {uri, offset?, maxBytes?（缺省 256KiB，钳 1–1MiB）}` → `{dataBase64, contentType, truncated}`；`write {uri, dataBase64, create?=false, overwrite?=false}` 过 `ensure_writable` 只读门禁、≤1 MiB（超限提示改走传输槽）、`.dbx-part` 暂存原子落位；`delete {uri, recursive?=false}`；`rename {sourceUri, targetUri}`。宿主面固定 auto：latin-1 裸包车道不适用（编码容错只面向 SFTP 面板） |
 | `sftp/bookmarks/list`、`sftp/bookmarks/save`、`sftp/bookmarks/delete` | SFTP 路径书签管理（**legacy**：权威已迁宿主 `host.storage`，仅 `list` 作一次性搬迁种子，见下文） |
 | `sftp/transfer/cancel` | 取消并清理临时状态（可选 `reason` slug 落入账本，见「上传两阶段计数与收尾语义」） |
+| `sftp/transfer/pause` | 暂停/恢复自主下载（`{ taskId, paused }`）：分块循环在 sidecar 内推进的任务只有经这个开关才会停住，非自主任务忽略。见「自主下载（autonomous）」 |
 | `sftp/transfer/list`、`sftp/transfer/status` | 查询会话传输任务列表 / 单任务状态（含历史，会话维度过滤）。status 对压缩任务附 `compression`/`ready`（下载）与 prep 进行中的 `phase`（M33，ready 等待的兜底轮询面）；下载行对启用并发多流预读窗口的任务附 optional `multistream: true`（ST12） |
 | `sftp/transfer/history` | 跨重启传输历史查询（持久化 + 内存 live 合并，见下文） |
 | `sftp/transfer/history/clear` | 清空已持久化及当前进程中的传输历史 |
@@ -510,7 +511,7 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 
 返回 `{ entries: SftpEntry[] }`。`SftpEntry` 基础字段：`name`、`uri`、`kind`（`file`/`directory`/`symlink`/`other`）、`size`、`modifiedAt`、`permissions`、`contentType`（可选字段缺省时省略）、`lossy`（布尔，文件名含 U+FFFD 替换字符时为 `true`，false 时字段省略——上游 lossy 解码后原始字节已不可恢复，UI 据此显示警示标记；语义详见下方 M14-B 文件名编码段）、`targetKind`（可选，`directory`/`file`/`other`；issue #330）。
 
-**符号链接目标类型（issue #330）**：`kind == "symlink"` 的条目额外做一次跟随探测（高层车道 `metadata`/STAT，latin-1 裸包车道 `stat`/FXP_STAT，均由服务器跟随链接），结果写入可选字段 `targetKind`：目标普通目录为 `directory`、普通文件为 `file`、其他/服务器未跟随（仍报链接）为 `other`。**只有 symlink 条目产生探测往返，普通文件/目录零额外 RTT；探测失败（断链、权限、服务器不支持 STAT）时字段省略**，前端保持旧行为（链接文档图标、双击不进入）。该字段只用于渲染与导航：`kind` 仍是链接自身，`sftp/delete`/`sftp/rename`/递归删除/覆盖判型一律按链接处理，**绝不因 `targetKind` 变成递归跟随**。目录符号链接在 UI 中显示文件夹图标，双击进入目标目录（地址栏保留链接路径）。
+**符号链接目标类型（issue #330）**：`kind == "symlink"` 的条目额外做一次跟随探测（高层车道 `metadata`/STAT，latin-1 裸包车道 `stat`/FXP_STAT，均由服务器跟随链接），结果写入可选字段 `targetKind`：目标普通目录为 `directory`、普通文件为 `file`、其他/服务器未跟随（仍报链接）为 `other`。**只有 symlink 条目产生探测往返，普通文件/目录零额外 RTT；探测失败（断链、权限、服务器不支持 STAT）时字段省略**，前端保持旧行为（链接文档图标、双击不进入）。该字段只用于渲染与导航：`kind` 仍是链接自身，`sftp/delete`/`sftp/rename`/递归删除/覆盖判型一律按链接处理，**绝不因 `targetKind` 变成递归跟随**。目录符号链接在 UI 中显示文件夹图标，双击进入目标目录（地址栏保留链接路径）。 高层车道的探测**成批并发发出**（每批 64 个 STAT，一次持有 SFTP 会话锁），而不是逐个等待——逐个等待让每个链接多付一个 RTT，实测 150 个链接的目录在 RTT 50 ms 下 8.5 s→0.64 s（200 个链接、RTT 100 ms：21.4 s→1.04 s）；latin-1 裸包车道同样成批：`RawSftp::stat_many` 一次发出一批 STAT、按 request id 对号收齐（不依赖服务器应答保序，失步/超时同样 poisoned），150 个链接 @50 ms RTT 实测 586 ms。
 
 
 **文件名编码（M14-B / M15-B）**：偏好 `sftp_name_encoding`（`auto`/`latin-1`，默认 `auto`）控制列表文件名的显示解码。`auto` 走高层客户端（合法 UTF-8 服务器字节往返无损），wire 名含 U+FFFD（上游 lossy 解码已替换非法字节）时条目附带 `lossy: true`（false 时字段省略）。`latin-1` 改走独立裸包客户端（SFTPv3，严格串行）拿原始文件名字节：`name` 为 latin-1 解码的显示文本，`uri` 中的文件名为 `%XX` 转义的 wire 形式——**传输路径始终用服务器原始字节/转义形式，显示层解码绝不回灌**；下载这类条目时 sidecar 自动把转义还原为原始字节走 raw OPEN/READ（每 chunk 独立 open/close；`start` 的 size 探测同样整条还原后走裸包 STAT——M21 收口）。**下载路径形态契约（M27-A 明示）**：latin-1 生效时下载族入口（`sftp/download/start`/`next`、`sftp/download/tree/start`）的 `remotePath` 必须是**本节列表回传的 wire 形式**（前端 `pathFromUri(entry.uri)`）——`escape_wire` 把字面 `%` 自转义为 `%25`，因此 wire 字符串中出现的 `%XX`（X∈hex）唯一解读就是转义还原；该入口从不接受用户字面输入的显示文本，真实文件名含字面 `%XX` 序列（如 `caf%E9.txt`）时列表回传的 wire 形式为 `caf%25E9.txt`，回传后往返无损。M15-B 段「输入中的字面 `%XX` 序列保持字面量，不再转义」限定于**写操作的末段用户新输入显示编码**（`latin1_encode_display` 分工，见下段 M16 两条分工），与下载车道的 wire 整条还原是不同分工，不构成矛盾。**回退口径按车道区分（2026-09-26 审计修正）**：列表 raw 路径失败（服务器版本协商/异常包）自动回退高层客户端（只读安全）；下载车道（size 探测与分块读取）不做回退，raw 失败原样上抛——转义名在高层客户端本就打不开，回退只会重演同一错误。**车道判定按生效编码区分（M28-B 修 D-7）**：下载 raw 车道仅在 latin-1 生效且 wire 含 `%XX` 转义时进入（`has_wire_lane` 收口判定）；auto 生效时一律走高层客户端——auto 列表 uri 字面 `%` 未经 `%25` 自转义，wire 串里的 `%XX` 是文件名字面量而非转义，不还原（auto 以字面量语义与列表一致）。**M16 连接级覆盖**：编码判定来源升级为「连接覆盖 > 全局偏好 > 缺省 auto」——覆盖存储在偏好键 `sftp_name_encoding_overrides`（语义见 `local/preferences` 行），全局偏好缺省时的行为完全不变；本节所述 raw/auto 两条路径的语义只取决于**最终生效的编码值**，与它来自连接覆盖还是全局无关。
@@ -1180,9 +1181,48 @@ LRU 64 连接封顶，connection/disconnect 主动清理）与 lzpack codec 实�
 **下载预取（ST9，普通单文件下载）**：`sftp/download/next` 返回第 N 块时后台预读第 N+1 块入
 任务槽，下一片命中直接回——消除每块一个整 RTT 的串行等待。树/压缩/latin-1/限速任务不启用
 （限速节奏下预取打乱配速）。槽 offset 与请求不一致即作废（续传/重试跳片安全）。
+预取任务从 spawn 起持有槽锁直到结果落槽，前台下一片请求等在途预取而不重读；高层车道的远端
+读句柄记录读位置，**顺序读不 seek、并把每片读满**（russh-sftp 的 `File::seek` 会作废读预取
+队列，在途大读的回包仍占通道，逐片 seek 曾使 8 MiB 下载拉回 ~194 MiB）。SSH 通道接收窗口
+保持 russh 默认 2 MiB：russh 无 per-channel 窗口，调大会同时放大终端通道在洪泛输出后按 Ctrl-C
+的排空时间（带宽封顶链路实测：1 MB/s 下 2 MiB→1.95 s、8 MiB→9.8 s），所以下载吞吐靠下面的
+并行车道扩展，而不是调大窗口。
+
+**并行下载车道（条带化）**：普通单文件下载 ≥ 32 MiB（无压缩/树/sudo/lzpack/限速/兼容模式/latin-1 裸包
+转义名）时，`sftp/download/start` 起最多 4 条额外 SFTP 通道（每条通道各有独立的服务端窗口，单通道吞吐
+≈ 窗口/RTT 的上限因此按车道数放宽），文件按**片**（piece）切成顺序队列：哪条车道有空就来领下一片，严格
+按文件顺序、领先消费者不超过 16 MiB；片长从 32 KiB 起随读取距离放大到 255 KiB（或服务器 `limits@openssh.com`
+宣布的上限），每条车道维持约 4 MiB 的在途请求。车道每收到一片就登记进已到达区间（相邻区间合并），消费
+者只在「本片 256 KiB 连续到齐」时取走，不等待整段。每条车道是一个独立的 `sftp-server` 进程、平分链路带宽，
+所以「每条车道读一整段」的模型在限速链路上是慢 2 秒再跳 16 MiB；条带化后首字节延迟约一个片（实测 8 MB/s
+链路 56 MiB：首字节 2.28 s→0.12 s，之后基本满速平滑推进）。协议形状零变化（`next` 的 offset/二进制帧/
+进度/取消/续传语义不变；续传从起始 offset 起条带）。通道开不出（`MaxSessions` 等）就少用几条；任一车道
+读失败、整板 120 s 无任何进展（慢链路上排在队尾的请求合法地要等几十秒，请求超时因此放宽到 600 s，改由
+「无进展」判定）、或请求的 offset 已落后于已取走的位置，该任务回落单句柄顺序读，下载不依赖车道成败。
+任务终态/取消/会话关闭时随 `DownloadState` 释放，车道通道一并关闭。远端文件在下载中变短时分块路径报错
+（不再返回无限空片）。实测（本机 sshd + 延迟代理，300 MiB）：RTT 50 ms / 100 ms 下单通道 18.6 / 9.6 MB/s →
+车道 68 / 35 MB/s，无过读；本机回环 568 MB/s。**车道预算**：每条 SSH 连接的服务器只允许有限个通道
+（`MaxSessions`，OpenSSH 默认 10），终端、SFTP 主通道、exec 通道与所有车道共用；每条连接的车道许可
+= 10 − 2（exec 预留）− 2 × 该连接上的工作台数，上限 6，并发传输共用（上传车道拿不到许可就少用一条，
+下载车道排队等许可、可被取消唤醒）。实测 3 个大下载并发时 `ssh/exec` 12/12 可用（无预算时 12 条车道会
+把 exec 挤到「Failed to open channel」）。
+
+**自主下载（autonomous）**：`sftp/download/start`/`sftp/download/tree/start`/`sudo/download/start` 接受可选
+`autonomous: true`（响应回 `autonomous` 实际是否生效：仅本机落盘 `saveToLocal` 成立，树下载恒成立；
+浏览器模式字节必须经分块帧回传，恒为 false）。生效时 sidecar 自己的驱动任务在注册表上推进分块循环
+（逐片调用同一套分块读取：车道/预取/压缩暂存/sudo 裸包），**分块路径不再发二进制帧**，工作台不再逐片
+调用 `sftp/download/next`——字节本就由 sidecar 写进用户磁盘，经桥回传一遍纯属浪费，每片还多付一次 RPC
+往返，慢链路上会触发工作台的「分块等待超时」（#329 的根因之一）。读完全部字节后驱动任务走与
+`sftp/download/finish` 相同的收尾（校验、落位、入账、发 `completed` 事件，事件带 `localPath`；树下载带
+`fileCount/failedCount/skippedCount/failedFiles`）。循环中出错（读失败、远端变短、暂存缺失）则清理临时件、
+按 `failed` 入账并发带 `error` 的终态事件；取消/会话关闭把任务从注册表摘掉即停。压缩任务的驱动任务先等
+prep 就绪（或回退普通管线）。工作台用既有的终态等待器（1s 起步退避的状态轮询兜底）结算，终态事件丢失时
+从 `sftp/transfer/status` 补回落盘路径。**协议增量**：`sftp/transfer/pause { taskId, paused }`——工作台的
+暂停原本靠「不发下一片」，自主下载在 sidecar 里继续跑，暂停必须送到后端（驱动循环在片间检查，150 ms 内
+停住/恢复）；非自主任务忽略该开关。分块驱动路径（浏览器模式、跨会话中继）不变。
 
 **并发多流预读窗口（ST12，issue #237 二期）**：普通单文件下载体积 ≥ 偏好
-`transfer_multistream_min_mib`（默认 256 MiB，0=关闭）时，`sftp/download/start` 响应附
+`transfer_multistream_min_mib`（**默认 0=关闭**，需显式设阈值才启用；实测窗口槽句柄乱序 seek 过读 4×、300 MiB@50ms RTT 仅 18 MB/s，单句柄顺序读 72 MB/s）时，`sftp/download/start` 响应附
 optional `multistream: true`，下载启用并发预读窗口——供给第 N 块后 sidecar 后台**并行**预读
 窗口内未来分块（深度 4，即最多 4 路并发读：SFTP 单通道 request id 多路复用是协议原生能力，
 各流独立文件句柄分槽互斥），稳态吞吐随流数扩展，直击内网 GB 级单大文件的单流串行瓶颈。
@@ -1193,8 +1233,28 @@ optional `multistream: true`，下载启用并发预读窗口——供给第 N �
 `degraded to single-stream`）；`sftp/transfer/status` 下载行对启用任务附 optional
 `multistream: true`。老旧服务器兼容模式（`sftp_compat_mode`）/下载限速/latin-1 裸包转义名/
 压缩与 lzpack/树/sudo 车道不启用（回落一期单步预取），不支持并发读的服务器同样由读失败
-→降级路径自动回退单流。上传侧不做对称改造：上传推送是远端顺序写（乱序 WRITE 需服务端
-支持出块落盘，标准 SFTPv3 无此保证），保持单流 + 一期裸包写流水线。
+→降级路径自动回退单流。上传侧见下条。
+
+**上传多通道并行推送**：`sftp/upload/finish` 后台推送在文件 ≥ 32 MiB 且非兼容模式时，除主 SFTP
+通道外再并发开最多 3 条 SFTP 子系统通道（总计 4 条车道），各自以 `OpenFlags::WRITE`（不截断）
+打开同一个远端临时文件，按 8 MiB 段领取 spool 区间、在绝对 offset 写入。单通道上传吞吐受**服务端
+授予的通道窗口**（OpenSSH 2 MiB）限制 ≈ 窗口/RTT，客户端无法调大；每条通道各有自己的窗口，故并行
+车道线性提升高 RTT 链路上传。额外通道开不出（`MaxSessions` 等）或拿不到车道许可则降为更少车道，不致失败。推送
+收尾核对远端文件大小等于声明大小，不符不提交；任一车道失败/取消都清理远端临时文件。协议形状
+零变化（仅 `finish` 后台任务内部实现）。前端 spool 阶段另有两处流水线：8 片（约 2 MiB）在途窗口
+（ACK 是 sidecar 回的累计 `nextOffset`，不再逐片停等；拒收事件在窗口未满、没有等待器时到达也立即
+中止）；读侧按 1 MiB 的「块」读取、按 256 KiB 分片交付（`lib/uploadPieceReader`），下一块的读取与本块
+的分片发送重叠——宿主 `fileTransfer.read` 是 base64 + 每次一个 RPC，此前每片「读完才发」。同一时刻只有
+一个读在途（不依赖宿主 read 的可重入性）；宿主短读按实际长度续读，大块读取报错则退回单片长度。
+
+**边收边推**：纯直传车道（≥ 32 MiB，无压缩/lzpack/sudo/latin-1/续传）在 `sftp/upload/start` 时就起
+后台推送，车道等某 8 MiB 段落 spool 后再读，暂存与网络推送由相加变重叠；`finish` 接管同一个推送
+任务（取消标志/计数与 finish 登记表共用）、等它收尾再走原有原子提交。暂存期间推送静默，对外进度
+仍是 Staging 事件；推送一旦失败（写不进、权限、断连），`sftp/upload/chunk` 立即拒收后续分片，用户在
+暂存中途拿到错误。取消/出错/会话关闭把上传从注册表摘掉即 drop 早推句柄，推送任务清理远端临时件。
+实测（50 ms RTT，200 MiB，spool 段限速模拟宿主 IPC）：100 MB/s 时总耗时 4.6→2.6 s，50 MB/s 时
+6.7→4.7 s；`finish` 后只剩约 0.5 s 收尾。真实工作台 + 真实 sidecar 的端到端走查（`scripts/e2e_transfer_live.mjs`，
+64 MiB，桥每条消息加 2 ms 延迟）：基线暂存 2.66 s + 推送 0.27 s → 1.11 s + 0.02 s。
 
 **裸包上传流水线（ST9，latin-1 车道）**：`raw_push_upload_file` 从逐段 WRITE（一写一 RTT）
 改为有界在途窗口（8 × 32 KiB = 256 KiB 在途），窗口满或收尾统一收 ACK——高延迟链路吞吐约

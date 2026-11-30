@@ -1413,7 +1413,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
       for (const listener of eventListeners) listener({ method: "sftp/transfer/progress", params: { taskId, direction: "upload", transferred: 0, size: 0, phase: "uploading", status: "completed" } });
     });
   }
-  else if (method === "sftp/transfer/cancel") result = { success: true };
+  else if (method === "sftp/transfer/cancel" || method === "sftp/transfer/pause") result = { success: true };
   else if (method === "sftp/write" || method === "sudo/writeFile") {
     // 镜像真实契约：整文件覆写（sftp/write 用 remotePath、sudo/writeFile 用
     // path）。节点必须已存在，内容驻留内存供读回，树节点 size 同步更新。

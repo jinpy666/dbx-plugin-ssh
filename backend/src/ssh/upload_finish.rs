@@ -47,8 +47,12 @@ impl SshRuntime {
             compression,
             sudo_lane,
             lzpack_explicit,
+            early,
         } = upload;
         drop(file);
+        // 边收边推：接管已在后台跑的推送；其取消/进度/计数状态与 finish
+        // 登记表共用同一组 Arc，取消与状态查询对两个阶段一视同仁。
+        let adopted = early.map(|early| early.adopt());
         // sudo 车道（UploadSudo）：注册前先解析登录用户 home 并定死暂存
         // 路径——取消收尾也要用它。home 探测失败即整体失败，任务不进注册
         // 表，前端收到同步错误。
@@ -62,9 +66,19 @@ impl SshRuntime {
         } else {
             None
         };
-        let transferred_bytes = Arc::new(AtomicU64::new(0));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancel_reason = Arc::new(Mutex::new(None::<String>));
+        let transferred_bytes = adopted
+            .as_ref()
+            .map(|adopted| adopted.transferred.clone())
+            .unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
+        let cancelled = adopted
+            .as_ref()
+            .map(|adopted| adopted.cancelled.clone())
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let cancel_reason = adopted
+            .as_ref()
+            .map(|adopted| adopted.cancel_reason.clone())
+            .unwrap_or_else(|| Arc::new(Mutex::new(None::<String>)));
+        let early_handle = adopted.map(|adopted| adopted.handle);
         self.finishing_uploads
             .lock()
             .map_err(|_| "Finishing upload registry is poisoned".to_string())?
@@ -511,72 +525,30 @@ impl SshRuntime {
                         }
                     }
                 }
-                let mut source = tokio::fs::File::open(&local_path)
-                    .await
-                    .map_err(|error| format!("Failed to open upload spool file: {error}"))?;
-                let mut target = sftp
-                    .lock()
-                    .await
-                    .create(push_target.clone())
-                    .await
-                    .map_err(sftp_error)?;
-                let mut transferred = 0_u64;
-                let mut buffer = vec![0_u8; TRANSFER_CHUNK_SIZE];
-                // 进度事件时间窗节流（progress_throttle）：终态事件由循环
-                // 外 completed/failed 照常无条件发射，末块必发保证终值。
-                let mut progress_throttle = crate::progress_throttle::ProgressThrottle::default();
-                loop {
-                    if cancelled.load(Ordering::Acquire) {
-                        let reason = cancel_reason
-                            .lock()
-                            .map(|reason| reason.clone())
-                            .unwrap_or_default();
-                        let error = upload_cancel_error(reason.as_deref());
-                        eprintln!("[sftp] upload {task_id} aborted by cancel ({error})");
-                        drop(target);
-                        let _ = sftp.lock().await.remove_file(push_target.clone()).await;
-                        return Err(error);
-                    }
-                    let read = source
-                        .read(&mut buffer)
+                if let Some(handle) = early_handle {
+                    // 推送早已随分片开跑，这里只等它收尾（通常只剩最后一段）。
+                    handle
                         .await
-                        .map_err(|error| format!("Failed to read upload spool file: {error}"))?;
-                    if read == 0 {
-                        break;
-                    }
-                    if let Err(error) = target.write_all(&buffer[..read]).await {
-                        drop(target);
-                        let _ = sftp.lock().await.remove_file(push_target.clone()).await;
-                        return Err(format!("SFTP upload failed: {error}"));
-                    }
-                    transferred = transferred.saturating_add(read as u64);
-                    transferred_bytes.store(transferred, Ordering::Release);
-                    if !progress_throttle
-                        .should_emit(expected_size > 0 && transferred >= expected_size)
-                    {
-                        continue;
-                    }
-                    emitter
-                        .event(
-                            "sftp/transfer/progress",
-                            upload_progress_payload(
-                                &task_id,
-                                &session_id,
-                                None,
-                                transferred,
-                                expected_size,
-                                UploadPhase::Uploading,
-                                "running",
-                                served_compression,
-                            ),
-                        )
-                        .map_err(plugin_error)?;
+                        .map_err(|error| format!("SFTP upload task failed: {error}"))??;
+                } else {
+                // 普通直传：压缩预推阶段可能留下非零计数，从 0 重新计起。
+                transferred_bytes.store(0, Ordering::Release);
+                this.push_spool(
+                    &sftp,
+                    &session_id,
+                    &task_id,
+                    &local_path,
+                    &push_target,
+                    expected_size,
+                    served_compression,
+                    &transferred_bytes,
+                    &cancelled,
+                    &cancel_reason,
+                    &emitter,
+                    None,
+                )
+                .await?;
                 }
-                target
-                    .flush()
-                    .await
-                    .map_err(|error| format!("SFTP upload flush failed: {error}"))?;
-                drop(target);
                 // 提交分道：sudo 车道经 exec `sudo mv` 让位提交（含回滚）；
                 // 普通车道走 SFTP 同目录 rename 原子提交。
                 match sudo_staging.as_deref() {

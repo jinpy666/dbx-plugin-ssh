@@ -32,6 +32,8 @@ export function useSftpDownload(options: {
   cancelledTransferTasks: Set<string>;
   downloadChunkWaiters: Map<string, { offset: number; resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: number }>;
   waitWhilePaused: (taskId: string) => Promise<void> | undefined;
+  /** 自主下载：挂起直到终态 progress 事件（事件丢失时由状态轮询兜底结算）。 */
+  waitForTransferCompletion: (taskId: string, status?: string) => Promise<void>;
   loadDownloadDir: () => string;
   loadDownloadUseDefaultDir: () => boolean;
   askDownloadTarget: (fileName: string) => Promise<{ dir: string; setDefault: boolean } | undefined>;
@@ -43,7 +45,7 @@ export function useSftpDownload(options: {
    * 普通文件走 sudo 车道，与右键单项下载的分流一致；目录仍走普通树下载。 */
   sudoDownload: () => boolean;
 }) {
-  const { t, showNotice, showError, session, entries, fileMenu, localDownloadDir, localCanSave, transferTasks, cancelledTransferTasks, downloadChunkWaiters, waitWhilePaused, loadDownloadDir, loadDownloadUseDefaultDir, askDownloadTarget, applyChosenDirAsDefault, resolveDownloadConflictFor, openTransferPanel, pathFromUri, sudoDownload } = options;
+  const { t, showNotice, showError, session, entries, fileMenu, localDownloadDir, localCanSave, transferTasks, cancelledTransferTasks, downloadChunkWaiters, waitWhilePaused, waitForTransferCompletion, loadDownloadDir, loadDownloadUseDefaultDir, askDownloadTarget, applyChosenDirAsDefault, resolveDownloadConflictFor, openTransferPanel, pathFromUri, sudoDownload } = options;
 
 // 列表条目/下载起始信息的最小结构（App.vue 的 SftpEntry/DownloadInfo 为局部接口）。
 type DownloadListEntry = { uri: string; name: string; kind: SftpEntryKind; size?: number };
@@ -153,6 +155,10 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
     const startParams = {
       sessionId: session.value.sessionId,
       saveToLocal,
+      // 本机落盘时字节由 sidecar 直接写盘：请它自己跑完分块循环并收尾
+      // （autonomous），这里只等进度与终态事件——不再逐片 invoke(next) 把
+      // 同样的字节经桥拖回来一遍。浏览器模式（无本机落盘）仍走分块帧。
+      autonomous: saveToLocal,
       downloadDir: dirOverride || loadDownloadDir() || undefined,
       conflict: conflict === "overwrite" ? "overwrite" : undefined,
     };
@@ -160,9 +166,22 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
     info = forceSudo
       ? await window.dbxPlugin.invoke<DownloadStartInfo>("sudo/download/start", { ...startParams, path: pathFromUri(entry.uri) })
       : await window.dbxPlugin.invoke<DownloadStartInfo>("sftp/download/start", { ...startParams, remotePath: pathFromUri(entry.uri), expandLzpack: expandLzpack || undefined });
-    transferTasks[info.taskId] = { taskId: info.taskId, sessionId: session.value.sessionId, direction: "download", fileName: info.fileName, size: info.size, transferred: 0, status: "queued", joinedAt: Date.now(), compression: info.compression === "gzip" ? "gzip" : info.compression === "lzpack" ? "lzpack" : undefined };
+    // 小文件的终态事件可能先于这一行到达：自主任务已有行就不覆盖回 0。
+    if (!(info.autonomous === true && transferTasks[info.taskId])) {
+      transferTasks[info.taskId] = { taskId: info.taskId, sessionId: session.value.sessionId, direction: "download", fileName: info.fileName, size: info.size, transferred: 0, status: "queued", joinedAt: Date.now(), compression: info.compression === "gzip" ? "gzip" : info.compression === "lzpack" ? "lzpack" : undefined };
+    }
     // 压缩任务等 prep 就绪（M33）：普通任务（含 sudo/回退）立即返回。
     await waitForDownloadReady(info.taskId, info.compression);
+    let localPath: string | undefined;
+    if (info.autonomous === true) {
+      // 暂停期间终态事件不会到来，但等待器只认终态，不需要在循环里让位。
+      await waitForTransferCompletion(info.taskId, transferTasks[info.taskId]?.status);
+      localPath = transferTasks[info.taskId]?.localPath;
+      if (!localPath) {
+        // 终态事件丢失、由状态轮询结算：从账本补回落盘路径。
+        localPath = await window.dbxPlugin.invoke<{ localPath?: string }>("sftp/transfer/status", { taskId: info.taskId }).then((status) => status?.localPath).catch(() => undefined);
+      }
+    } else {
     // beginSave 在用户取消原生保存框时按契约返回 null：必须立刻终止整个下载，
     // 否则 target=null 会让循环滑进「只推进度不写盘」分支，最终提示成功却无文件。
     target = fileTransfer ? (await fileTransfer.beginSave({ name: info.fileName, size: info.size })) ?? undefined : undefined;
@@ -206,7 +225,6 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
       }
       if (result.eof) break;
     }
-    let localPath: string | undefined;
     if (target) {
       await fileTransfer!.finish(target.handleId);
       target = undefined;
@@ -215,6 +233,7 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
     }
     const finishResult = await window.dbxPlugin.invoke<{ localPath?: string }>("sftp/download/finish", { taskId: info.taskId });
     localPath = finishResult?.localPath;
+    }
     cancelledTransferTasks.delete(info.taskId);
     const task = transferTasks[info.taskId];
     if (task) {
@@ -283,8 +302,11 @@ async function downloadDirectoryEntry(entry: DownloadListEntry) {
     info = await window.dbxPlugin.invoke<DownloadStartInfo>("sftp/download/tree/start", {
       sessionId: session.value.sessionId,
       remotePath: pathFromUri(entry.uri),
+      // 文件夹下载恒为本机落盘：sidecar 自己跑完分块循环并收尾。
+      autonomous: true,
       downloadDir: dirOverride || loadDownloadDir() || undefined,
     }, { timeoutMs: 10 * 60 * 1000 });
+    if (!(info.autonomous === true && transferTasks[info.taskId])) {
     transferTasks[info.taskId] = {
       taskId: info.taskId,
       sessionId: session.value.sessionId,
@@ -296,8 +318,15 @@ async function downloadDirectoryEntry(entry: DownloadListEntry) {
       fileCount: info.fileCount,
       compression: info.compression === "gzip" ? "gzip" : undefined,
     };
+    }
     // 压缩树等「远端 tar.gz → 拉取 → 本地解包」prep 就绪（M33）。
     await waitForDownloadReady(info.taskId, info.compression);
+    let outcome: ReturnType<typeof folderDownloadOutcome>;
+    if (info.autonomous === true) {
+      await waitForTransferCompletion(info.taskId, transferTasks[info.taskId]?.status);
+      // 终态事件带回 finish 的全部字段（localPath/计数/失败样本）。
+      outcome = folderDownloadOutcome(transferTasks[info.taskId]);
+    } else {
     let offset = 0;
     while (true) {
       await waitWhilePaused(info.taskId);
@@ -318,8 +347,9 @@ async function downloadDirectoryEntry(entry: DownloadListEntry) {
       if (result.eof) break;
     }
     const finish = await window.dbxPlugin.invoke<FolderDownloadFinish>("sftp/download/finish", { taskId: info.taskId }, { timeoutMs: 30 * 60 * 1000 });
+    outcome = folderDownloadOutcome(finish);
+    }
     cancelledTransferTasks.delete(info.taskId);
-    const outcome = folderDownloadOutcome(finish);
     const task = transferTasks[info.taskId];
     if (task) {
       task.status = "completed";

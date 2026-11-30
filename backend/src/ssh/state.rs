@@ -75,6 +75,84 @@ pub(super) struct UploadState {
     /// 还原（shell-less 服务器语义成立）。与 M33 gzip 通道互斥（start
     /// 处二选一：显式 lzpack 优先）。
     pub(super) lzpack_explicit: bool,
+    /// 边收边推：分片落 spool 的同时远端推送已在后台进行（见
+    /// [`EarlyPush`]）。None = 沿用 finish 时才开始推送的原路径。
+    pub(super) early: Option<EarlyPush>,
+}
+
+/// 边收边推的在途推送句柄。仅纯直传车道（无压缩/lzpack/sudo/latin-1/续传）
+/// 启用：这些车道的 finish 需要完整 spool 才能开工，而直传可以按段推——
+/// 车道等某段落盘后再读，暂存与网络推送由「相加」变「重叠」。
+///
+/// 生命周期绑定在 `UploadState` 上：任何把上传从注册表摘掉的路径（取消、
+/// 分片出错、会话关闭）都会 drop 它，`Drop` 置取消标志并随发送端关闭唤醒
+/// 等数据的车道，推送任务自行清理远端临时件。`finish` 接管时取走 `handle`
+/// （见 [`EarlyPush::adopt`]），此后 Drop 不再取消。
+pub(super) struct EarlyPush {
+    /// 已落 spool 的累计字节（`append_upload` 每块更新），车道据此判断
+    /// 某一段是否可读。
+    pub(super) received: tokio::sync::watch::Sender<u64>,
+    pub(super) cancelled: Arc<AtomicBool>,
+    pub(super) cancel_reason: Arc<Mutex<Option<String>>>,
+    /// 已推送字节（`sftp/transfer/status` 的 transferred 来源）。
+    pub(super) transferred: Arc<AtomicU64>,
+    /// finish 前静默：暂存阶段对外进度由 Staging 事件承担，推送事件同时
+    /// 发会让一张卡片出现两套互相打架的数字；finish 接管后置 true。
+    pub(super) loud: Arc<AtomicBool>,
+    /// 推送任务的首个失败。`append_upload` 看到它就拒收后续分片，用户在
+    /// 暂存中途就得到错误，而不是传完最后一个字节才知道远端写不进去。
+    pub(super) failure: Arc<Mutex<Option<String>>>,
+    handle: Option<tokio::task::JoinHandle<Result<(), String>>>,
+}
+
+impl EarlyPush {
+    pub(super) fn new(
+        received: tokio::sync::watch::Sender<u64>,
+        cancelled: Arc<AtomicBool>,
+        cancel_reason: Arc<Mutex<Option<String>>>,
+        transferred: Arc<AtomicU64>,
+        loud: Arc<AtomicBool>,
+        failure: Arc<Mutex<Option<String>>>,
+        handle: tokio::task::JoinHandle<Result<(), String>>,
+    ) -> Self {
+        Self {
+            received,
+            cancelled,
+            cancel_reason,
+            transferred,
+            loud,
+            failure,
+            handle: Some(handle),
+        }
+    }
+
+    /// finish 接管：取走推送任务，此后 drop 不再取消它。
+    pub(super) fn adopt(mut self) -> AdoptedPush {
+        self.loud.store(true, Ordering::Release);
+        AdoptedPush {
+            handle: self.handle.take().expect("early push adopted once"),
+            cancelled: self.cancelled.clone(),
+            cancel_reason: self.cancel_reason.clone(),
+            transferred: self.transferred.clone(),
+        }
+    }
+}
+
+impl Drop for EarlyPush {
+    fn drop(&mut self) {
+        // handle 仍在 = 没被 finish 接管：上传被放弃，通知推送任务收摊。
+        if self.handle.is_some() {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// finish 接管早推后拿到的部分：等待句柄 + 与 finish 登记表共享的状态。
+pub(super) struct AdoptedPush {
+    pub(super) handle: tokio::task::JoinHandle<Result<(), String>>,
+    pub(super) cancelled: Arc<AtomicBool>,
+    pub(super) cancel_reason: Arc<Mutex<Option<String>>>,
+    pub(super) transferred: Arc<AtomicU64>,
 }
 
 /// sudo 上传车道的暂存件名（登录用户 SFTP home 下）。独立前缀
@@ -180,7 +258,7 @@ pub(super) struct DownloadState {
     /// RTT，高延迟链路吞吐被 RTT 界死。File 的 Drop 发 close_nowait——槽位
     /// 置 None 即完成关闭，无需显式清理链。树下载不使用（逐文件换目标，
     /// 收益另计）；句柄错误时置 None 由下一片惰性重建。
-    pub(super) read_handle: Arc<AsyncMutex<Option<russh_sftp::client::fs::File>>>,
+    pub(super) read_handle: ReadHandleSlot,
     /// 裸包车道（latin-1 转义名）复用的裸包客户端：此前逐片新开一条 SFTP
     /// 子系统通道（open session + request_subsystem + INIT 握手，多付数个
     /// RTT），同一理由缓存在任务槽——单文件与树下载共用（客户端与路径
@@ -205,7 +283,32 @@ pub(super) struct DownloadState {
     /// None 维持一期单步预取路径不变。树/压缩/lzpack/sudo/裸包转义/限速/
     /// 兼容模式一律 None（决策见 `transfer_multistream::window_depth`）。
     pub(super) multistream: Option<Arc<MultistreamState>>,
+    /// 并行下载车道（多条 SFTP 通道各读不相交的段）：大文件普通下载启用。
+    /// 每条通道自带服务端授予的窗口，单通道吞吐 ≈ 窗口/RTT 的上限因此按
+    /// 车道数线性放宽，又不必调大连接级窗口（那会拖慢终端 Ctrl-C）。Some 时
+    /// 不走预取/多流窗口；车道失败或 offset 落后于交付时回落单句柄读。
+    pub(super) lanes: Option<Arc<super::download_lanes::DownloadLanes>>,
+    /// 自主下载：分块循环由 sidecar 的驱动任务推进（`download_autonomous.rs`），
+    /// 工作台不再逐片调用 `sftp/download/next`——字节本就由 sidecar 写进本机
+    /// 磁盘，经桥回传一遍纯属浪费。true 时分块路径不发二进制帧，终态由驱动
+    /// 任务走 finish 入账后以 progress 事件回传。
+    pub(super) autonomous: bool,
+    /// 暂停旗标（`sftp/transfer/pause`）：自主驱动的循环在片间检查。
+    pub(super) paused: Arc<AtomicBool>,
 }
+
+/// 高层车道的远端读句柄 + 逻辑读位置。russh-sftp 的 `File::seek` 无条件
+/// 作废读预取队列（`ReadState::reset`），且队列里在途的大读（最深 16 个）
+/// 的回包仍会占满通道——每片都 seek 等于每片丢掉一整队列预读，实测下载
+/// 8 MiB 拉回 ~194 MiB（~20× 过读），高 RTT 下被陈旧回包堵死。记录位置
+/// 让顺序读完全不 seek，预取流水线跨片连续、零浪费。
+pub(super) struct ReadHandle {
+    pub(super) file: russh_sftp::client::fs::File,
+    /// 下一次 `file.read` 将读到的远端 offset。
+    pub(super) pos: u64,
+}
+
+pub(super) type ReadHandleSlot = Arc<AsyncMutex<Option<ReadHandle>>>;
 
 /// 并发多流预读窗口的运行态（ST12）：窗口簿记在
 /// [`transfer_multistream::ReadaheadWindow`]（纯逻辑，单测覆盖），这里挂上
@@ -216,7 +319,7 @@ pub(super) struct MultistreamState {
     /// 流句柄池：槽 i 供窗口读任务专用（懒开，错误弃柄惰性重建）；同步车道
     /// 沿用 `DownloadState.read_handle`（逻辑上的槽 0）。分槽互斥保证并发读
     /// 互不阻塞——共用一把句柄锁会把并发读串行化。
-    pub(super) handles: Vec<Arc<AsyncMutex<Option<russh_sftp::client::fs::File>>>>,
+    pub(super) handles: Vec<ReadHandleSlot>,
     /// 槽位轮转计数：稳态每次供给只回填一个新 offset，若按规划序号取槽会
     /// 恒落槽 0 把在途读串行化；全局轮转让并发任务摊到各槽（偶发同槽由
     /// 分槽互斥天然串行，仅损失一路并发，正确性不受影响）。
@@ -244,10 +347,7 @@ impl MultistreamState {
     }
 
     /// 槽句柄取用（防御性取模对齐）。
-    pub(super) fn stream_handle(
-        &self,
-        slot: usize,
-    ) -> Arc<AsyncMutex<Option<russh_sftp::client::fs::File>>> {
+    pub(super) fn stream_handle(&self, slot: usize) -> ReadHandleSlot {
         let slot = slot % self.handles.len();
         self.handles
             .get(slot)

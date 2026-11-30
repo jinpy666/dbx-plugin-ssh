@@ -79,6 +79,9 @@ export function usePluginEvents(options: {
   // SFTP/传输域
   handleWatchModified: (watchId: string) => void;
   uploadAckWaiters: Map<string, { nextOffset: number; resolve: () => void; reject: (error: Error) => void; timer: number }>;
+  /** 累计 ACK/拒收记录（带窗口上传：等待器只为最老一片登记，事件可能先到）。 */
+  recordUploadAck?: (taskId: string, nextOffset: number) => void;
+  recordUploadFailure?: (taskId: string, error: Error) => void;
   updateTransfer: (params: Record<string, unknown>) => void;
 }) {
   const {
@@ -122,6 +125,8 @@ export function usePluginEvents(options: {
     startRecordingClock,
     handleWatchModified,
     uploadAckWaiters,
+    recordUploadAck,
+    recordUploadFailure,
     updateTransfer,
   } = options;
 
@@ -408,8 +413,9 @@ let vncClipboardLastReceived = "";
     }
     if (event.method === "sftp/upload/ack") {
       const taskId = String(event.params.taskId || "");
+      recordUploadAck?.(taskId, Number(event.params.nextOffset));
       const waiter = uploadAckWaiters.get(taskId);
-      if (waiter && Number(event.params.nextOffset) === waiter.nextOffset) {
+      if (waiter && Number(event.params.nextOffset) >= waiter.nextOffset) {
         window.clearTimeout(waiter.timer);
         uploadAckWaiters.delete(taskId);
         waiter.resolve();
@@ -420,11 +426,13 @@ let vncClipboardLastReceived = "";
     // ack 等待器，不再等满 30s 超时后才用一个含糊的 ack-timeout 收场（issue #60）。
     if (event.method === "sftp/upload/error") {
       const taskId = String(event.params.taskId || "");
+      const failure = Object.assign(new Error(String(event.params.error || "upload rejected")), { code: "upload-append-failed" });
+      recordUploadFailure?.(taskId, failure);
       const waiter = uploadAckWaiters.get(taskId);
       if (waiter) {
         window.clearTimeout(waiter.timer);
         uploadAckWaiters.delete(taskId);
-        waiter.reject(Object.assign(new Error(String(event.params.error || "upload rejected")), { code: "upload-append-failed" }));
+        waiter.reject(failure);
       }
       return;
     }

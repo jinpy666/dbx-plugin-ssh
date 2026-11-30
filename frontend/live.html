@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Terminal — live bridge</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <!-- 开发专用的 live 入口（scripts/e2e_transfer_live.mjs，需 ?live=<bridge origin>）：
+         装上 live 桥宿主后复用生产入口 main.ts——同一份工作台代码对着真实 sidecar
+         运行，invoke/事件/二进制帧全部原样转发。mock.html 不受影响。 -->
+    <script type="module">
+      import "./src/liveBridgeHost.ts";
+      import "./src/main.ts";
+    </script>
+  </body>
+</html>

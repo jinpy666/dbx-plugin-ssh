@@ -42,6 +42,16 @@ fn otp_bound_as_totp_secret(bound: otp_store::BoundTotp) -> exec::TotpSecret {
     }
 }
 
+/// Receive window granted to the server on every channel (russh's default).
+/// russh 0.62 has no per-channel window — the refill target is this one
+/// connection-wide value — so a larger one also lets a flooded terminal queue
+/// more output ahead of the reply to Ctrl-C. Measured with a bandwidth-capped
+/// link (`yes`, then Ctrl-C + echo marker): at 1 MB/s the marker took 1.95 s
+/// with 2 MiB and 9.8 s with 8 MiB; at 4 MB/s 0.58 s vs 2.53 s. Bulk transfer
+/// speed is recovered by fanning out over several SFTP channels instead
+/// (each has its own window), not by growing this.
+const SSH_CHANNEL_WINDOW: u32 = 2 * 1024 * 1024;
+
 /// Builds the client negotiation config for one connection. The connection
 /// form carries no algorithm selector: every connection offers the full
 /// supported set (see `ssh_algorithms::preferred`). DH GEX group bounds
@@ -50,6 +60,7 @@ fn otp_bound_as_totp_secret(bound: otp_store::BoundTotp) -> exec::TotpSecret {
 /// the handshake when the returned prime falls outside these bounds.
 pub(super) fn ssh_client_config(connection: &StoredConnection) -> client::Config {
     client::Config {
+        window_size: SSH_CHANNEL_WINDOW,
         nodelay: true,
         keepalive_interval: (connection.keepalive_interval_secs > 0)
             .then(|| Duration::from_secs(connection.keepalive_interval_secs)),

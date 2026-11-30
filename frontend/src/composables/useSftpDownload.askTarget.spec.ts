@@ -28,6 +28,7 @@ function mountDownload(handlers: Record<string, (...args: unknown[]) => Promise<
     cancelledTransferTasks: new Set(),
     downloadChunkWaiters: new Map(),
     waitWhilePaused: () => undefined,
+    waitForTransferCompletion: async () => undefined,
     loadDownloadDir: () => "/default-downloads",
     loadDownloadUseDefaultDir: () => overrides?.useDefaultDir ?? true,
     askDownloadTarget,

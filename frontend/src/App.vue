@@ -877,7 +877,7 @@ const {
   transferDownloadLimitState,
   transferDuplicateState,
   cancelledTransferTasks,
-  uploadAckWaiters,
+  uploadAckWaiters, recordUploadAck, recordUploadFailure, waitForTransferCompletion, abandonTransferWaiters,
   downloadChunkWaiters,
   updateTransfer,
   transferList,
@@ -7723,7 +7723,7 @@ const {
 } = useSftpDownload({
   t, showNotice, showError, session, entries, fileMenu,
   localDownloadDir, localCanSave,
-  transferTasks, cancelledTransferTasks, downloadChunkWaiters, waitWhilePaused,
+  transferTasks, cancelledTransferTasks, downloadChunkWaiters, waitWhilePaused, waitForTransferCompletion,
   loadDownloadDir, loadDownloadUseDefaultDir, askDownloadTarget,
   applyChosenDirAsDefault, resolveDownloadConflictFor,
   openTransferPanel: () => openTransferPanel(),
@@ -8442,7 +8442,7 @@ const { handlePluginEvent } = usePluginEvents({
   serialSession, markSerialClosed, serialUpload,
   rdpSession, rdpState, rdpSurface, rdpClipboardChunks,
   agentPromptQueue, agentRunning, recordingActive, startRecordingClock,
-  handleWatchModified, uploadAckWaiters, updateTransfer,
+  handleWatchModified, uploadAckWaiters, recordUploadAck, recordUploadFailure, updateTransfer,
 });
 
 // 宿主桥事件入口：env 事件由 composable 内窄化排除。
@@ -9442,14 +9442,7 @@ onBeforeUnmount(() => {
   detachActionLinks();
   detachGutterListeners();
   terminal?.dispose();
-  for (const waiter of uploadAckWaiters.values()) {
-    window.clearTimeout(waiter.timer);
-    waiter.reject(new Error(t("errors.workbenchDetached")));
-  }
-  for (const waiter of downloadChunkWaiters.values()) {
-    window.clearTimeout(waiter.timer);
-    waiter.reject(new Error(t("errors.workbenchDetached")));
-  }
+  abandonTransferWaiters(t("errors.workbenchDetached"));
 });
 
 // 空提示符快捷键引导条（TerminalPromptHints）：引导 Warp 对齐批次的键位

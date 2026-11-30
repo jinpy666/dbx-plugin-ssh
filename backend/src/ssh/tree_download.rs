@@ -17,6 +17,7 @@ impl SshRuntime {
         remote_path: &str,
         download_dir: Option<&str>,
         encoding: NameEncoding,
+        autonomous: bool,
         emitter: &PluginEmitter,
     ) -> Result<Value, String> {
         if self.active_transfer_count(session_id)? as u64 >= self.transfer_depth_limit() {
@@ -211,6 +212,11 @@ impl SshRuntime {
                     raw_client: Arc::new(AsyncMutex::new(None)),
                     expand_lzpack: false,
                     prefetch: Arc::new(AsyncMutex::new(None)),
+                    lanes: None,
+
+                    autonomous,
+
+                    paused: Arc::new(AtomicBool::new(false)),
                     multistream: None,
                 },
             );
@@ -275,8 +281,12 @@ impl SshRuntime {
             &file_name,
             total,
         );
+        // 树下载恒为本机落盘：自主驱动时不经桥回传字节。
+        if autonomous {
+            self.spawn_autonomous_download(&task_id, emitter);
+        }
         Ok(
-            json!({ "taskId": task_id, "fileName": file_name, "size": total, "chunkSize": TRANSFER_CHUNK_SIZE, "fileCount": file_count, "dirCount": dir_count, "skippedCount": skipped, "compression": compression.as_str() }),
+            json!({ "taskId": task_id, "fileName": file_name, "size": total, "chunkSize": TRANSFER_CHUNK_SIZE, "fileCount": file_count, "dirCount": dir_count, "skippedCount": skipped, "compression": compression.as_str(), "autonomous": autonomous }),
         )
     }
 

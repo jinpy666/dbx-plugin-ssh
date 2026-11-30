@@ -1,4 +1,6 @@
-use super::sftp_helpers::{content_type_for_path, enrich_owner_names};
+use super::sftp_helpers::{
+    content_type_for_path, enrich_owner_names, join_all_local, SYMLINK_PROBE_BATCH,
+};
 use super::transfer_paths::{commit_remote_file, remote_transfer_paths};
 use super::*;
 
@@ -99,12 +101,26 @@ impl SshRuntime {
             })
             .collect();
         // issue #330：只有 symlink 条目做一次跟随探测（STAT 由服务器跟随
-        // 链接，返回目标自身类型）；普通文件/目录零额外 RTT。
-        for (index, probe_path) in symlink_probe_paths(&result) {
-            let probe = sftp.lock().await.metadata(probe_path).await;
-            if let Ok(metadata) = probe {
-                result[index].target_kind =
-                    Some(link_target_kind(classify_entry_kind(metadata.file_type())));
+        // 链接，返回目标自身类型）；普通文件/目录零额外 RTT。探测彼此独立，
+        // 成批同时发出——逐个等待让每个链接多付一整个 RTT（实测 60 个链接的
+        // 目录在 100 ms RTT 下 6.6 s，普通文件同样数量 0.41 s）。
+        let probes = symlink_probe_paths(&result);
+        if !probes.is_empty() {
+            let sftp = sftp.lock().await;
+            for batch in probes.chunks(SYMLINK_PROBE_BATCH) {
+                let outcomes = join_all_local(
+                    batch
+                        .iter()
+                        .map(|(_, probe_path)| sftp.metadata(probe_path.clone()))
+                        .collect(),
+                )
+                .await;
+                for ((index, _), outcome) in batch.iter().zip(outcomes) {
+                    if let Ok(metadata) = outcome {
+                        result[*index].target_kind =
+                            Some(link_target_kind(classify_entry_kind(metadata.file_type())));
+                    }
+                }
             }
         }
         Ok(result)
@@ -155,10 +171,24 @@ impl SshRuntime {
         }
         // issue #330：仅 symlink 条目各付一次 STAT（服务器跟随链接），
         // 普通文件/目录零额外往返。
-        for (index, raw_path) in probes {
-            if let Ok(attrs) = client.stat(&raw_path).await {
-                result[index].target_kind =
-                    Some(link_target_kind(classify_raw_kind(attrs.permissions)));
+        // 成批发出、按 id 收齐（每批 64 个）：逐个等待让每个链接多付一个 RTT。
+        for batch in probes.chunks(SYMLINK_PROBE_BATCH) {
+            let paths: Vec<Vec<u8>> = batch.iter().map(|(_, path)| path.clone()).collect();
+            match client.stat_many(&paths).await {
+                Ok(attrs) => {
+                    for ((index, _), attrs) in batch.iter().zip(attrs) {
+                        if let Some(attrs) = attrs {
+                            result[*index].target_kind =
+                                Some(link_target_kind(classify_raw_kind(attrs.permissions)));
+                        }
+                    }
+                }
+                // 探测只是增强信息：整批失败（超时/失步）不留不带目标的
+                // 列表照样返回，与单探测失败时的行为一致。
+                Err(error) => {
+                    eprintln!("[ssh-sftp-plugin] symlink target probe batch failed: {error}");
+                    break;
+                }
             }
         }
         Ok(result)

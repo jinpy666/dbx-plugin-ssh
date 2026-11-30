@@ -90,3 +90,81 @@ describe("uploadAckWait external settlement contract", () => {
     await expect(done).resolves.toBeUndefined();
   });
 });
+
+describe("uploadAckWait cumulative window", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("resolves at once when an earlier ACK already covers the offset", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 0);
+    // ACK 先于等待器登记到达（窗口里只为最老一片登记等待器）。
+    ack.recordAck("t1", 256);
+    ack.recordAck("t1", 512);
+    await expect(ack.waitForAck("t1", 256)).resolves.toBeUndefined();
+    await expect(ack.waitForAck("t1", 512)).resolves.toBeUndefined();
+    expect(ack.waiters.has("t1")).toBe(false);
+  });
+
+  it("settles a pending waiter on a later cumulative ACK, not only an exact match", async () => {
+    const { ack, cleared } = mount();
+    ack.begin("t1", 0);
+    const done = ack.waitForAck("t1", 256);
+    ack.recordAck("t1", 768);
+    await expect(done).resolves.toBeUndefined();
+    expect(ack.waiters.has("t1")).toBe(false);
+    expect(cleared).toEqual(["t1"]);
+  });
+
+  it("keeps waiting while the cumulative ACK is still short of the offset", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 0);
+    let settled = false;
+    const done = ack.waitForAck("t1", 1024).then(() => {
+      settled = true;
+    });
+    ack.recordAck("t1", 512);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    ack.recordAck("t1", 1024);
+    await done;
+    expect(settled).toBe(true);
+  });
+
+  it("starts from the resume offset so a resumed upload does not wait for acked bytes", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 4096);
+    await expect(ack.waitForAck("t1", 4096)).resolves.toBeUndefined();
+  });
+
+  it("surfaces a rejection that arrived while no waiter was registered", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 0);
+    const failure = Object.assign(new Error("disk full"), { code: "upload-append-failed" });
+    ack.recordFailure("t1", failure);
+    expect(() => ack.throwIfFailed("t1")).toThrow("disk full");
+    await expect(ack.waitForAck("t1", 256)).rejects.toBe(failure);
+  });
+
+  it("fails a pending waiter immediately on a rejection", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 0);
+    const done = ack.waitForAck("t1", 256);
+    const expectation = expect(done).rejects.toMatchObject({ code: "upload-append-failed" });
+    ack.recordFailure("t1", Object.assign(new Error("offset mismatch"), { code: "upload-append-failed" }));
+    await expectation;
+    expect(ack.waiters.has("t1")).toBe(false);
+  });
+
+  it("forget drops the cumulative state so a reused task id starts clean", async () => {
+    const { ack } = mount();
+    ack.begin("t1", 0);
+    ack.recordAck("t1", 1024);
+    ack.recordFailure("t1", new Error("x"));
+    ack.forget("t1");
+    expect(() => ack.throwIfFailed("t1")).not.toThrow();
+    const pending = ack.waitForAck("t1", 256);
+    ack.recordAck("t1", 256);
+    await expect(pending).resolves.toBeUndefined();
+  });
+});

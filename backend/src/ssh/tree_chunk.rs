@@ -51,11 +51,13 @@ impl SshRuntime {
                             }
                         }
                     }
-                    let mut payload = Vec::with_capacity(8);
-                    payload.extend_from_slice(&offset.to_be_bytes());
-                    emitter
-                        .binary(&format!("sftp/download/{task_id}"), &payload)
-                        .map_err(plugin_error)?;
+                    if !download.autonomous {
+                        let mut payload = Vec::with_capacity(8);
+                        payload.extend_from_slice(&offset.to_be_bytes());
+                        emitter
+                            .binary(&format!("sftp/download/{task_id}"), &payload)
+                            .map_err(plugin_error)?;
+                    }
                     return Ok(
                         json!({ "taskId": task_id, "offset": offset, "length": 0, "eof": true, "fileName": download.file_name }),
                     );
@@ -256,12 +258,14 @@ impl SshRuntime {
                 finalize_tree_current(self, &mut tree).await;
             }
             let next_offset = offset + length as u64;
-            let mut payload = Vec::with_capacity(8 + length);
-            payload.extend_from_slice(&offset.to_be_bytes());
-            payload.extend_from_slice(&chunk);
-            emitter
-                .binary(&format!("sftp/download/{task_id}"), &payload)
-                .map_err(plugin_error)?;
+            if !download.autonomous {
+                let mut payload = Vec::with_capacity(8 + length);
+                payload.extend_from_slice(&offset.to_be_bytes());
+                payload.extend_from_slice(&chunk);
+                emitter
+                    .binary(&format!("sftp/download/{task_id}"), &payload)
+                    .map_err(plugin_error)?;
+            }
             // 进度事件时间窗节流（progress_throttle），eof 帧必发兜底树
             // 收尾/文件切换的最终进度可见。
             let emit_progress = {

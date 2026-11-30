@@ -1,4 +1,5 @@
-import { type TransferTask } from "../lib/transferQueue";
+import { mergeTerminalDetail, type TransferTask } from "../lib/transferQueue";
+import { createUploadPieceReader } from "../lib/uploadPieceReader";
 import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from "vue";
 import { normalizeTransferStatus } from "../lib/transferHistory";
 import { isLiveTransferStatus, sortTransferTasks } from "../lib/transferOrder";
@@ -81,6 +82,8 @@ const uploadAckWait = createUploadAckWait({
   fetchStatus: (taskId) => window.dbxPlugin.invoke<{ transferred: number; status: string }>("sftp/transfer/status", { taskId }),
 });
 const uploadAckWaiters = uploadAckWait.waiters;
+// 上传在途窗口（片数，每片 info.chunkSize≈256 KiB，即约 2 MiB 在途）。
+const UPLOAD_WINDOW_CHUNKS = 8;
 const completionWatch = createTransferCompletionWatch({
   taskError: (taskId) => transferTasks[taskId]?.error,
   statusLabel: (status) => t(`transferStatus.${status}`),
@@ -146,6 +149,7 @@ function updateTransfer(params: Record<string, unknown>) {
     // 事件从不携带确认滞后键（issue #237）：透传 ACK 兜底轮询的实时标记。
     ackLagging: existing?.ackLagging,
   };
+  transferTasks[taskId] = mergeTerminalDetail(transferTasks[taskId], params);
   completionWatch.settle(taskId, status);
   if (!isLiveTransferStatus(status)) scheduleTerminalTaskSweep(taskId);
   if (!existing && isLiveTransferStatus(transferTasks[taskId].status)) {
@@ -407,8 +411,18 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   // 交付 <目标名>.dbxz 由后端保证）。
   delete transferTasks[pendingKey];
   transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: uploadName, size, transferred: startOffset, compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : undefined, status: startOffset > 0 ? "running" : "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
+  uploadAckWait.begin(info.taskId, startOffset);
   try {
     let offset = startOffset;
+    // 读侧流水线（lib/uploadPieceReader）：按 1 MiB 的块读取、按分片交付，
+    // 下一块的读取与本块的分片发送重叠——此前每片「读完才发」，暂存段被
+    // 读往返 + 发送串行界死。
+    const reader = createUploadPieceReader(readChunk, startOffset, info.chunkSize);
+    // 在途窗口：最多 UPLOAD_WINDOW_CHUNKS 片已发出未确认。逐片停等（发一片、
+    // 等 ack、再发下一片）让每片都付一整圈 webview→宿主→sidecar→事件回程的
+    // 往返，链路再快也被「片长 / 往返」界死；sidecar 本就按到达顺序落 spool
+    // 并对每片回累计 nextOffset，所以协议不变，只是前端不再逐片等。
+    const inFlight: number[] = [];
     while (offset < size) {
       await waitWhilePaused(info.taskId);
       // 暂停中被取消：releasePause 唤醒后循环会继续 sendBinary 打到已取消的
@@ -418,22 +432,28 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
       if (cancelledTransferTasks.has(info.taskId)) {
         throw Object.assign(new Error(t("transferStatus.cancelled")), { code: "transfer-cancelled" });
       }
-      let chunk: Uint8Array;
+      // sidecar 拒收事件可能在窗口未满、没有等待器时到达——发下一片前先查。
+      uploadAckWait.throwIfFailed(info.taskId);
+      let chunk: Uint8Array | undefined;
       try {
-        chunk = await readChunk(offset, info.chunkSize);
+        chunk = await reader.next();
       } catch (cause) {
         throw Object.assign(cause instanceof Error ? cause : new Error(String(cause)), { code: "upload-read-failed" });
       }
-      if (!chunk.byteLength) throw new Error(t("errors.localFileShortRead"));
+      if (!chunk?.byteLength) throw new Error(t("errors.localFileShortRead"));
       const payload = new Uint8Array(8 + chunk.byteLength);
       writeU64(payload, 0, offset);
       payload.set(chunk, 8);
       const nextOffset = offset + chunk.byteLength;
-      const ack = uploadAckWait.waitForAck(info.taskId, nextOffset);
+      // 窗口满：先等最老一片确认，再发新的（等待器只为这一片登记）。
+      if (inFlight.length >= UPLOAD_WINDOW_CHUNKS) await uploadAckWait.waitForAck(info.taskId, inFlight.shift()!);
       await window.dbxPlugin.sendBinary(`sftp/upload/${info.taskId}`, payload);
-      await ack;
+      inFlight.push(nextOffset);
       offset = nextOffset;
     }
+    // 收尾：等最后一片被确认（累计 ack，覆盖前面所有在途片）。
+    if (inFlight.length) await uploadAckWait.waitForAck(info.taskId, inFlight[inFlight.length - 1]!);
+    uploadAckWait.throwIfFailed(info.taskId);
     // finish RPC 只把远端推送交给 sidecar 后台任务就返回（多 GB 文件的推送
     // 可达数十分钟，长持 RPC 会被桥上任何一端的 deadline 判死并"自动取消"，
     // issue #60）；真正的完成/失败由终态 progress 事件回传，这里等它落地。
@@ -447,6 +467,8 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   } catch (cause) {
     await window.dbxPlugin.invoke("sftp/transfer/cancel", { taskId: info.taskId, reason: transferCancelReason(cause) }).catch(() => undefined);
     throw cause;
+  } finally {
+    uploadAckWait.forget(info.taskId);
   }
 }
 
@@ -471,6 +493,28 @@ function toggleTransferPause(task: TransferTask) {
   if (!transferPausable(task.status)) return;
   if (pausedTaskIds.has(task.taskId)) releasePause(task.taskId);
   else pausedTaskIds.add(task.taskId);
+  // 自主下载的分块循环在 sidecar 里推进，工作台"不发下一片"拦不住它，暂停
+  // 必须送到后端。分块驱动的任务忽略这个开关；旧 sidecar 的报错吞掉。
+  if (task.direction === "download") {
+    void window.dbxPlugin.invoke("sftp/transfer/pause", { taskId: task.taskId, paused: pausedTaskIds.has(task.taskId) }).catch(() => undefined);
+  }
+}
+
+/** 工作台拆除：所有在途等待器（分片 ACK、下载分块、终态）立即失败，循环
+ * 得以收场，不留定时器与悬挂的 Promise。 */
+function abandonTransferWaiters(message: string) {
+  for (const waiter of uploadAckWaiters.values()) {
+    window.clearTimeout(waiter.timer);
+    waiter.reject(new Error(message));
+  }
+  for (const waiter of downloadChunkWaiters.values()) {
+    window.clearTimeout(waiter.timer);
+    waiter.reject(new Error(message));
+  }
+  for (const waiter of completionWatch.waiters.values()) {
+    window.clearTimeout(waiter.watchdog);
+    waiter.reject(new Error(message));
+  }
 }
 
 async function cancelTransfer(task: TransferTask) {
@@ -484,6 +528,8 @@ async function cancelTransfer(task: TransferTask) {
       downloadChunkWaiters.delete(task.taskId);
       waiter.reject(new Error(t("transferStatus.cancelled")));
     }
+    // 自主下载没有分块等待器，等的是终态事件：按取消结算它。
+    completionWatch.settle(task.taskId, "cancelled");
     cancelledTransferTasks.add(task.taskId);
   } else {
     // 上传取消对称地立即释放 ack 等待器（评审 H-3）：后端取消即摘任务，
@@ -522,6 +568,10 @@ async function cancelTransfer(task: TransferTask) {
     transferDuplicateState,
     cancelledTransferTasks,
     uploadAckWaiters,
+    waitForTransferCompletion: (taskId: string, status?: string) => completionWatch.waitFor(taskId, status),
+    abandonTransferWaiters,
+    recordUploadAck: uploadAckWait.recordAck,
+    recordUploadFailure: uploadAckWait.recordFailure,
     downloadChunkWaiters,
     transferList,
     activeTransfers,

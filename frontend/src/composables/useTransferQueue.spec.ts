@@ -204,3 +204,76 @@ describe("兜底轮询时间常数 (#305)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// 上传在途窗口：逐片停等（发一片、等 ack、再发）让每片都付一整圈
+// webview→宿主→sidecar→事件回程的往返。窗口 8 片内不等 ack，满了才等最老
+// 一片；ACK 是累计的，可能先于等待器登记到达；sidecar 拒收事件在窗口未满、
+// 没有等待器时到达也不能丢。
+// ---------------------------------------------------------------------------
+
+describe("上传在途窗口", () => {
+  const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const CHUNK = 256;
+  const dbxPlugin = () => (window as unknown as { dbxPlugin: { sendBinary: ReturnType<typeof vi.fn> } }).dbxPlugin;
+
+  function mountWindowedQueue(onFinish?: () => void) {
+    return mountQueue({
+      "sftp/upload/start": async () => ({ taskId: "t1", chunkSize: CHUNK }),
+      "sftp/upload/finish": async () => {
+        onFinish?.();
+        return undefined;
+      },
+      "sftp/transfer/status": async () => ({ transferred: 0, status: "running" }),
+    });
+  }
+
+  it("窗口内不等 ACK：未确认时恰好发出 8 片，ACK 推进窗口后才继续", async () => {
+    vi.useFakeTimers();
+    try {
+      let finished = false;
+      const queue = mountWindowedQueue(() => {
+        finished = true;
+      });
+      const total = CHUNK * 12;
+      const pending = queue.uploadSource("a.bin", total, async (_offset, length) => new Uint8Array(length));
+      await tick(0);
+      // 一个 ACK 都没来：窗口 8 片发满即停（第 9 片在等最老一片的确认）。
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(8);
+      queue.recordUploadAck("t1", CHUNK);
+      await tick(0);
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(9);
+      // 累计 ACK 一次覆盖多片：一口气放行剩余窗口。
+      queue.recordUploadAck("t1", CHUNK * 8);
+      await tick(0);
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(12);
+      queue.recordUploadAck("t1", total);
+      await tick(0);
+      expect(finished).toBe(true);
+      // 后续 completion watchdog 不在本用例范围：丢弃悬挂的 promise。
+      pending.catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("窗口未满时到达的 sidecar 拒收：下一片发出前就中止，不再继续灌", async () => {
+    vi.useFakeTimers();
+    try {
+      const queue = mountWindowedQueue();
+      let sends = 0;
+      dbxPlugin().sendBinary = vi.fn(async () => {
+        sends += 1;
+        // 第 2 片被 sidecar 拒收；此刻窗口远未满、没有任何等待器登记。
+        if (sends === 2) queue.recordUploadFailure("t1", Object.assign(new Error("offset mismatch"), { code: "upload-append-failed" }));
+      });
+      const pending = queue.uploadSource("a.bin", CHUNK * 20, async (_offset, length) => new Uint8Array(length));
+      const outcome = expect(pending).rejects.toMatchObject({ code: "upload-append-failed" });
+      await tick(0);
+      await outcome;
+      expect(sends).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
