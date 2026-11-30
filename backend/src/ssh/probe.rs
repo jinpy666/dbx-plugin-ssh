@@ -227,6 +227,7 @@ impl SshRuntime {
         let target = self
             .dial_and_authenticate(connection, dial, operation_id, emitter)
             .await?;
+        mark_current("auth");
         Ok((target, jump_handles))
     }
 }

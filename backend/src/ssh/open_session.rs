@@ -1,11 +1,12 @@
 use super::*;
 
 impl SshRuntime {
-    pub async fn open_session(
+    pub(super) async fn open_session_timed(
         self: &Arc<Self>,
         request: &SessionOpenRequest,
         operation_id: &str,
         emitter: PluginEmitter,
+        phase_clock: Arc<PhaseClock>,
     ) -> Result<Value, String> {
         // WT-4 (WezTerm `spawn` parity): resolve the optional command-session
         // request BEFORE any dial or transport lease, so a malformed command
@@ -126,6 +127,7 @@ impl SshRuntime {
                     format!("Failed to open terminal channel: {error}")
                 }
             })?;
+            phase_clock.mark("channel_open");
             channel
                 .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
                 .await
@@ -207,6 +209,7 @@ impl SshRuntime {
             created_at_secs: unix_now_secs(),
             created_seq: self.session_seq.fetch_add(1, Ordering::Relaxed),
             handle,
+            phase_clock: phase_clock.clone(),
             transport_lease,
             orchestration: orchestration.clone(),
             auto_sudo: Arc::new(Mutex::new(None)),
@@ -231,26 +234,10 @@ impl SshRuntime {
         // keepalives don't satisfy. Holds only the command sender, so the
         // loop ends as soon as the session's read loop drops its receiver.
         if connection.terminal_keepalive_secs > 0 {
-            let terminal_tx = entry.terminal_tx.clone();
-            let interval_secs = connection.terminal_keepalive_secs;
-            tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                // The interval's first tick fires immediately; the session
-                // just opened, so nothing needs resetting yet.
-                ticker.tick().await;
-                loop {
-                    ticker.tick().await;
-                    if terminal_tx
-                        .send(TerminalCommand::Input(TERMINAL_KEEPALIVE_INPUT.to_vec()))
-                        .await
-                        .is_err()
-                    {
-                        // Read loop gone — the session is closed.
-                        break;
-                    }
-                }
-            });
+            spawn_terminal_keepalive(
+                entry.terminal_tx.clone(),
+                connection.terminal_keepalive_secs,
+            );
         }
 
         // Prompt-hook arming (issue t8y2/dbx#10750): every interactive shell
@@ -266,8 +253,10 @@ impl SshRuntime {
         if interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command) {
             let hook_handle = entry.handle.clone();
             let hook_tx = entry.terminal_tx.clone();
+            let detect_clock = phase_clock.clone();
             tokio::spawn(async move {
                 let shell = detect_remote_shell(&hook_handle).await;
+                detect_clock.mark_at("shell_detect_done");
                 let _ = hook_tx
                     .send(TerminalCommand::InstallPromptHook { shell })
                     .await;
@@ -324,7 +313,7 @@ impl SshRuntime {
         let auto_record_connection_id = entry.connection_id.clone();
         let defer_initial_prompt =
             interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command);
-        tokio::spawn(async move {
+        tokio::spawn(phase_clock.clone().scope_owned(async move {
             let mut initial_output = defer_initial_prompt.then_some(Vec::new());
             let initial_output_started = defer_initial_prompt.then_some(Instant::now());
             let mut disconnect_reason = None;
@@ -351,14 +340,17 @@ impl SshRuntime {
             // 只有 stdout 进文本观察链（stderr 直喂 recorder 原始字节）。
             let mut stdout_utf8_carry: Vec<u8> = Vec::new();
             loop {
+                // #326：提示符静默判定按尾巴形状精确唤醒，不再等 250ms ticker 对齐。
+                let settle_at = prompt_settle_deadline(pending_prompt_hook, initial_output.as_deref(), prompt_tail_since);
                 tokio::select! {
-                    _ = directory_timeout.tick() => {
+                    _ = async {
+                        tokio::select! { _ = directory_timeout.tick() => {}, _ = wake_at(settle_at) => {} }
+                    } => {
                         // #287 主路径：尾巴静默一拍即视为提示符。ticker 250ms
                         // 一跳、数据到达会刷新 prompt_tail_since，所以这里只
                         // 会在「shell 停在提示符等输入」时命中；持续输出的横幅
                         // 永远刷得到新时刻，不会被误判成就绪。
-                        let tail_settled = prompt_tail_since
-                            .is_some_and(|at| at.elapsed() >= PROMPT_TAIL_SETTLE);
+                        let tail_settled = prompt_tail_settled(prompt_tail_since, initial_output.as_deref());
                         let flush_hook = initial_output.as_deref().is_some_and(|buffer| {
                             should_flush_pending_hook(pending_prompt_hook, buffer, tail_settled)
                         });
@@ -571,7 +563,10 @@ impl SshRuntime {
                     },
                     message = channel.wait() => {
                         let (data, stream) = match message {
-                            Some(ChannelMsg::Data { data }) => (data.to_vec(), TerminalStream::Stdout),
+                            Some(ChannelMsg::Data { data }) => {
+                                mark_once_current("first_remote_output");
+                                (data.to_vec(), TerminalStream::Stdout)
+                            }
                             Some(ChannelMsg::ExtendedData { data, .. }) => (data.to_vec(), TerminalStream::Stderr),
                             // #108 堡垒机跟进取证：目标机 exit 后应回到堡垒机的
                             // 服务器列表（同一通道续用），通道不该关闭。区分
@@ -825,7 +820,7 @@ impl SshRuntime {
             {
                 eprintln!("[ssh-trace] transfer cleanup after disconnect failed: {error}");
             }
-        });
+        }));
 
         // Auto-record（M14）：偏好开启时对每个新会话自动挂录制器。只读连接
         // 不禁用（录制是被动输出捕获）；已有录制进行中则跳过——两种情形都

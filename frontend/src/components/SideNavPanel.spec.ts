@@ -125,3 +125,35 @@ describe("SideNavPanel", () => {
     expect(buttons[1].find("svg.lucide-folder").exists()).toBe(true);
   });
 });
+
+// #328：连接名 + 常驻延迟徽标（不依赖终端是否打开）。
+describe("SideNavPanel 连接延迟行（#328）", () => {
+  const mountWithLatency = (latency: { connectionId: string; state: "ok" | "timeout" | "disconnected" | "noTransport"; rttMs: number | null } | undefined, connectionLabel = "prod-db") =>
+    mount(SideNavPanel, {
+      props: { tab: "tree", collapsed: false, treeRoot, quickPaths, currentPath: "/", connectionLabel, latency, t },
+    });
+
+  it("renders the connection name with the measured RTT", () => {
+    const wrapper = mountWithLatency({ connectionId: "c1", state: "ok", rttMs: 48.4 });
+    expect(wrapper.get("[data-testid='sftp-side-conn']").text()).toContain("prod-db");
+    expect(wrapper.get("[data-testid='latency-badge']").text()).toBe("48 ms");
+    expect(wrapper.get("[data-testid='latency-badge']").classes()).toContain("latency-good");
+  });
+
+  it("shows an em dash when disconnected, timed out or never connected", () => {
+    for (const latency of [
+      { connectionId: "c1", state: "disconnected" as const, rttMs: null },
+      { connectionId: "c1", state: "timeout" as const, rttMs: null },
+      { connectionId: "c1", state: "noTransport" as const, rttMs: null },
+      undefined,
+    ]) {
+      const badge = mountWithLatency(latency).get("[data-testid='latency-badge']");
+      expect(badge.text()).toBe("—");
+      expect(badge.classes()).toContain("latency-none");
+    }
+  });
+
+  it("omits the row entirely when no connection label is supplied (local terminal)", () => {
+    expect(mountWithLatency(undefined, "").find("[data-testid='sftp-side-conn']").exists()).toBe(false);
+  });
+});

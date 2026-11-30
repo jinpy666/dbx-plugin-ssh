@@ -80,10 +80,15 @@ mod exec_methods;
 mod host_key_support;
 mod host_transfer;
 mod keepalive;
+use keepalive::spawn_terminal_keepalive;
+mod latency;
 mod leases;
 mod lifecycle;
 mod monitor;
 mod open_session;
+mod phase_clock;
+mod tcp_dial;
+use phase_clock::{mark_current, mark_once_current, PhaseClock};
 mod port_forward;
 mod probe;
 mod prompt;
@@ -118,8 +123,8 @@ use auth::{
     advertised_methods, auth_partial_success, authenticate_auto, authenticate_keyboard_interactive,
     authenticate_password_or_interactive, flow_mode_name, method_offered,
 };
-use auth_key::authenticate_private_key_result;
 pub(crate) use auth_key::private_key_decode_failure;
+use auth_key::{authenticate_private_key_result, rsa_hash_if_needed, rsa_hash_probe_needed};
 use endpoint::*;
 use host_key_support::{
     host_key_check_response, host_key_unreachable_response, next_test_budget,
@@ -148,12 +153,12 @@ pub(crate) use terminal_stream::NO_TERMINAL_SESSION_MESSAGE;
 use terminal_stream::{
     compare_history_rows, decode_stream_text, detect_remote_shell, directory_tracking_marker,
     directory_tracking_script, ends_with_prompt_tail, enqueue_terminal_input, find_bytes,
-    interactive_shell_session, normalized_spawn_command, remote_channel_closed_reason,
-    remote_channel_exit_reason, select_primary_session, session_disconnected_event,
-    session_info_payload, should_flush_pending_hook, spawn_exec_payload, strip_trailing_prompt,
-    terminal_disconnect_state, valid_requested_session_id, RemoteShell, TerminalCommand,
-    PROMPT_TAIL_SETTLE, REMOTE_KILLED_REASON, REMOTE_SHELL_DETECTION_TIMEOUT,
-    TERMINAL_KEEPALIVE_INPUT,
+    interactive_shell_session, normalized_spawn_command, prompt_settle_deadline,
+    prompt_tail_settled, remote_channel_closed_reason, remote_channel_exit_reason,
+    select_primary_session, session_disconnected_event, session_info_payload,
+    should_flush_pending_hook, spawn_exec_payload, strip_trailing_prompt,
+    terminal_disconnect_state, valid_requested_session_id, wake_at, RemoteShell, TerminalCommand,
+    REMOTE_KILLED_REASON, REMOTE_SHELL_DETECTION_TIMEOUT, TERMINAL_KEEPALIVE_INPUT,
 };
 #[cfg(test)]
 use terminal_stream::{prompt_tail_len, PROMPT_TAIL_LIMIT, SPAWN_COMMAND_MAX_BYTES};
@@ -257,6 +262,8 @@ impl SshRuntime {
 
 #[cfg(test)]
 mod channel_error_tests;
+#[cfg(test)]
+mod connect_perf_tests;
 
 fn plugin_error(error: PluginError) -> String {
     error.message

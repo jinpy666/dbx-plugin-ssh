@@ -113,12 +113,13 @@ pub(super) async fn authenticate_agent(
     if identities.is_empty() {
         return Err("SSH Agent has no identities".to_string());
     }
-    let hash = session
-        .best_supported_rsa_hash()
-        .await
-        .ok()
-        .flatten()
-        .flatten();
+    // #326：agent 里没有任何 RSA 候选身份时不必等服务端 EXT_INFO（见
+    // auth_key.rs 同款说明）；证书身份按需要探测处理，保守不跳过。
+    let probe_needed = identities.iter().any(|identity| match identity {
+        AgentIdentity::PublicKey { key, .. } => rsa_hash_probe_needed(key.algorithm()),
+        AgentIdentity::Certificate { .. } => true,
+    });
+    let hash = rsa_hash_if_needed(session, probe_needed).await;
     let outcome = tokio::time::timeout(
         Duration::from_secs(connection.connect_timeout_secs),
         async {
