@@ -3,6 +3,7 @@ const binaryListeners = new Set<(event: DbxPluginBinaryEvent) => void>();
 const appearanceListeners = new Set<(appearance: DbxPluginAppearance) => void>();
 const contextListeners = new Set<(context: Record<string, unknown>) => void>();
 
+import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, splitConnsFixtureCount } from "./mockConnFixtures";
 import { pluginStore } from "./lib/pluginStore";
 import { mockDockerFileRead, mockDockerFilesListing, mockDockerStatsPayload } from "./mockDockerFixtures";
 
@@ -185,6 +186,7 @@ if (fixtureParams.has("tunnels")) {
   delete (context as Record<string, unknown>).connection;
   Object.assign(context, { id: "visual-connection", dbType: "ssh", name: "Production SSH" });
 }
+if (splitConnsFixtureCount) Object.assign(context, { plugin: { splitConnections: mockSplitConnections() } });
 
 const appearance: DbxPluginAppearance = {
   colorScheme: light ? "light" : "dark",
@@ -844,6 +846,7 @@ const request: DbxPluginApi["request"] = async <T = unknown>(method: string, par
     // wire 形状一致（早期误设 {connections} 包裹对象曾让真机列表恒空）。
     // ?tree=0 关闭 tree 分组叙事（回退自建分组/平铺走查）。
     const treeGroups = !fixtureParams.has("tree0");
+    if (connsFixtureCount && !localOnlyContext && !quickFixture) return mockManyConnections(treeGroups) as T;
     return (localOnlyContext || quickFixture
       ? []
       : [{ id: "visual-connection", name: "Production SSH", dbType: "plugin", connected: true, isConnected: true, providerId: "io.dbx.ssh.connection", connectionType: "ssh", readOnly: !writable, ...(treeGroups ? { groupId: "tree-prod", groupName: "Production" } : {}) }]) as T;
@@ -934,6 +937,11 @@ const mockMonitorDetails = {
 
 const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, params?: unknown) => {
   let result: unknown;
+  if (method === "ssh/session/open" && splitConnsFixtureCount && (params as { connectionId?: string } | undefined)?.connectionId !== "visual-connection") {
+    return await mockSplitSessionOpen(params as { connectionId: string; requestedSessionId?: string; workbenchId?: string }, (sid, text) => {
+      for (const listener of binaryListeners) listener({ channel: `ssh/terminal/out/${sid}`, data: terminalFrame(1, text) });
+    }) as T;
+  }
   if (method === "ssh/session/open") {
     if (slowSessionOpenMs) await new Promise((resolve) => setTimeout(resolve, slowSessionOpenMs));
     if (failSessionOpen) throw new Error("SSH password authentication failed: password rejected by server");

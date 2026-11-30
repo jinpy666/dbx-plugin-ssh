@@ -7,6 +7,7 @@ import { buildCompareRow, type MonitorCompareMetric, type MonitorCompareRow } fr
 import { monitorHealth, type MonitorHealth, type MonitorThresholds } from "../lib/monitorHealth";
 import type { MonitorConnectionRow, MonitorSnapshot } from "../lib/monitorProtocol";
 import type { MonitorCardEntry, MonitorGroupView } from "./useMonitorGrouping";
+import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
 import { useMonitorSelection } from "./useMonitorSelection";
 
 export function useMonitorBulkActions(options: {
@@ -20,6 +21,8 @@ export function useMonitorBulkActions(options: {
   stateOf: (row: MonitorConnectionRow) => string;
   toggleWatch: (connectionId: string, on: boolean) => Promise<void>;
   openTerminal: (row: MonitorConnectionRow) => void;
+  /** #327 分屏打开（缺省时入口不生效）。 */
+  openSplitGroup?: (main: MonitorConnectionRow, rest: MonitorConnectionRow[]) => void;
   t: (key: string, values?: Record<string, string | number>) => string;
   /** 单主机健康等级（面板注入，保持 issues 过滤与卡片同一口径）。 */
   healthFor: (connectionId: string) => MonitorHealth;
@@ -146,6 +149,9 @@ export function useMonitorBulkActions(options: {
 
   function requestBulkTerminals(): void {
     const rows = selectedRows.value.filter((row) => row.connected === true || row.isConnected === true);
+    // 未连接的所选项不会开终端：明确告知跳过了几个（此前全未连接时点击毫无反应）。
+    const skipped = selectedRows.value.length - rows.length;
+    if (skipped > 0) showBulkNotice(options.t("monitor.bulkTerminalsSkipped", { count: skipped }));
     if (!rows.length) return;
     const threshold = options.terminalConfirmThreshold ?? 6;
     if (rows.length > threshold) {
@@ -153,6 +159,23 @@ export function useMonitorBulkActions(options: {
       return;
     }
     for (const row of rows) options.openTerminal(row);
+  }
+
+  /** #327：把所选连接并入同一个工作台窗格组（≤ SPLIT_GROUP_MAX，含主窗格）。
+   * 超限不静默截断——明确提示需取消的个数；已连接的排前（主窗格优先取已连接，
+   * 免得主连接还要等宿主现拉）。 */
+  function requestSplitGroup(): void {
+    const rows = selectedRows.value;
+    if (!rows.length || !options.openSplitGroup) return;
+    if (rows.length > SPLIT_GROUP_MAX) {
+      showBulkNotice(options.t("monitor.bulkSplitLimit", { max: SPLIT_GROUP_MAX, count: rows.length, over: rows.length - SPLIT_GROUP_MAX }));
+      return;
+    }
+    const isUp = (row: MonitorConnectionRow) => row.connected === true || row.isConnected === true;
+    const ordered = [...rows.filter(isUp), ...rows.filter((row) => !isUp(row))];
+    const [main, ...rest] = ordered;
+    if (rows.length > 1) showBulkNotice(options.t("monitor.bulkSplitOpening", { count: rows.length }));
+    options.openSplitGroup(main, rest);
   }
 
   function confirmBulkTerminals(): void {
@@ -187,6 +210,7 @@ export function useMonitorBulkActions(options: {
     locateCard,
     bulkWatch,
     requestBulkTerminals,
+    requestSplitGroup,
     confirmBulkTerminals,
     dispose,
   };

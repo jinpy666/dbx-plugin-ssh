@@ -42,6 +42,7 @@ import { monitorSearchMessages } from "./monitor-search";
 import { monitorCompareMessages } from "./monitor-compare";
 import { monitorTransferMessages } from "./monitor-transfer";
 import { monitorBulkExecMessages } from "./monitor-bulk-exec";
+import { monitorSplitGroupMessages } from "./monitor-split-group";
 import { settingsNavSearchMessages } from "./settings-nav-search";
 
 /** 增量文案表（按合并顺序排列；i18n.ts 的 supplemental 声明在其后填充基础键）。 */
@@ -87,6 +88,7 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   monitorCompareMessages,
   monitorTransferMessages,
   monitorBulkExecMessages,
+  monitorSplitGroupMessages,
   settingsNavSearchMessages,
 ];
 

@@ -2,6 +2,7 @@
 // 多选工具条 + 批量开终端确认（DESIGN_MONITOR_PANEL §12.4）。
 // 纯展示：动作全部由 useMonitorBulkActions 提供，经 emits 回传。
 import type { MonitorConnectionRow } from "../lib/monitorProtocol";
+import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
 
 const props = defineProps<{
   count: number;
@@ -17,6 +18,7 @@ const emit = defineEmits<{
   (event: "watch-on"): void;
   (event: "watch-off"): void;
   (event: "open-terminals"): void;
+  (event: "open-split"): void;
   (event: "compare"): void;
   (event: "send-to-host"): void;
   (event: "bulk-exec"): void;
@@ -43,6 +45,9 @@ const emit = defineEmits<{
     <button type="button" class="monitor-selection-btn" data-testid="monitor-bulk-terminal" @click="emit('open-terminals')">
       {{ t("monitor.bulkOpenTerminals") }}
     </button>
+    <button type="button" class="monitor-selection-btn" :title="t('monitor.bulkOpenSplitHint', { max: SPLIT_GROUP_MAX })" data-testid="monitor-bulk-split" @click="emit('open-split')">
+      {{ t("monitor.bulkOpenSplit") }}
+    </button>
     <button type="button" class="monitor-selection-btn" data-testid="monitor-bulk-compare" @click="emit('compare')">
       {{ t("monitor.compare") }}
     </button>
@@ -52,7 +57,7 @@ const emit = defineEmits<{
     <button type="button" class="monitor-selection-btn" data-testid="monitor-bulk-exec-open" @click="emit('bulk-exec')">
       {{ t("monitor.bulkExec") }}
     </button>
-    <span v-if="notice" class="monitor-bulk-notice" data-testid="monitor-bulk-notice">{{ notice }}</span>
+    <span v-if="notice" class="monitor-bulk-notice" role="status" aria-live="polite" data-testid="monitor-bulk-notice">{{ notice }}</span>
   </div>
 
   <div v-if="props.confirmRows" class="monitor-confirm" data-testid="monitor-bulk-terminal-confirm">

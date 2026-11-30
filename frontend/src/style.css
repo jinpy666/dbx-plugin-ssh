@@ -1482,7 +1482,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  min-width: 0;
+  /* 16ch 保底（含状态点）：失败窗格的错误徽标不再把主机名挤成 "split-host-0("；徽标自身可省略。 */
+  min-width: 16ch;
   flex: 1;
   overflow: hidden;
   white-space: nowrap;
@@ -1614,6 +1615,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 }
 .split-column.split-row .split-pane { min-height: 0; min-width: 220px; }
 .split-column.split-row .split-picker { inset: 2px; }
+/* #327 分屏组（>3 个副屏，监控面板「分屏打开」）：网格平铺 + 纵向滚动，列数随宽度自适应；
+   每格保底 240×150，20 个连接也不会被压成不可读的细条。 */
+.split-column.split-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-auto-rows: minmax(150px, 1fr);
+  overflow: auto;
+}
+.split-column.split-grid .split-pane { min-width: 0; min-height: 150px; }
 /* 底栏共存：batch-bar（42px）/ marker（24px）横贯 terminal-pane 底部（z=5），
    副屏区贴底会被盖住 footer —— 两种模式都让位；row 模式的分隔条同步上移。 —— */
 .terminal-pane.batch-bar-open .split-column { bottom: 42px; }

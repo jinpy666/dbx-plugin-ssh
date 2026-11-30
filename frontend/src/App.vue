@@ -221,7 +221,7 @@ import { choosePromptHintsPlacement, PROMPT_HINTS_FALLBACK_BAR_HEIGHT } from "./
 import { registerWatch } from "./lib/watchEdits";
 import { batchTargetLabel } from "./lib/batchSend";
 import { formatLatency, formatAuthMethodLabel, normalizeConnectionPort, normalizeConnectionText, type KnownAuthMethod } from "./lib/connectionInfo";
-import { readPluginMode, readPluginShell, resolveWorkbenchId } from "./lib/pluginContext";
+import { readPluginMode, readPluginShell, readSplitConnections, resolveWorkbenchId, stripSplitConnections } from "./lib/pluginContext";
 import { createWorkbenchTitleSync, readListedConnectionName } from "./lib/workbenchTitle";
 import { clampFontSize } from "./lib/terminalZoom";
 import { loadLastConnectParams } from "./lib/connectLastParams";
@@ -1808,6 +1808,7 @@ const splitPane = useSplitPanes({
   enqueueInput: (sessionId, data) => terminalInputQueue.enqueue(sessionId, data),
   invoke: <T,>(method: string, params?: unknown, options?: { timeoutMs?: number }) => window.dbxPlugin.invoke<T>(method, params, options),
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
+  reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
 });
 const {
   panes: splitPaneRecords,
@@ -1815,6 +1816,8 @@ const {
   splitWidth: splitPaneWidth,
   splitHeight: splitPaneHeight,
   splitDirection: splitPaneDirection,
+  splitGrid: splitPaneGrid,
+  effectiveWidth: splitPaneEffectiveWidth,
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
@@ -3753,7 +3756,7 @@ function onSplitDividerPointerDown(event: PointerEvent) {
   const row = splitPaneDirection.value === "row";
   const startX = event.clientX;
   const startY = event.clientY;
-  const startWidth = splitPaneWidth.value;
+  const startWidth = splitPaneEffectiveWidth.value;
   const startHeight = splitPaneHeight.value;
   const onMove = (moveEvent: PointerEvent) => {
     if (row) splitPane.setHeight(startHeight + (startY - moveEvent.clientY));
@@ -3790,7 +3793,7 @@ const splitHostStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {};
   if (!splitPaneOpen.value || !splitPaneRecords.value.length) return style;
   if (splitPaneDirection.value === "row") style["--dbx-split-height"] = `${splitPaneHeight.value}px`;
-  else style["--dbx-split-width"] = `${splitPaneWidth.value}px`;
+  else style["--dbx-split-width"] = `${splitPaneEffectiveWidth.value}px`;
   return style;
 });
 
@@ -5772,7 +5775,8 @@ async function requestHostReopenConnection(): Promise<boolean> {
 // 不能依赖宿主已把它合进 context（旧宿主没有那层合并）。
 function sessionTabContext(reuseAuthenticatedTransport: boolean, spawnCommand?: string): Record<string, unknown> {
   const context: Record<string, unknown> = {
-    ...hostContext.value,
+    // 分屏组载荷是一次性的（监控面板「分屏打开」）：新 tab 不得再开一遍整组连接。
+    ...stripSplitConnections(hostContext.value),
     connectionId: connectionId.value,
     workbenchId: randomUUID(),
     reuseAuthenticatedTransport,
@@ -8259,6 +8263,17 @@ const batchUploadBytesLabel = computed(() => formatBytes(uploadTotalBytes.value)
 // 避免底部条盖住终端末行；上载模式/单行草稿回落常态高度。
 const batchBarTall = computed(() => batchBarOpen.value && batchMode.value === "command" && batchDraft.value.includes("\n"));
 
+// #327 监控面板「分屏打开」：主连接就绪后把 context.plugin.splitConnections 里的其余
+// 连接并入本窗格组（一次性；restored 的 tab 不重开整组）。
+let splitGroupOpened = false;
+watch(connected, (value) => {
+  if (!value || splitGroupOpened || restored.value) return;
+  const targets = readSplitConnections(hostContext.value);
+  if (!targets.length) return;
+  splitGroupOpened = true;
+  void splitPane.openConnectionPanes(targets);
+}, { flush: "post" });
+
 // 连接建立后刷新 AI 模式；断开时收起模式弹出层。
 watch(connected, (value) => {
   if (value) {
@@ -10188,7 +10203,7 @@ function flagHintsSource(command: string): string {
              .split-active 收窄右缘让位。窗格纵向堆叠，副屏各自独立 xterm。 -->
         <template v-if="splitPaneOpen && splitPaneRecords.length">
           <div class="split-divider" :class="{ 'split-divider-row': splitPaneDirection === 'row' }" :aria-orientation="splitPaneDirection === 'row' ? 'horizontal' : 'vertical'" role="separator" @pointerdown.prevent="onSplitDividerPointerDown" />
-          <div class="split-column" :class="{ 'split-row': splitPaneDirection === 'row' }" :style="splitPaneDirection === 'row' ? { height: `${splitPaneHeight}px` } : { width: `${splitPaneWidth}px` }">
+          <div class="split-column" :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid }" :style="splitPaneDirection === 'row' ? { height: `${splitPaneHeight}px` } : { width: `${splitPaneEffectiveWidth}px` }">
             <SplitTerminalPane v-for="entry in splitPaneRecords" :key="entry.id" :pane="entry" :split="splitPane" :t="t" :no-wrap="terminalBehavior.noWrap" />
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">

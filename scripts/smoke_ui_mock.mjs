@@ -1037,6 +1037,44 @@ try {
   await panelPage.close();
   await degradedPage.close();
 
+  // --- #327 多选连接分屏组 + 监控面板体验回归（?conns / ?splitconns 夹具）---
+  console.log("==> monitor panel multi-host + split group (#327)");
+  const monPage = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  monPage.on("pageerror", (err) => pageError.push(String(err)));
+  await monPage.goto(`${baseUrl}?render=dom&panel=monitor&conns=24`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await expect(monPage, "[data-connection-id]", "monitor cards render");
+  check("monitor: 24 cards rendered", (await monPage.locator("[data-connection-id]").count()) === 24, "card count");
+  // 回归：状态筛选按钮曾渲染成原始键名（monitorFilterAll）。
+  const filterLabels = await monPage.locator(".monitor-filter-btn").allInnerTexts();
+  check("monitor: filter buttons show localized copy", filterLabels.length === 3 && filterLabels.every((label) => !label.startsWith("monitorFilter")), JSON.stringify(filterLabels));
+  const boxes = monPage.locator("[data-connection-id] input[type=checkbox]");
+  for (let i = 0; i < 3; i += 1) await boxes.nth(i).check();
+  await monPage.click("[data-testid=monitor-bulk-split]");
+  const splitCalls = await monPage.evaluate(() => window.__dbxMockOpenWorkbench ?? []);
+  const splitCtx = splitCalls[splitCalls.length - 1]?.context;
+  check(
+    "monitor: split-open sends one workbench with the other connections in plugin.splitConnections",
+    splitCalls.length === 1 && Array.isArray(splitCtx?.plugin?.splitConnections) && splitCtx.plugin.splitConnections.length === 2,
+    JSON.stringify(splitCalls).slice(0, 240),
+  );
+  await monPage.click("[data-testid=monitor-select-all]");
+  await monPage.click("[data-testid=monitor-bulk-split]");
+  await expect(monPage, "[data-testid=monitor-bulk-notice]", "monitor: over-limit split shows an explicit notice");
+  check("monitor: over-limit split opens nothing", ((await monPage.evaluate(() => window.__dbxMockOpenWorkbench ?? [])).length) === 1, "workbench count");
+  await monPage.screenshot({ path: `${SHOT_DIR}/monitor-split-limit.png`, fullPage: false }).catch(() => undefined);
+  await monPage.close();
+
+  const groupPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  groupPage.on("pageerror", (err) => pageError.push(String(err)));
+  await groupPage.goto(`${baseUrl}?render=dom&splitconns=19&rw=1`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await expect(groupPage, ".split-column.split-grid", "split group renders as a grid");
+  await groupPage.waitForTimeout(2_000);
+  check("split group: 19 panes beside the main terminal (20 connections)", (await groupPage.locator(".split-pane").count()) === 19, "pane count");
+  check("split group: failing hosts are marked per-pane (3 of 19)", (await groupPage.locator(".split-pane[data-state=closed]").count()) === 3, "closed panes");
+  check("split group: healthy panes connected", (await groupPage.locator(".split-pane[data-state=connected]").count()) === 16, "connected panes");
+  await groupPage.screenshot({ path: `${SHOT_DIR}/split-group-20.png`, fullPage: false }).catch(() => undefined);
+  await groupPage.close();
+
   // --- issue #150：终端交互提示守卫（MFA 待码/选择菜单场景，↑↓ 与建议让位远端）---
   // __dbxMockEmitTerminal 摆出堡垒机式提示行（光标邻域两行窗口命中），断言
   // 交互待答期 ↑ 不开历史面板、键入应答不开建议/补全浮层；再回到普通提示符
