@@ -235,6 +235,12 @@ pub struct StoredConnection {
     /// `ssh RemoteCommand`: exec this command instead of a shell on the
     /// interactive terminal session (PTY stays on). Empty = normal shell.
     pub remote_command: String,
+    /// Connection-form "commands after connect" (issue #343): raw multi-line
+    /// text, one command per line, typed into the interactive shell once it is
+    /// up. Parsed/limited/gated at injection time by
+    /// `startup_form::parse_form_commands`; never logged. Ignored when
+    /// `remote_command` is set (exec replaces the shell).
+    pub startup_commands: String,
     /// Independent connection-form switch for expect-style terminal triggers.
     /// It defaults to false, including for existing connections that still
     /// contain text in `external_config.triggers`.
@@ -397,6 +403,7 @@ impl JumpHost {
             // simplification, see StoredConnection docs).
             set_env: Vec::new(),
             remote_command: String::new(),
+            startup_commands: String::new(),
             // Jump hops never run interactive trigger stages.
             triggers_enabled: false,
             // Jump hops fetch no credentials locally: their inline credential
@@ -498,6 +505,12 @@ impl StoredConnection {
             .unwrap_or_default()
             .trim()
             .to_string();
+        // Raw text kept as-is (line structure matters); per-line cleaning,
+        // caps and the read-only gate happen in startup_commands at injection.
+        let startup_commands =
+            config_text(external_config, &["startupCommands", "startup_commands"])
+                .unwrap_or_default()
+                .to_string();
         // The form has an independent opt-in switch. Missing/invalid values
         // are off by default so old non-empty trigger text cannot silently
         // start sending replies after an upgrade.
@@ -683,6 +696,7 @@ impl StoredConnection {
             auth_flow_mode,
             set_env,
             remote_command,
+            startup_commands,
             triggers,
             password_command,
             passphrase_command,
@@ -1300,6 +1314,7 @@ mod tests {
             "trigger_answer_2",
             "passphrase_command",
             "remote_command",
+            "startup_commands",
             // M32-B：serial/rdp 连接类型字段（协议门控见各字段 visible_when；
             // 解析面只消费 external_config.protocol，其余字段由前端路由读取）。
             "serial_port",
@@ -1771,7 +1786,8 @@ mod tests {
                     "authentication": "private-key",
                     "private_key_path": "C:\\Users\\测试\\.ssh\\id_ed25519",
                     "setEnv": "LANG=zh_CN.UTF-8\nDBX_LABEL=应用服务器",
-                    "remoteCommand": "printf '已连接\\n'"
+                    "remoteCommand": "printf '已连接\\n'",
+                    "startup_commands": "cd /srv/应用\nexport LANG=zh_CN.UTF-8"
                 },
                 "connection_secrets": {
                     "private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\r\n测试\r\n-----END OPENSSH PRIVATE KEY-----\r\n"
@@ -1810,6 +1826,11 @@ mod tests {
             ]
         );
         assert_eq!(connection.remote_command, "printf '已连接\\n'");
+        // #343：表单多行文本原样保留（逐行清洗/上限/只读闸在注入侧）。
+        assert_eq!(
+            connection.startup_commands,
+            "cd /srv/应用\nexport LANG=zh_CN.UTF-8"
+        );
     }
 
     #[test]
@@ -3209,6 +3230,7 @@ mod manifest_contract_tests {
             "password_source",
             "passphrase_command",
             "remote_command",
+            "startup_commands",
             "sudo_source",
             "sudo_profile",
             "sudo_use_pty",
@@ -3363,6 +3385,7 @@ mod manifest_contract_tests {
             ("password_command", Value::from("")),
             ("passphrase_command", Value::from("")),
             ("remote_command", Value::from("")),
+            ("startup_commands", Value::from("")),
             // auth_flow_mode 有意不在此列：表单默认 off（新连接不自动回
             // OTP），解析回退保持 PasswordThenOtp（存量连接不受新默认影
             // 响），两者允许分歧——见 auth_flow_mode 表单默认断言。

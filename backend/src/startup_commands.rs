@@ -51,7 +51,7 @@ pub fn executes_for(remote_command: &str) -> bool {
 
 /// Strips the trailing CR/LF run (the injector appends its own Enter) and caps
 /// the command at [`MAX_COMMAND_BYTES`] on a UTF-8 char boundary.
-fn clean_command(raw: &str) -> Option<String> {
+pub(crate) fn clean_command(raw: &str) -> Option<String> {
     let trimmed = raw.trim_end_matches(['\r', '\n']);
     // 纯空白（含全空格）没有可执行内容：直接丢弃而不是原样注入。
     if trimmed.trim().is_empty() {

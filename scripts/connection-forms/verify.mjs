@@ -139,13 +139,20 @@ state({ protocol: "rdp" }).visible("note", true);
 const advancedFields = [
   "connect_timeout_secs", "keepalive_interval_secs",
   "terminal_keepalive_secs", "set_env", "triggers_enabled",
-  "remote_command", "read_only",
+  "remote_command", "startup_commands", "read_only",
 ];
 const PROTOCOL_SSH = { field: "protocol", one_of: ["ssh"] };
 for (const key of advancedFields) {
   assert.deepEqual(byKey[key].visible_when, { all_of: [PROTOCOL_SSH, { field: "advanced_options", one_of: ["true"] }] },
     `${key}: must be gated by protocol=ssh + advanced_options`);
 }
+// issue #343：连接级「连接后执行命令」——多行 textarea，落 config（明文，描述里
+// 已警告勿放密码），与 RemoteCommand 同属 SSH 高级项，默认空。
+assert.equal(byKey.startup_commands.type, "textarea", "startup_commands: multi-line textarea");
+assert.equal(byKey.startup_commands.binding, "config", "startup_commands: persists in external_config");
+assert.equal(byKey.startup_commands.default, "", "startup_commands: defaults to empty (no auto-typing)");
+assert.ok(fields.indexOf(byKey.startup_commands) > fields.indexOf(byKey.remote_command),
+  "startup_commands: sits right after remote_command");
 // The passphrase command only feeds key decryption: with password or agent
 // auth it would be dead UI, so it additionally requires key-based auth.
 assert.deepEqual(byKey.passphrase_command.visible_when, {
@@ -243,6 +250,7 @@ for (const advanced_options of [false, true]) {
             current.visible("triggers_enabled", advanced_options);
             current.visible("passphrase_command", advanced_options && privateKey);
             current.visible("remote_command", advanced_options);
+            current.visible("startup_commands", advanced_options);
             current.visible("read_only", advanced_options);
           }
         }

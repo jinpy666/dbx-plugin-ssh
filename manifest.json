@@ -931,6 +931,31 @@
           }
         },
         {
+          "key": "startup_commands",
+          "label": "Commands after connect",
+          "type": "textarea",
+          "binding": "config",
+          "default": "",
+          "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+          "description": "Typed into the shell right after it opens, one command per line (max 20). Runs again on reconnect and duplicated sessions; skipped when a Remote command is set. Commands are echoed in the terminal and stored in plain text: do not put passwords here. Skipped entirely on read-only connections.",
+          "visible_when": {
+            "all_of": [
+              {
+                "field": "protocol",
+                "one_of": [
+                  "ssh"
+                ]
+              },
+              {
+                "field": "advanced_options",
+                "one_of": [
+                  "true"
+                ]
+              }
+            ]
+          }
+        },
+        {
           "key": "serial_port",
           "label": "Serial device",
           "type": "text",
@@ -1946,6 +1971,11 @@
               "label": "Comando remoto",
               "description": "Se ejecuta en lugar del shell al abrir el terminal. Vacío usa un shell normal."
             },
+            "startup_commands": {
+              "label": "Comandos tras conectar",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "Se escriben en el shell nada más abrirse, un comando por línea (máx. 20). Se repiten al reconectar y al duplicar la sesión; se omiten si hay un Comando remoto. Los comandos se ven en el terminal y se guardan en texto plano: no pongas contraseñas. Se omiten por completo en conexiones de solo lectura."
+            },
             "sudo_source": {
               "label": "Credenciales sudo",
               "options": {
@@ -2291,6 +2321,11 @@
             "remote_command": {
               "label": "Comando remoto",
               "description": "Eseguito al posto della shell all'apertura del terminale. Vuoto usa una shell normale."
+            },
+            "startup_commands": {
+              "label": "Comandi dopo la connessione",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "Digitati nella shell subito dopo l'apertura, un comando per riga (max 20). Rieseguiti a ogni riconnessione e duplicazione della sessione; ignorati se è impostato un Comando remoto. I comandi sono visibili nel terminale e salvati in chiaro: non inserire password. Vengono ignorati del tutto sulle connessioni di sola lettura."
             },
             "sudo_source": {
               "label": "Credenziali sudo",
@@ -2662,6 +2697,11 @@
               "label": "リモートコマンド",
               "description": "ターミナル開始時にシェルの代わりに実行します。空欄なら通常のシェルです。"
             },
+            "startup_commands": {
+              "label": "接続後に実行するコマンド",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "シェルが開いた直後に 1 行 1 コマンド（最大 20）で入力します。再接続・セッション複製のたびに再実行され、リモートコマンドが設定されている場合はスキップされます。コマンドはターミナルに表示され平文で保存されるため、パスワードは入れないでください。読み取り専用接続では一切実行されません。"
+            },
             "sudo_source": {
               "label": "sudo 認証情報",
               "options": {
@@ -3007,6 +3047,11 @@
             "remote_command": {
               "label": "Comando remoto",
               "description": "Executado no lugar do shell ao abrir o terminal. Vazio usa um shell normal."
+            },
+            "startup_commands": {
+              "label": "Comandos após conectar",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "Digitados no shell logo após abrir, um comando por linha (máx. 20). Executam de novo ao reconectar e ao duplicar a sessão; ignorados quando há um Comando remoto. Os comandos aparecem no terminal e são salvos em texto simples: não coloque senhas. São totalmente ignorados em conexões somente leitura."
             },
             "sudo_source": {
               "label": "Credenciais sudo",
@@ -3378,6 +3423,11 @@
               "label": "远程命令",
               "description": "打开终端时替代 shell 执行。留空使用普通 shell。"
             },
+            "startup_commands": {
+              "label": "连接后执行命令",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "shell 打开后自动键入，每行一条命令（最多 20 条）。重连与复制会话时会再次执行；设置了远程命令时跳过。命令会回显在终端且以明文保存，请勿写入密码。只读连接上完全不执行。"
+            },
             "sudo_source": {
               "label": "Sudo 凭据",
               "options": {
@@ -3735,6 +3785,11 @@
             "remote_command": {
               "label": "遠端命令",
               "description": "開啟終端時取代 shell 執行。留空使用一般 shell。"
+            },
+            "startup_commands": {
+              "label": "連線後執行命令",
+              "placeholder": "cd /srv/app\nexport LANG=zh_CN.UTF-8",
+              "description": "shell 開啟後自動鍵入，每行一條命令（最多 20 條）。重新連線與複製工作階段時會再次執行；設定了遠端命令時略過。命令會回顯在終端且以明文儲存，請勿寫入密碼。唯讀連線上完全不執行。"
             },
             "sudo_source": {
               "label": "Sudo 憑據",

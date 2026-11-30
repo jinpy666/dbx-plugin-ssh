@@ -4058,6 +4058,7 @@ fn stored_connection_from_arguments(arguments: &Value) -> Result<StoredConnectio
         // SetEnv / RemoteCommand are workbench connection-form features.
         set_env: Vec::new(),
         remote_command: String::new(),
+        startup_commands: String::new(),
         triggers_enabled: triggers.is_some(),
         triggers,
         password_command,
