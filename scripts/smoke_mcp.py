@@ -26,9 +26,8 @@ Spawns the sidecar with --mcp and verifies, against the real process:
  11. LLM input tolerance: numeric values sent as strings (port,
      timeoutSecs) parse instead of silently falling back to defaults,
      malformed ports fail fast with a range error, string booleans
-     (confirmDestructive: "true") pass the destructive gate, unknown tool
-     names get a did-you-mean suggestion, and ssh_multi_exec rejects
-     non-array targets with guidance,
+     (confirmDestructive: "true") pass the destructive gate, and unknown
+     tool names get a did-you-mean suggestion,
  12. app-bridge degradation matrix against a stub DBX app (an in-process
      HTTP server publishing mcp-bridge-port): ssh_list_connections merges
      the bridge list, ssh_exec/sftp_stat forwards through
@@ -65,9 +64,7 @@ ssh_task_status round-trip, an inspection collection probe (uptime via
 ssh_exec on a writable connection — ssh_metrics left the MCP face), and an sftp_upload →
 sftp_download loop compared byte-for-byte. Round 7 adds the live
 enum/assertion tail that the offline schema-check probes cannot reach
-past the connection gate: the ssh_multi_exec mode enum (invalid AND
-wrong-case values fail fast with the full legal list before any dial),
-ssh_exec_sudo's authFlowMode (uppercase variants normalize,
+past the connection gate: ssh_exec_sudo's authFlowMode (uppercase variants normalize,
 unrecognized values fall back to the default flow as the schema
 description documents), and a live pipelining check (two requests of
 different ids sent back-to-back — sftp_stat + ssh_exec — must come back
@@ -99,7 +96,6 @@ import uuid
 EXPECTED_TOOLS = [
     "ssh_exec",
     "ssh_exec_sudo",
-    "ssh_multi_exec",
     "ssh_terminal_input",
     "ssh_run_bg",
     "ssh_task_status",
@@ -255,23 +251,6 @@ def live_round_trip(proc: subprocess.Popen, args, id_base: int) -> None:
     assert pong["output"].strip() == "smoke-42", pong
     assert pong["exitCode"] == 0, pong
 
-    # ssh_multi_exec is saved-connection-only (targets resolve through the
-    # lifecycle registry; an inline endpoint has no registry identity). In
-    # standalone stdio mode that means a guidance error before any dial,
-    # plus the destructive gate must fire first on the command text.
-    unresolved = call_tool_error(proc, next_id, "ssh_multi_exec", {
-        **connection,
-        "targets": [connection["host"]],
-        "command": "echo unreachable",
-    })
-    assert "No saved connection matched" in unresolved, unresolved
-    refused_multi = call_tool_error(proc, next_id, "ssh_multi_exec", {
-        **connection, "targets": [connection["host"]],
-        "command": "mkfs.ext4 /dev/sda1",
-    })
-    assert "confirmDestructive" in refused_multi, refused_multi
-    print("ssh_multi_exec saved-ref guidance + destructive gate ok")
-
     # ssh_terminal_input is visible-terminal-only: stdio mode has no
     # workbench PTY, so the call must fail with the guidance error instead
     # of silently running on a hidden channel (IMPL_PLAN_NETCATTY A2-T6).
@@ -376,24 +355,10 @@ def live_enum_section(proc: subprocess.Popen, next_id: list, connection: dict) -
     a live server — the offline schema-check probes cannot reach past the
     connection gate. Representative tools (sftp_chmod left the MCP face in
     #203; its LLM-variant semantics went with it):
-    - ssh_multi_exec mode enum: invalid AND wrong-case values fail with the
-      full legal list (schema enum is lowercase — implementation matches)
-      before any dial, so the refusal is side-effect free;
     - ssh_exec_sudo authFlowMode: uppercase variants normalize and run;
       unrecognized values fall back to the default flow instead of
       erroring — deliberate §3.3 degradation, documented in the schema
       description since round 7."""
-    # The multi_exec mode check runs before target resolution/dialing, so
-    # an unsaved reference never leaks into these refusals.
-    for mode_value in ("wrong", "PARALLEL", "Sequential"):
-        message = call_tool_error(proc, next_id, "ssh_multi_exec", {
-            **connection, "targets": ["no-such-conn"],
-            "command": "echo probe", "mode": mode_value,
-        })
-        assert 'mode must be "parallel" or "sequential"' in message, message
-        assert mode_value in message, message
-    print("ssh_multi_exec mode enum ok (invalid + wrong-case list legal values)")
-
     # authFlowMode: uppercase normalization and silent default fallback are
     # the implemented behavior (deliberate §3.3 degradation, now documented
     # in the schema description). The test container's NOPASSWD sudo lets
@@ -524,7 +489,7 @@ def main() -> None:
                 assert isinstance(annotations.get(hint), bool), f"{name} lacks boolean {hint}"
             assert isinstance(annotations.get("title"), str) and annotations["title"], \
                 f"{name} lacks title"
-        for destructive_tool in ("ssh_exec", "ssh_exec_sudo", "ssh_multi_exec",
+        for destructive_tool in ("ssh_exec", "ssh_exec_sudo",
                                  "ssh_run_bg", "sftp_write_file", "sftp_upload",
                                  "sftp_download", "ssh_remove_known_host"):
             assert by_name[destructive_tool]["annotations"]["destructiveHint"] is True, \
@@ -722,7 +687,7 @@ def main() -> None:
         # boolean values sent as strings must parse through the full
         # validation chain, malformed ports must fail fast with a range
         # error (never silently dial the default 22), unknown tool names
-        # suggest the registered spelling, and multi_exec demands an array.
+        # suggest the registered spelling.
         tolerance_cases = [
             # (id, tool, arguments, expected substrings)
             (40, "ssh_exec", {"port": "2222"}, ["password"]),
@@ -730,7 +695,10 @@ def main() -> None:
             (42, "ssh_exec", {"port": 0}, ["port must be between 1 and 65535"]),
             (43, "ssh_exec", {"port": "abc"}, ["port must be an integer"]),
             (44, "sftp-listdir", {}, ["Unknown tool", "Did you mean 'sftp_list_dir'"]),
-            (45, "ssh_multi_exec", {"targets": "conn-1"}, ["targets must be an array"]),
+            # 已移出 MCP 面的 ssh_multi_exec：专用迁移提示，而不是泛泛的 unknown。
+            (45, "ssh_multi_exec", {"targets": ["conn-1"], "command": "uptime"},
+             ["Unknown tool", "no longer on the MCP tool surface",
+              "ssh_exec once per connection"]),
         ]
         for case_id, tool_name, extra, expected in tolerance_cases:
             arguments = {
@@ -761,11 +729,8 @@ def main() -> None:
         # only the missing one.
         enumeration_cases = [
             # (id, tool, arguments, params the error must name)
-            (52, "ssh_multi_exec", {}, ["targets", "command"]),
             (53, "sftp_upload", {}, ["localPath", "remotePath"]),
             (54, "sftp_download", {}, ["remotePath", "localPath"]),
-            (55, "ssh_multi_exec", {"targets": ["conn-1"]}, ["command"]),
-            (56, "ssh_multi_exec", {"command": "uptime"}, ["targets"]),
         ]
         for case_id, tool_name, extra, expected_params in enumeration_cases:
             send(proc, {
@@ -899,6 +864,7 @@ def stub_app_bridge_section(args: argparse.Namespace) -> None:
             })
             assert output.get("output") == "via-stub-bridge", output
             assert any(call["tool"] == "sftp_stat" for call in forwarded_calls)
+
         finally:
             if proc.stdin:
                 proc.stdin.close()

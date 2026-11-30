@@ -1,7 +1,7 @@
 # SSH MCP 使用指南
 
-本插件向 MCP 客户端（ZCode、Claude 等 AI 代理）暴露 16 个 SSH/SFTP 工具：
-远程命令、sudo 提权、批量执行、终端输入、后台任务、文件传输与连接/主机管理。
+本插件向 MCP 客户端（ZCode、Claude 等 AI 代理）暴露 15 个 SSH/SFTP 工具：
+远程命令、sudo 提权、终端输入、后台任务、文件传输与连接/主机管理。
 有两种接入方式，
 协议细节与完整安全设计见 [SSH MCP 参考](MCP.zh-CN.md)。
 
@@ -79,7 +79,7 @@ dbx-plugin-ssh --mcp
 
 说明：
 
-- `tools/list` 即 16 个工具，无需 DBX 在场。
+- `tools/list` 即 15 个工具，无需 DBX 在场。
 - 此模式没有 DBX 连接存储，凭据随调用内联传入（`host`/`username`/`password`
   或 `privateKeyPath`，及跳板链、Quick Sudo 编排字段）。
 - 带 `connectionId` / `connectionName` 的调用会自动转发给运行中的 DBX 应用执行
@@ -107,7 +107,7 @@ DBX_SSH_MCP_READ_ONLY=1 dbx-plugin-ssh --mcp
    绝不猜选。
 3. **内联凭据**（最后兜底）：凭据会进工具参数与 LLM 上下文，仅限本机可信会话。
 
-## 工具速览（16 个）
+## 工具速览（15 个）
 
 ### 远程执行
 
@@ -115,7 +115,6 @@ DBX_SSH_MCP_READ_ONLY=1 dbx-plugin-ssh --mcp
 | --- | --- |
 | `ssh_exec` | 非交互远程命令；只读连接仅放行白名单巡检命令；超过 ~10 秒的命令改用 `ssh_run_bg` |
 | `ssh_exec_sudo` | sudo 提权执行，自动注入密码并应答 TOTP/2FA |
-| `ssh_multi_exec` | 一条命令在最多 10 个已保存连接上聚合执行（并行/顺序） |
 | `ssh_run_bg` | 长命令以 nohup 方式脱离会话启动，立即返回 `taskId`/`logPath` |
 | `ssh_task_status` | 轮询后台任务：状态、退出码、输出尾部 |
 | `ssh_terminal_input` | 向已打开的 DBX 终端注入交互输入（应答提示、Ctrl+C）；输出不收集 |
@@ -156,11 +155,11 @@ ssh_run_bg {connectionId, command: "apt upgrade -y"} → 得到 taskId/logPath
 → ssh_task_status {connectionId, logPath}   # 断线、换会话后仍可轮询
 ```
 
-**批量执行**：
+**批量执行**（多主机巡检：对每台并行发 `ssh_exec`，各自独立审批与取消）：
 
 ```
 ssh_list_connections                              # 取多台 connectionId
-→ ssh_multi_exec {connectionId 数组, command: "uptime", mode: "parallel"}
+→ 并行 ssh_exec {connectionId, command: "uptime"} × N
 ```
 
 **文件分发**：

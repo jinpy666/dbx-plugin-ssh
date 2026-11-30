@@ -62,7 +62,7 @@
 
 ## MCP 自动化
 
-插件内置 16 个 MCP 工具——远程命令、sudo 提权、批量执行、终端输入、后台任务、known hosts 管理、连接清单与 SFTP 文件——
+插件内置 15 个 MCP 工具——远程命令、sudo 提权、终端输入、后台任务、known hosts 管理、连接清单与 SFTP 文件——
 让 AI 编码代理（ZCode、Claude 等任何 MCP 客户端）在你的权限边界内操作服务器。
 支持两种接入方式：
 
@@ -97,7 +97,7 @@ DBX_SSH_MCP_READ_ONLY=1 dbx-plugin-ssh --mcp
 | --- | --- |
 | 远程巡检 | `ssh_exec`、`ssh_list_connections`、`sftp_list_dir`、`sftp_stat` |
 | 特权操作 | `ssh_exec_sudo`（自动应答 TOTP） |
-| 批量执行 | `ssh_multi_exec`（最多 10 个已保存连接，并行或顺序） |
+| 批量执行 | 工作台「批量命令」`ssh/multi-exec`（最多 10 个已保存连接，并行或顺序；不属 MCP 工具面） |
 | 长任务 | `ssh_run_bg` + `ssh_task_status`（断线、换会话不丢） |
 | 文件传输 | `sftp_upload` / `sftp_download` / `sftp_read_file` / `sftp_write_file` |
 | 终端注入 | `ssh_terminal_input`（应答提示、Ctrl+C；输出不收集） |

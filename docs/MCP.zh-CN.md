@@ -29,7 +29,7 @@ dbx_plugin_call {
 
 暴露条件（三关全过才可见，缺一即隐藏）：
 
-1. **插件 manifest 声明 `type: "mcp"` 贡献**（本插件已声明：`io.dbx.ssh.mcp`，`external_tools: true`，外部面 16 个工具逐个标注 `access`：`read`/`write`/`full`——外部面只暴露声明了 access 的工具，MCP annotations 不能替代；`manifest.json` 的 `tools` 清单是唯一事实源，与 sidecar 的 16 个工具一一对应，stdio 模式全量可用）。宿主对 `deny_unknown_fields` 的旧版本会把整份 manifest 视为不可读，因此 `engines.dbx` 需含此能力的发行版（以 `manifest.json` 为权威来源，当前 `>=0.6.59`）。
+1. **插件 manifest 声明 `type: "mcp"` 贡献**（本插件已声明：`io.dbx.ssh.mcp`，`external_tools: true`，外部面 15 个工具逐个标注 `access`：`read`/`write`/`full`——外部面只暴露声明了 access 的工具，MCP annotations 不能替代；`manifest.json` 的 `tools` 清单是唯一事实源，与 sidecar 的 15 个工具一一对应，stdio 模式全量可用）。宿主对 `deny_unknown_fields` 的旧版本会把整份 manifest 视为不可读，因此 `engines.dbx` 需含此能力的发行版（以 `manifest.json` 为权威来源，当前 `>=0.6.59`）。
 2. **MCP 插件工具模式为懒模式**：DBX 设置里 `pluginToolsMode` 选 `lazy`（只有 meta 工具）或 `both`（meta + 平铺并存）；`dbx-mcp` 进程也可用环境变量 `DBX_MCP_PLUGIN_TOOLS=lazy|both` 覆盖（`flat`/默认 auto 不暴露 meta 工具）。
 3. **插件级 grant 授权**：DBX MCP 设置里按插件授权（默认未授权），grant 的 access ceiling 必须覆盖该工具的声明等级（例如 `ssh_exec` 标 `full`，ceiling 也要 `full` 才可见）；可再按工具启用/禁用收窄。
 
@@ -71,7 +71,7 @@ stdio 会话里用 `connectionId` 调用连接类工具（`ssh_exec` / `ssh_exec
 - 命令在**应用侧** sidecar 执行，本会话的进程级只读开关（`DBX_SSH_MCP_READ_ONLY`）与每连接 sudo 白名单闸门**不适用**——由应用侧连接自身的只读标志与连接配置生效。
 - 未注册 id 的报错文案给出三条出路：启动 DBX 应用 / 用 `ssh_list_connections` 列出 id / 提供内联凭据。
 - 完整列表能力要求应用版本含 `POST /list-plugin-connections` 桥路由，旧版应用上 `ssh_list_connections` 降级为"仅本会话注册表"并附 `note` 说明。
-- **桥降级行为**：全部 21 个连接级工具在未注册 id 下都进入同一转发计划；桥端口已发布但应用已死（端口陈旧/假监听）时转发**快速回落**（不消耗唤起等待预算），回落错误带自愈引导；`ssh_list_connections` 在桥不可答时降级 `session-registry` + `note`。smoke 以内嵌 stub DBX app（内存 HTTP 服务器）实转 `/list-plugin-connections` 与 `/call-plugin-tool` 全链路（连接名经桥解析、转发按解析出的 id、应用侧 MCP envelope 原样透传）。
+- **桥降级行为**：全部连接级工具在未注册引用下都进入同一转发计划；桥端口已发布但应用已死（端口陈旧/假监听）时转发**快速回落**（不消耗唤起等待预算），回落错误带自愈引导；`ssh_list_connections` 在桥不可答时降级 `session-registry` + `note`。smoke 以内嵌 stub DBX app（内存 HTTP 服务器）实转 `/list-plugin-connections` 与 `/call-plugin-tool` 全链路（连接名经桥解析、转发按解析出的 id、应用侧 MCP envelope 原样透传）。
 
 ### JSON-RPC 错误码分档
 
@@ -126,7 +126,7 @@ stdio 分发循环对敌意输入保持"进程不崩、连接不挂、后续请�
 }
 ```
 
-- 会话启动时自动连接；`tools/list` 即 16 个工具，无需 DBX 在场。
+- 会话启动时自动连接；`tools/list` 即 15 个工具，无需 DBX 在场。
 - 凭据内联传参、带 `connectionId` / `connectionName` 时自动桥接转发（见上节），
   或在 DBX 桥模式可用时优先走方式一；数据目录默认
   `/tmp/dbx-plugin-data/io.dbx.ssh`，可用 `DBX_PLUGIN_DATA_DIR` 重定向
@@ -134,9 +134,11 @@ stdio 分发循环对敌意输入保持"进程不崩、连接不挂、后续请�
 - 真机回环验证：`DBX_SSH_SMOKE_PASSWORD=… python3 scripts/smoke_mcp.py
   --host <host> --port <port> --username <user>`（凭据走环境变量，不落盘）。
 
-## 工具一览（16 个，两种方式通用）
+## 工具一览（15 个，两种方式通用）
 
-> **#203 工具瘦身**：MCP 面从 33 个工具收缩到 16 个（0.7.8 起）。移除的都是
+> **#203 工具瘦身**：MCP 面从 33 个工具收缩到 16 个（0.7.8 起）；下一版本起
+> `ssh_multi_exec` 也移出 MCP 面（多主机聚合执行保留在工作台「批量命令」的
+> `ssh/multi-exec` 协议方法上，agent 少量目标直接并行调用 `ssh_exec`），共 15 个。移除的都是
 > 冗余、可推导或与 shell 命令语义重复的工具：`sftp_exists`（`sftp_stat` 是
 > 严格超集）、`sftp_pwd`（家目录即默认 cwd）、`ssh_test_connection`（首次
 > 真实调用暴露同样信息）、`ssh_alert_triage`（工作台入口与 `ssh/alert/triage`
@@ -172,7 +174,6 @@ MCP 调用方是 LLM，`sftp_upload`（本地读）与 `sftp_download`（本地�
 | `ssh_list_connections` | 列出已保存连接的元数据（id / name / host / port / username / authentication / readOnly），参数无；**仅元数据，任何密钥只出布尔标志位，绝不出值**。数据源为 DBX 应用本地桥（`source: "dbx-app-bridge"`）；桥不可用或应用版本过旧时降级为"仅本会话注册表"（`source: "session-registry"`）并附 `note` 字段说明（详见「方式二」的「connectionId 从哪来」） |
 | `ssh_exec` / `ssh_exec_sudo` | 非交互远程命令；sudo 版注入密码并自动应答 2FA/TOTP。TOTP 支持多密钥（换行/分号分隔）：跨调用与跨 TOTP 窗口自动轮换（最久未被选中的密钥优先，不会总用第一条），优先未过期且未使用过的验证码，重放窗口内已提交的码不参与选择也不再注入。两者均受危险命令确认门约束（见下节）；**只读连接上 `ssh_exec` 直接拒绝**（词表白名单对 shell 解析不 sound，巡检改用 SFTP 读工具），配置了连接 sudo 白名单时特权命令还须命中白名单条目（见下节）。两者均支持可选 `runInTerminal`（见「AI 终端同步执行」）；stdio 模式传 `true` 且带 `connectionId` 时自动转发到运行中的 DBX app（未运行则唤起），在 app 的可见终端里执行。**超过 ~10 秒的命令请改用 `ssh_run_bg`**（宿主等待上限与防重复执行见「长任务与断线恢复」） |
 | `ssh_run_bg` | 把长命令以 nohup 方式脱离会话启动，立即返回 `taskId`/`pid`/`logPath`；输出落在服务器**操作系统临时目录**下的每任务目录（`mktemp -d`，如 `/tmp/dbx-ssh-tasks.AbCdEf1234/<taskId>.log`，0700 随机名），断线、超时、换会话均不丢，且由操作系统自身的临时目录清理策略（systemd-tmpfiles / macOS periodic / tmpwatch）回收，不在家目录堆积。与 `ssh_exec` 同受危险命令确认门与只读写门约束 |
-| `ssh_multi_exec` | 一条命令在多个**已保存连接**上聚合执行并逐目标回结果（隐藏通道语义，不经可见终端/agentTerminalMode）。`targets`：1–10 个连接引用（connectionId/connectionName），保序去重，任一未解析整体拒绝；`mode` parallel（默认，并发）/ sequential（顺序）；`stopOnError` 仅 sequential 生效（首败即停）；`confirmDestructive` 一次覆盖全部目标的灾难门；**不提供 sudo**（提权走单目标 `ssh_exec_sudo`）。逐目标独立过只读门（只读目标直接拒绝）。stdio 独立模式无注册表，targets 解析即报引导 |
 | `ssh_terminal_input` | 向连接的**存活 DBX 终端**注入原始输入（交互应答 / Ctrl+C / 方向键语义；终端必须已打开）。`\n`/`\r\n` 折叠为 Enter，NUL 剥离，8 KiB 截断；`appendNewline` 默认 false（交互应答自带 `\r`，要执行键入命令置 true）。**输出不收集**——终端本身可见，要收集输出用 `ssh_exec{runInTerminal:true}`。门禁：**只读连接直接拒绝**（纯控制字符门挡不住回车执行 PTY 已有输入）；灾难行需 `confirmDestructive: true`（只读上一律拒绝）；sudo 行受连接 sudo 白名单约束。stdio 模式无工作台 PTY，调用报引导错误 |
 | `ssh_task_status` | 轮询 `ssh_run_bg` 任务：`state`（running/done/missing）、完成后的 `exitCode`、pid 存活状态与输出尾部（`tailBytes`，200–16000）。通过服务器侧日志文件查询，天然跨连接/跨会话 |
 | `ssh_list_known_hosts` / `ssh_remove_known_host` | 管理插件 known_hosts（不改系统 `~/.ssh/known_hosts`） |
@@ -184,7 +185,7 @@ MCP 调用方是 LLM，`sftp_upload`（本地读）与 `sftp_download`（本地�
 
 **连接寻址（保存连接优先，内联凭据兜底）**：上表除 `ssh_list_connections`、known_hosts 管理与本地工具外的连接类工具，都可用 `connectionId` 精确定位；也可用 `connectionName`，重名时补充 `host` / `port` / `username` 做唯一筛选。若不传 id/name，提供完整 endpoint（`host` + `username`，`port` 默认 22）也会唯一复用已注册连接，因此不需要重复传密码。候选为零时才回落内联凭据/stdio bridge 兜底；候选超过一个时拒绝并列出候选 id，避免静默连错主机或账户。`connectionId` 与其它 selector 同时出现但不一致也会拒绝。**完全不给选择器**（无 `connectionId` / `connectionName`，且 `host` + `username` 不完整）不按叶子参数报错，而是返回 `No connection selected: ...` 并列出三条路径（`connectionId` → 先 `ssh_list_connections` / `connectionName` / 内联 `host` + `username`）：schema 的 `anyOf` 在多数宿主侧不被强制执行，逐字段报错（如 `Missing or invalid parameter: host`）会被调用方误读成「必须给 host」。
 
-**工具 annotations（MCP 规范 Tool annotations）**：`tools/list` 与 `mcp/tools`（DBX MCP 桥共用同一份定义）为全部 16 个工具附加 `annotations` 元数据——`title`（客户端工具选择器的人读名）、`readOnlyHint`（可证明只读的巡检/读取类工具为 true）、`destructiveHint`（exec 家族与 overwrite/删除类为 true；`ssh_close` 为 false）、`idempotentHint`、`openWorldHint`（默认 true）。hints 仅是建议信号，供 MCP 客户端做只读预放行与破坏性确认分级；服务端安全门（mcp_safety 白名单、confirm 门、只读连接门）始终是最终裁决，hints 分类与内部门禁分类保持一致。宿主侧两条桥路径——dbx-mcp `LocalBackend::list_plugin_tools` 与桌面 `mcp_bridge.rs` ——对工具定义响应均为 serde_json Value 纯透传，annotations 原样到达 `dbx_list_plugin_tools` 客户端。
+**工具 annotations（MCP 规范 Tool annotations）**：`tools/list` 与 `mcp/tools`（DBX MCP 桥共用同一份定义）为全部 15 个工具附加 `annotations` 元数据——`title`（客户端工具选择器的人读名）、`readOnlyHint`（可证明只读的巡检/读取类工具为 true）、`destructiveHint`（exec 家族与 overwrite/删除类为 true；`ssh_close` 为 false）、`idempotentHint`、`openWorldHint`（默认 true）。hints 仅是建议信号，供 MCP 客户端做只读预放行与破坏性确认分级；服务端安全门（mcp_safety 白名单、confirm 门、只读连接门）始终是最终裁决，hints 分类与内部门禁分类保持一致。宿主侧两条桥路径——dbx-mcp `LocalBackend::list_plugin_tools` 与桌面 `mcp_bridge.rs` ——对工具定义响应均为 serde_json Value 纯透传，annotations 原样到达 `dbx_list_plugin_tools` 客户端。
 
 ### LLM 输入容错
 
@@ -195,8 +196,8 @@ MCP 调用方是 LLM，`sftp_upload`（本地读）与 `sftp_download`（本地�
 - **端口 fail-fast**：`port` 出现但为 0、越界（>65535）或非数字时立即报 `port must be between 1 and 65535` / `port must be an integer`，绝不静默按默认 22 端口拨打错误主机。
 - **未知工具名可行动**：调用未注册工具名报 `Unknown tool: '<名字>'`，分隔符/大小写变体（`sftp-listdir`、`SSH_EXEC`）附 `Did you mean '...'` 建议，所有报错都指向 `tools/list`。
 - **`ssh_close` 需要显式连接引用**：无任何 selector 时报指引错误，而不是对无意义的 `mcp-@:22` 池键报 "no cached connection"。
-- **缺参一次枚举全部缺失项**：`ssh_multi_exec`（`targets`/`command`）与
-  `sftp_upload` / `sftp_download`（`localPath`/`remotePath`）在多个必填参数
+- **缺参一次枚举全部缺失项**：`sftp_upload` / `sftp_download`
+  （`localPath`/`remotePath`）在多个必填参数
   同时缺失时单条报错全部点名（`Missing required parameters: a, b`，按 schema
   required 顺序），调用方一轮即可补齐；缺一个时只点名那一个。出现但类型错误
   的参数不混入枚举，仍按参数点名报
@@ -224,8 +225,7 @@ MCP 调用方是 LLM，误操作的代价与人在终端敲错相同——因此
    --output=FILE`、`file -C`、`ss -K`、`journalctl --flush`）都能穿透；
    `ssh_terminal_input` 只放行"纯控制字符"时，一个 `\r` 就能执行 PTY 里已有
    的输入。巡检改用 SFTP 读工具（`sftp_list_dir` / `sftp_stat` /
-   `sftp_read_file`）。`ssh_multi_exec` 对只读目标逐目标拒绝；
-   `confirmDestructive` 不能覆盖只读。
+   `sftp_read_file`）。`confirmDestructive` 不能覆盖只读。
 3. **敏感路径拒绝清单**（只读连接）：SFTP 读工具（`sftp_list_dir`
    / `sftp_read_file` / `sftp_stat` / `sftp_download` /
    `ssh_task_status`）的路径命中凭据/私钥位置即拒绝——`~/.ssh`、`.gnupg`、
@@ -299,7 +299,7 @@ stdio 独立模式用 env 覆盖（存在即覆盖持久化值）：
 
 - **`execPermissionMode`**：`autonomous`（默认）| `confirm`。confirm 下写类
   工具 ∪ exec 族（`ssh_exec` / `ssh_exec_sudo` / `ssh_run_bg` /
-  `ssh_multi_exec` / `ssh_terminal_input`；读类工具与 `ssh_close` 不拦）在
+  `ssh_terminal_input`；读类工具与 `ssh_close` 不拦）在
   全部既有门通过后、执行前再发一次人工审批——`ssh/agent/prompt`
   （kind `mcp-confirm`、source `mcp`，120s 超时即拒绝），审批弹窗可编辑命令，
   确认文本替换原文执行。**fail-closed**：stdio 独立会话没有审批通道，gated
@@ -307,7 +307,7 @@ stdio 独立模式用 env 覆盖（存在即覆盖持久化值）：
   env：`DBX_SSH_MCP_PERMISSION_MODE=autonomous|confirm`。
 - **`connectionScope`**：≤64 条连接允许清单，条目匹配 = 连接 id 精确 / 连接名
   精确 / host（ASCII 大小写不敏感）。非空时：连接类调用解析出的目标越界即
-  整体拒绝（`ssh_multi_exec` 任一 target 越界整体拒绝）；**内联凭据拨打
+  整体拒绝；**内联凭据拨打
   （host+username）整体拒绝**——端点选择器没有 registry 身份，fail-closed，
   不能借内联参数绕开作用域；`ssh_list_connections` 只回作用域内条目（bridge
   与 registry 两来源都过滤）。known_hosts 管理、Quick Sudo 档案、告警分诊等

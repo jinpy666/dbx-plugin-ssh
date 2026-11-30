@@ -114,7 +114,7 @@ AI 把列表返回的 `path` 原样回传即落回服务器原始字节（往返
 | `sftp_disk_usage` | `sftp/diskUsage` | `path` | ✅（M25，1631） | ⚠️ `df -kP '<path>'`（拼命令 1633，exec_plain 1636）——与工作台同口径的 shell 车道 | M25 只补归一，不迁移通道（与工作台一致地保持 ⚠️） | `mcp.rs:1628` |
 | `sftp_upload` | `sftp/upload` 族（语义对齐） | `remotePath`（`localPath` 为本地参数不归一） | ✅（M25，2815） | ✅ 裸包直写（M19：`raw_sftp_write_bytes`，2863）；覆盖预检同字节口径；仅客户端建立失败回退 | 本地路径校验/传输根约束先于拨号 | `mcp.rs:1510` → `sftp_upload_tool:2810` → `upload_via_sftp:2840`（latin-1 分支 2858） |
 | `sftp_download` | `sftp/download`（单文件语义） | `remotePath` | ✅（M25，2908） | ✅ 裸包 OPEN(READ)+READ（M19：`raw_sftp_read_file`，2989）；读侧任何失败回退高层重读 | `maxDownloadBytes+1` 探测封顶；**目录探测有意选型（M28-A）**：不单独裸包 STAT，依赖 OPEN 被拒回退（`mcp.rs:2979–2984`），与 auto 报错语义一致 | `mcp.rs:1511` → `sftp_download_tool:2902` → `download_via_sftp:2966`（latin-1 分支 2985） |
-| `ssh_exec` / `ssh_exec_sudo` / `ssh_multi_exec` / `ssh_terminal_input` | `ssh/exec`、agent | `command` 文本 | — | ❌ 自由命令文本，同工作台 `ssh/exec` 口径 | confirm-gated（`mcp.rs:345–346`） | `mcp.rs:1609–1617` |
+| `ssh_exec` / `ssh_exec_sudo` / `ssh_terminal_input` | `ssh/exec`、agent | `command` 文本 | — | ❌ 自由命令文本，同工作台 `ssh/exec` 口径 | confirm-gated（`mcp.rs:345–346`） | `mcp.rs:1609–1617` |
 
 小计：**13 个 ✅ + 1 个 ⚠️（sftp_disk_usage）+ 1 个 N/A（sftp_pwd）+ 4 个 ❌（exec 族）**。
 

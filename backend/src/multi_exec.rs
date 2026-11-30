@@ -1,5 +1,5 @@
-//! `ssh_multi_exec` 的纯逻辑（IMPL_PLAN_NETCATTY A2-T3）：targets 归一化、
-//! 保序去重、上限校验与命令文本门禁。零 I/O，单测见本文件 tests。
+//! `ssh/multi-exec`（UI 批量命令）的纯逻辑（IMPL_PLAN_NETCATTY A2-T3）：targets
+//! 归一化、保序去重、上限校验与命令文本门禁。零 I/O，单测见本文件 tests。
 
 use std::sync::Arc;
 
@@ -10,17 +10,6 @@ use crate::ssh::SshRuntime;
 
 /// Parallel aggregate cap (IMPL_PLAN §1.1: parallel 上限 10 目标).
 pub const MULTI_EXEC_MAX_TARGETS: usize = 10;
-
-/// One normalized multi-exec target: the raw selector text the caller sent
-/// plus the resolved registry identity the row reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetRef {
-    pub raw: String,
-    pub connection_id: String,
-    pub host: String,
-    pub port: u16,
-    pub username: String,
-}
 
 /// Validates count/ordering on the RAW selector list: 1–10 entries, no
 /// empty strings, duplicates removed preserving first occurrence. Registry
@@ -62,11 +51,9 @@ pub fn command_gate(
 ) -> Result<(), String> {
     use crate::mcp_safety::{assess_command, runs_under_sudo, CommandRisk};
     if runs_under_sudo(command) {
-        return Err(
-            "ssh_multi_exec does not run privileged commands; use single-target \
+        return Err("Multi-host exec does not run privileged commands; use \
              ssh_exec_sudo for escalation"
-                .to_string(),
-        );
+            .to_string());
     }
     match assess_command(command) {
         CommandRisk::Destructive(reason) if read_only => Err(format!(
@@ -88,27 +75,6 @@ pub fn command_gate(
         )),
         _ => Ok(()),
     }
-}
-
-/// Builds the per-target resolved identity from a registry `StoredConnection`
-/// payload (subset of fields the result row reports). Pure over JSON so
-/// tests avoid the registry.
-pub fn target_from_connection(raw: &str, connection: &Value) -> Option<TargetRef> {
-    let id = connection.get("id").and_then(Value::as_str)?;
-    let host = connection.get("host").and_then(Value::as_str)?;
-    let username = connection.get("username").and_then(Value::as_str)?;
-    let port = connection
-        .get("port")
-        .and_then(Value::as_u64)
-        .and_then(|value| u16::try_from(value).ok())
-        .unwrap_or(22);
-    Some(TargetRef {
-        raw: raw.to_string(),
-        connection_id: id.to_string(),
-        host: host.to_string(),
-        port,
-        username: username.to_string(),
-    })
 }
 
 /// 批量执行的单路输出上限（合并 stdout+stderr，与 `exec_plain` 同源）。
@@ -408,22 +374,5 @@ mod tests {
         assert_eq!(text, "中");
         assert!(truncated);
         assert_eq!(truncate_output("", 0), (String::new(), false));
-    }
-
-    #[test]
-    fn target_row_extracts_registry_identity() {
-        let row = target_from_connection(
-            "web-01",
-            &serde_json::json!({ "id": "conn-9", "host": "web.local",
-                                 "port": 2222, "username": "ops" }),
-        )
-        .unwrap();
-        assert_eq!(row.connection_id, "conn-9");
-        assert_eq!(row.raw, "web-01");
-        assert_eq!(row.host, "web.local");
-        assert_eq!(row.port, 2222);
-        assert_eq!(row.username, "ops");
-        // 缺字段/非法端口按 None 处理，handler 报该目标失败。
-        assert!(target_from_connection("x", &serde_json::json!({ "host": "h" })).is_none());
     }
 }

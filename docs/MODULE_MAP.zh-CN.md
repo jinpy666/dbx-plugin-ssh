@@ -139,7 +139,7 @@ SSH 服务器   Telnet/VNC/RDP   串口设备        本机 shell     外部 CLI
 
 | 模块（行数） | 职责 | 关键入口 | 依赖 |
 | --- | --- | --- | --- |
-| `mcp.rs` (9,266) | MCP stdio 服务器 + 工具目录（16 个）+ 桥调用 | `--mcp`、`mcp/tools`、`mcp/call`、`mcp/settings/*` | `mcp_safety`、`proxy`、`app_bridge`、`exec`、SFTP |
+| `mcp.rs` (8,948) | MCP stdio 服务器 + 工具目录（15 个）+ 桥调用 | `--mcp`、`mcp/tools`、`mcp/call`、`mcp/settings/*` | `mcp_safety`、`proxy`、`app_bridge`、`exec`、SFTP |
 | `mcp_safety.rs` (1,509) | 只读门、灾难命令确认、`connectionScope`、权限档 | 供 `mcp.rs` 与 `ssh/exec` 复用 | — |
 | `agent_terminal.rs` (834) | AI 智能体在交互终端内同步执行的路由/捕获/净化 | `ssh/agent/mode/get`、`ssh/settings/*` 的 `agentTerminalMode` | `exec.rs` |
 | `agent_approvals.rs` (431) | 每连接「记住的审批」存储 | 智能体执行前查询 | 文件存储 |
@@ -151,7 +151,7 @@ SSH 服务器   Telnet/VNC/RDP   串口设备        本机 shell     外部 CLI
 | `connection_import.rs` (4,545) | 8 种第三方会话来源解析 + 脱敏导出 | `import/preview/start\|finish\|cancel` + 二进制通道 | 无外部依赖 |
 | `quick_commands.rs` (590)、`highlight_rules.rs` (590) | 全局快速命令/高亮规则的 sidecar 存储（现仅作首启种子） | `ssh/quickCommands/*`、`ssh/highlightRules/*` | 文件存储 |
 | `non_ssh_credentials.rs` | 非 SSH（telnet/vnc/rdp）凭据的内存暂存（`Zeroizing`） | `connection/connect` 非 SSH 分支 | `model` |
-| `multi_exec.rs` | `ssh_multi_exec` 纯逻辑（目标去重/上限/命令门禁） | `ssh_multi_exec` 工具 | — |
+| `multi_exec.rs` | `ssh/multi-exec`（工作台批量命令）纯逻辑（目标去重/上限/命令门禁） | `ssh/multi-exec` RPC | — |
 | `zmodem_detect.rs` | SSH PTY 输出上的 ZRQINIT 边沿检测（不改字节） | 会话输出泵 | — |
 
 ## 3. 前端模块（`frontend/src`，559 文件，106,345 行；其中测试 227 文件 / 30,137 行）
@@ -250,7 +250,7 @@ SSH 服务器   Telnet/VNC/RDP   串口设备        本机 shell     外部 CLI
 | `frontend/src/App.vue` | **12,658** | ① 工作台外壳（工具条、会话菜单、dock、布局持久化）；② xterm 生命周期与输入路由（搜索、zmodem/trzsz、ghost、高亮装饰）；③ SFTP 浏览 + 预览/编辑 + 传输队列/批量栏；④ 各面板（设置/OTP/导入/Docker/会话信息/告警/审计）的挂载与事件分发 |
 | `frontend/src/lib/i18n.ts` | **4,960** | ① 7 个 locale 的基础文案数据（`messages` as const，键集类型锚定）；② 工作台消息表与 locale 解析/插值函数（`workbenchMessageTable`、`resolveWorkbenchLocale`、`workbenchMessage`）。37 张功能增量表外抽 `lib/i18n/supplemental/`（每表一模块，`terminal-behavior/` 按 locale 分片（7 文件各 119 行）），表清单与合并顺序集中在 `supplemental/index.ts`（顺序 = 覆盖优先级） |
 | `frontend/src/composables/useCommandSuggestions.ts` | **663** | 历史/快速命令建议与 fig 结构化补全两层浮层的采集→抑制门→检索→定位→按键消费（互斥调度带 issue 链行为面 #120/#138/#169/#317，不宜机械再拆）；锚点量测（`useTerminalSuggestionAnchor`）、Windows shell 采样（`lib/completion/shell/shellSniff`）、空结果宽限（`lib/suggestionCloseGrace`）与键入分类（`lib/suggestionGuard`）已外抽 |
-| `backend/src/mcp.rs` | 9,266 | ① MCP stdio 传输与初始化；② 16 个工具的 schema 目录；③ `mcp/call` 分派与工具实现（exec/SFTP/known_hosts）；④ 桥模式与独立模式的差异处理 |
+| `backend/src/mcp.rs` | 8,948 | ① MCP stdio 传输与初始化；② 15 个工具的 schema 目录；③ `mcp/call` 分派与工具实现（exec/SFTP/known_hosts）；④ 桥模式与独立模式的差异处理 |
 | `frontend/src/components/SettingsDialog.vue` | **2,078** | 13 个设置分类的表单/校验/加载保存与局部状态机（transfer/terminal 分类已外抽为 SettingsTransferPane/SettingsTerminalPane，启动命令与连接级编码下沉 useStartupCommands/useConnectionNameEncoding） |
 | `backend/src/exec.rs` | 4,777 | ① 普通远程 exec 与取消；② Quick Sudo 编排（密码注入、提示词应答、保活）；③ 进程列表与终止；④ metrics/docker/completion 复用的执行底座 |
 
@@ -282,9 +282,10 @@ SSH 服务器   Telnet/VNC/RDP   串口设备        本机 shell     外部 CLI
    `vnc/write`、`rdp/write`、`connection/challenge/resolve` 这类别名合并）；
    `mock_host_registry_check.mjs` 按「方法名」口径报告 **193** 名（别名归并、且不含
    只在二进制/事件面出现的前缀），两者口径不同，不要互相换算。
-2. **MCP 工具数**：`README.md` 写「31 个 MCP 工具」；`docs/PROTOCOL.zh-CN.md` 写
-   「16 个」并提到「外部精简面 12 个」；当前 manifest `io.dbx.ssh.mcp` 与
-   `mcp.rs` 的 `tool_definitions()` 都是 **16 个**，且 16 个都声明了 `access`。
+2. **MCP 工具数**：`README.md`、`docs/PROTOCOL.zh-CN.md`、manifest
+   `io.dbx.ssh.mcp` 与 `mcp.rs` 的 `tool_definitions()` 现均为 **15 个**（外部
+   精简面 11 个；`ssh_multi_exec` 已移出 MCP 面），且 15 个都声明了 `access`；
+   历史文档中的 31/33/16 为各阶段口径。
 3. **宿主安装下限**：`PROTOCOL.zh-CN.md` 写 `engines.dbx` 当前 `>=0.6.31`；manifest
    实测为 `>=0.6.59`。
 4. **快速命令上限**：代码是 200（`lib/quickCommands.ts` 的

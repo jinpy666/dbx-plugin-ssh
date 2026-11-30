@@ -147,12 +147,12 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 
 ## MCP 工具面（尺寸预算，#203）
 
-`tools/list`（stdio）与 `mcp/tools`（embedded 桥共用 `tool_definitions()`）返回同一份工具目录，当前 **16 个工具**（#203 两轮瘦身：33→16，移除冗余/可推导/命令可实现的工具面，前端工作台 RPC 全部保留，仅收缩 agent 面）。
+`tools/list`（stdio）与 `mcp/tools`（embedded 桥共用 `tool_definitions()`）返回同一份工具目录，当前 **15 个工具**（#203 两轮瘦身：33→16；下一版本起 `ssh_multi_exec` 移出 MCP 面 → 15。移除冗余/可推导/命令可实现的工具面，前端工作台 RPC 全部保留，仅收缩 agent 面）。
 
 **尺寸实测与预算口径**（单测 `mcp::tests::tool_definitions_stay_under_budget` 固定）：
 
-- **raw 口径**：单测量的是 sidecar `tools/list` 的 raw JSON 序列化（serde `Value::to_string`）。#203 描述瘦身二轮后实测 **43,842 字符**（43,866 字节）。
-- **桥文本口径**：桥模式下宿主 `dbx_plugin_tools` 把工具目录重新拼装成自己的文本返回，与 raw 不是同一序列化结果，经验比 ≈0.9（#203 前单轮实测 99,909 raw → 90,114 桥文本，比率 0.902）。按此换算当前桥文本 ≈39.5k。
+- **raw 口径**：单测量的是 sidecar `tools/list` 的 raw JSON 序列化（serde `Value::to_string`）。移除 `ssh_multi_exec` 后实测 **45,676 字符**（45,700 字节）。
+- **桥文本口径**：桥模式下宿主 `dbx_plugin_tools` 把工具目录重新拼装成自己的文本返回，与 raw 不是同一序列化结果，经验比 ≈0.9（#203 前单轮实测 99,909 raw → 90,114 桥文本，比率 0.902）。按此换算当前桥文本 ≈41.2k。
 - **客户端落盘线**：Claude Code 在 >≈50,000 字符落盘（persistenceThresholdCeiling，实测客户端中最严），Qoder CLI ≈75,000。预算断言 **raw ≤50_000** 对应桥文本 ≤≈45k，即断言内保证 Claude Code 不落盘；#172 时代的 100k 预算只是防回归，不是客户端无落盘判据（当时 90k 桥文本在两个实测客户端都落盘）。
 - **预算纪律**：新增工具前先看预算——能并进既有工具或用 `ssh_exec` 实现的不再单列；超预算先砍最长 description（自明参数可整条去 description），不删属性名、不删行为语义与安全警告。
 
@@ -1592,9 +1592,10 @@ UX 数据，与既有“清空传输历史”语义一致）。
 
 ### ssh/multi-exec
 
-监控面板「批量执行」：对 1–10 个连接执行同一条命令并回收输出。复用 MCP
-`ssh_multi_exec` 的 `multi_exec::normalize_targets`、`command_gate` 与单目标执行语义，
-但由工作台 RPC 直接调用（MCP 工具面本身不暴露给工作台）。
+监控面板「批量执行」：对 1–10 个连接执行同一条命令并回收输出。复用 `multi_exec`
+模块的 `normalize_targets`、`command_gate` 与单目标执行语义。该能力只属于工作台
+RPC：MCP 工具面的 `ssh_multi_exec` 已移除，agent 少量目标直接并行调用
+`ssh_exec`。
 
 参数 / 返回：
 
