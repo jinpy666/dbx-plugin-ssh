@@ -1,10 +1,11 @@
 use super::upload_meta::{read_upload_meta, resumable_uploads_from, write_upload_meta};
+use super::upload_parallel::early_push_eligible;
 use super::*;
 
 impl SshRuntime {
     #[allow(clippy::too_many_arguments)]
     pub async fn start_upload(
-        &self,
+        self: &Arc<Self>,
         session_id: String,
         remote_path: String,
         size: u64,
@@ -95,6 +96,7 @@ impl SshRuntime {
                         compression,
                         sudo_lane,
                         lzpack_explicit,
+                        early: None,
                     },
                 );
             let file_name = remote_path
@@ -144,6 +146,26 @@ impl SshRuntime {
             &self.transfer_dir.join(format!("upload-{task_id}.json")),
             &json!({ "remotePath": remote_path, "size": size }),
         )?;
+        // 边收边推：纯直传车道在分片落 spool 的同时就开始远端推送。
+        let early = if early_push_eligible(
+            size,
+            compression,
+            sudo_lane,
+            lzpack_explicit,
+            encoding == NameEncoding::Latin1,
+            false,
+        ) {
+            Some(self.spawn_early_push(
+                &session_id,
+                &remote_path,
+                &task_id,
+                &local_path,
+                size,
+                emitter,
+            )?)
+        } else {
+            None
+        };
         self.uploads
             .lock()
             .map_err(|_| "Upload registry is poisoned".to_string())?
@@ -160,6 +182,7 @@ impl SshRuntime {
                     compression,
                     sudo_lane,
                     lzpack_explicit,
+                    early,
                 },
             );
         let file_name = remote_path.rsplit('/').next().unwrap_or("upload");
@@ -370,11 +393,24 @@ impl SshRuntime {
         if upload.received.saturating_add(chunk.len() as u64) > upload.expected_size {
             return Err("Upload exceeds the declared file size".to_string());
         }
+        // 边收边推：远端推送已经失败（写不进、权限、断连）就别再收了，让
+        // 用户在暂存中途拿到错误，而不是传完最后一个字节才知道。
+        if let Some(failure) = upload
+            .early
+            .as_ref()
+            .and_then(|early| early.failure.lock().ok().and_then(|slot| slot.clone()))
+        {
+            return Err(failure);
+        }
         upload
             .file
             .write_all(chunk)
             .map_err(|error| format!("Failed to spool upload chunk: {error}"))?;
         upload.received = upload.received.saturating_add(chunk.len() as u64);
+        if let Some(early) = upload.early.as_ref() {
+            // 数据先落 spool、再广播：车道读到的永远是已写入的字节。
+            early.received.send_replace(upload.received);
+        }
         // 进度事件时间窗节流（progress_throttle）：每块一条 IPC 事件在
         // 大文件下约 200 条/秒；末块（received 达到声明总量）必发，ack 与
         // 终态事件不节流。

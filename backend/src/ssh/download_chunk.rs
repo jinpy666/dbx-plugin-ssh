@@ -1,4 +1,4 @@
-use super::state::{DownloadState, MultistreamState};
+use super::state::{DownloadState, MultistreamState, ReadHandle};
 use super::*;
 
 impl SshRuntime {
@@ -60,10 +60,18 @@ impl SshRuntime {
         // 并发预读窗口车道（ST12）启用时走窗口分支，一期单步预取不再叠加
         // （两套在途读会双倍打服务端并发，收益不增）。
         let prefetchable = download.multistream.is_none()
+            && download.lanes.is_none()
             && download.compression == CompressionMode::None
             && !(download.latin1 && sftp_name::has_wire_escapes(&download.remote_path));
-        let mut served_from_prefetch = false;
-        let chunk = if let Some(state) = download.multistream.as_ref() {
+        // 并行车道：各通道已把本片所在的段读进缓冲，命中直接回；车道失败/
+        // 本片已落后于交付（重试）时回落单句柄顺序读，下载不依赖车道成败。
+        let lane_chunk = match download.lanes.as_ref() {
+            Some(lanes) => lanes.take(offset, requested).await,
+            None => None,
+        };
+        let chunk = if let Some(chunk) = lane_chunk {
+            chunk
+        } else if let Some(state) = download.multistream.as_ref() {
             // 窗口命中（(offset, len) 精确匹配，末块短读/跳片天然失配）直接
             // 回——后台并发读已把本片备好；未命中（预读未完成/已降级）同步
             // 读兜底。分块供给顺序与二进制帧形状不变，并发只发生在 sidecar
@@ -82,7 +90,6 @@ impl SshRuntime {
                 Some((hit_offset, hit_chunk))
                     if hit_offset == offset && hit_chunk.len() == requested =>
                 {
-                    served_from_prefetch = true;
                     hit_chunk
                 }
                 Some(_) | None => {
@@ -96,6 +103,15 @@ impl SshRuntime {
             self.read_plain_download_chunk(&download, offset, requested)
                 .await?
         };
+        // 远端文件在下载期间变短：读到 EOF 返回空片，offset 不前进、eof 也不会
+        // 置位，前端按块循环会无限空转（实测 2 分钟 390 万个零长度片）。要求
+        // 非空是个硬事实——还没到声明大小却读不出数据，只能是文件变了。
+        if chunk.is_empty() && requested > 0 {
+            return Err(format!(
+                "Remote file ended at {offset} of {} bytes (it changed during the download)",
+                download.size
+            ));
+        }
         // 限速等待在读毕、本地落盘之前：等待本身计入下一块之前的墙钟，
         // 且不会推迟本地写完成的应答语义（前端循环按块等待）。
         if let (true, Some(started)) = (download.throttle.enabled(), chunk_started) {
@@ -111,12 +127,15 @@ impl SshRuntime {
                 .map_err(|error| format!("Failed to write local download file: {error}"))?;
         }
         let next_offset = offset.saturating_add(length as u64);
-        let mut payload = Vec::with_capacity(8 + length);
-        payload.extend_from_slice(&offset.to_be_bytes());
-        payload.extend_from_slice(&chunk);
-        emitter
-            .binary(&format!("sftp/download/{task_id}"), &payload)
-            .map_err(plugin_error)?;
+        // 自主下载没有逐片等待二进制帧的工作台，字节已经写进 sink，不再回传。
+        if !download.autonomous {
+            let mut payload = Vec::with_capacity(8 + length);
+            payload.extend_from_slice(&offset.to_be_bytes());
+            payload.extend_from_slice(&chunk);
+            emitter
+                .binary(&format!("sftp/download/{task_id}"), &payload)
+                .map_err(plugin_error)?;
+        }
         // 进度事件时间窗节流（progress_throttle）：每块一条 IPC 事件在
         // 大文件下约 200 条/秒，直驱前端重渲染；终块必发保证进度条终值。
         let emit_progress = {
@@ -186,13 +205,13 @@ impl SshRuntime {
             }
         }
         // 预取下一片（ST9）：仅当本片非 EOF、限速关闭（限速节奏下预取会
-        // 打乱配速）且本次不是预取命中时发起；命中时后台任务通常还在跑，
-        // 槽仍为空则补发一次。预读失败静默丢弃（槽保持空，下一片同步读）。
-        if prefetchable
-            && next_offset < download.size
-            && !download.throttle.enabled()
-            && !served_from_prefetch
-        {
+        // 打乱配速）时发起；预读失败静默丢弃（槽保持空，下一片同步读）。
+        // 槽锁在 spawn 之前拿到并由预取任务持有到结果落槽：下一片请求
+        // 高 RTT 下总是先于预读完成到达，若此时槽锁空闲，前台会自己再读
+        // 一遍同一片——持锁的 seek 回退还会作废 russh-sftp 的读预取队列
+        // （实测 16 MiB 下载拉回 201 MiB）。持锁让前台等在途预取而不是重读。
+        // 同一时刻至多一个在途预取（命中时上一个任务已结束），故每片都发。
+        if prefetchable && next_offset < download.size && !download.throttle.enabled() {
             let this = self.clone_for_download_prefetch();
             let download = download.clone();
             let prefetch_offset = next_offset;
@@ -200,14 +219,14 @@ impl SshRuntime {
                 .size
                 .saturating_sub(prefetch_offset)
                 .min(TRANSFER_CHUNK_SIZE as u64) as usize;
+            let mut slot = download.prefetch.clone().lock_owned().await;
             tokio::spawn(async move {
                 // 预取失败不打断主流程，下一片同步读兜底。
-                if let Ok(prefetched) = this
+                *slot = this
                     .read_plain_download_chunk(&download, prefetch_offset, prefetch_len)
                     .await
-                {
-                    *download.prefetch.lock().await = Some((prefetch_offset, prefetched));
-                }
+                    .ok()
+                    .map(|prefetched| (prefetch_offset, prefetched));
             });
         }
         Ok(
@@ -284,7 +303,7 @@ impl SshRuntime {
         &self,
         session_id: &str,
         remote_path: &str,
-        handle_slot: &AsyncMutex<Option<russh_sftp::client::fs::File>>,
+        handle_slot: &AsyncMutex<Option<ReadHandle>>,
         offset: u64,
         requested: usize,
     ) -> Result<Vec<u8>, String> {
@@ -298,19 +317,39 @@ impl SshRuntime {
                     .open(remote_path.to_string())
                     .await
                     .map_err(sftp_error)?;
-                *handle_slot = Some(opened);
+                *handle_slot = Some(ReadHandle {
+                    file: opened,
+                    pos: 0,
+                });
             }
             let source = handle_slot.as_mut().expect("handle just ensured");
-            source
-                .seek(std::io::SeekFrom::Start(offset))
-                .await
-                .map_err(|error| format!("SFTP download seek failed: {error}"))?;
+            // 仅当读位置与请求 offset 失配才 seek（续传/重试跳片/窗口槽
+            // 乱序）；顺序读不 seek，保住 russh-sftp 的读预取队列。
+            if source.pos != offset {
+                source
+                    .file
+                    .seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|error| format!("SFTP download seek failed: {error}"))?;
+                source.pos = offset;
+            }
+            // 填满本片：单次 `read` 至多返回一个 SFTP 回包，短读按 EOF 之前
+            // 继续取，免得每片只交付一个回包（再让 offset 对齐错位）。
             let mut chunk = vec![0_u8; requested];
-            let length = source
-                .read(&mut chunk)
-                .await
-                .map_err(|error| format!("SFTP download failed: {error}"))?;
-            chunk.truncate(length);
+            let mut filled = 0;
+            while filled < requested {
+                let length = source
+                    .file
+                    .read(&mut chunk[filled..])
+                    .await
+                    .map_err(|error| format!("SFTP download failed: {error}"))?;
+                if length == 0 {
+                    break;
+                }
+                filled += length;
+            }
+            source.pos = offset + filled as u64;
+            chunk.truncate(filled);
             Ok(chunk)
         }
         .await;

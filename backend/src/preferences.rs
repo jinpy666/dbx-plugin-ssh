@@ -243,7 +243,7 @@ pub fn transfer_compress_threshold_mib(data_dir: &Path) -> u64 {
 }
 
 /// 并发多流下载生效阈值（ST12，issue #237 二期）：MiB，0 = 多流关闭
-/// （一律单步预取），1..=65536；非法回落默认 256。
+/// （一律单步预取，也是默认），1..=65536；非法回落默认 0。
 pub fn sanitize_transfer_multistream_min_mib(value: &Value) -> u64 {
     sanitize_u64_clamped(
         value,

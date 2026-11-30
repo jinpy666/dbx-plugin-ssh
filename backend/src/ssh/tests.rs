@@ -2609,6 +2609,48 @@ async fn agent_exec_guard_reports_unknown_sessions() {
 /// rows of the same task (fresh progress, inherited start context),
 /// stale persisted `running` rows from a dead sidecar surface as
 /// failed, and the result is newest-first with limit/session filtering.
+/// A registered-but-idle plain download (no sink, no compression, nothing
+/// read yet) for registry/history tests that only care about the row it
+/// produces.
+fn idle_download_state(
+    remote_path: &str,
+    file_name: &str,
+    size: u64,
+    next_offset: u64,
+) -> DownloadState {
+    DownloadState {
+        session_id: "s1".to_string(),
+        remote_path: remote_path.to_string(),
+        file_name: file_name.to_string(),
+        size,
+        next_offset,
+        sink: None,
+        tree: None,
+        sudo_tmp: None,
+        latin1: false,
+        throttle: Throttle::new(0),
+        progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
+        compression: CompressionMode::None,
+        ready: false,
+        serving_plain: false,
+        staged_plain: None,
+        gz_staging: None,
+        remote_temp: None,
+        final_dir: None,
+        overwrite: false,
+        read_handle: Arc::new(AsyncMutex::new(None)),
+        raw_client: Arc::new(AsyncMutex::new(None)),
+        expand_lzpack: false,
+        prefetch: Arc::new(AsyncMutex::new(None)),
+        lanes: None,
+
+        autonomous: false,
+
+        paused: Arc::new(AtomicBool::new(false)),
+        multistream: None,
+    }
+}
+
 #[test]
 fn transfer_history_merges_live_rows_over_persisted_ones() {
     let data_dir = tempfile::tempdir().expect("tempdir");
@@ -2658,32 +2700,7 @@ fn transfer_history_merges_live_rows_over_persisted_ones() {
     let runtime = SshRuntime::new(root.to_path_buf());
     runtime.downloads.lock().unwrap().insert(
         "t-live".to_string(),
-        DownloadState {
-            session_id: "s1".to_string(),
-            remote_path: "/live.bin".to_string(),
-            file_name: "live.bin".to_string(),
-            size: 9,
-            next_offset: 5,
-            sink: None,
-            tree: None,
-            sudo_tmp: None,
-            latin1: false,
-            throttle: Throttle::new(0),
-            progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
-            compression: CompressionMode::None,
-            ready: false,
-            serving_plain: false,
-            staged_plain: None,
-            gz_staging: None,
-            remote_temp: None,
-            final_dir: None,
-            overwrite: false,
-            read_handle: Arc::new(AsyncMutex::new(None)),
-            raw_client: Arc::new(AsyncMutex::new(None)),
-            expand_lzpack: false,
-            prefetch: Arc::new(AsyncMutex::new(None)),
-            multistream: None,
-        },
+        idle_download_state("/live.bin", "live.bin", 9, 5),
     );
     let no_connection = |_: &str| String::new();
     let tasks = runtime
@@ -2774,33 +2791,7 @@ fn transfer_history_live_rows_without_start_context_sort_by_task_id() {
     for task_id in ["t-zulu", "t-alpha", "t-mike"] {
         runtime.downloads.lock().unwrap().insert(
             task_id.to_string(),
-            DownloadState {
-                session_id: "s1".to_string(),
-                remote_path: format!("/{task_id}.bin"),
-                file_name: format!("{task_id}.bin"),
-                size: 8,
-                next_offset: 0,
-                sink: None,
-                tree: None,
-                sudo_tmp: None,
-                latin1: false,
-                throttle: Throttle::new(0),
-                progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
-                // sudo 车道不参与压缩通道（M33）：远端临时件机制独立。
-                compression: CompressionMode::None,
-                ready: false,
-                serving_plain: false,
-                staged_plain: None,
-                gz_staging: None,
-                remote_temp: None,
-                final_dir: None,
-                overwrite: false,
-                read_handle: Arc::new(AsyncMutex::new(None)),
-                raw_client: Arc::new(AsyncMutex::new(None)),
-                expand_lzpack: false,
-                prefetch: Arc::new(AsyncMutex::new(None)),
-                multistream: None,
-            },
+            idle_download_state(&format!("/{task_id}.bin"), &format!("{task_id}.bin"), 8, 0),
         );
     }
     let no_connection = |_: &str| String::new();

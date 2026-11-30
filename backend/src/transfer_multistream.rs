@@ -24,8 +24,14 @@
 /// 窗口深度硬上限（并发读流数 ≤ 4：内网实测 2-4 路即接近跑满单通道，
 /// 更深只堆内存与服务端并发压力）。
 pub const MAX_STREAMS: usize = 4;
-/// 多流生效的文件体积阈值缺省（MiB）：小文件单步预取已够，窗口白付句柄。
-pub const DEFAULT_THRESHOLD_MIB: u64 = 256;
+/// 多流生效的文件体积阈值缺省（MiB）：0 = 默认关闭，需用户显式设
+/// `transfer_multistream_min_mib` 才启用。
+///
+/// 默认关闭的依据（延迟 sshd 实测，300 MiB、RTT≈50 ms）：窗口槽句柄每片
+/// 乱序 seek，russh-sftp 的 `File::seek` 会作废读预取队列，在途大读的回包
+/// 照样占通道——窗口开启 18.4 MB/s 且拉回 1246 MiB（4× 过读），关闭后单
+/// 句柄顺序读 72.4 MB/s、零过读（顺序读不 seek，预取队列跨片连续）。
+pub const DEFAULT_THRESHOLD_MIB: u64 = 0;
 /// 阈值可配上限（MiB），与 `transfer_compress_threshold_mib` 同向。
 pub const THRESHOLD_MIB_MAX: u64 = 65536;
 
@@ -177,11 +183,24 @@ mod tests {
     fn input(size: u64) -> DepthInput {
         DepthInput {
             size,
-            threshold_mib: DEFAULT_THRESHOLD_MIB,
+            threshold_mib: 256,
             throttle_enabled: false,
             compat_mode: false,
             eligible: true,
         }
+    }
+
+    #[test]
+    fn multistream_is_off_by_default() {
+        // 缺省阈值 0：任意体积都不启用窗口，需显式配置才开。
+        assert_eq!(DEFAULT_THRESHOLD_MIB, 0);
+        assert_eq!(
+            window_depth(DepthInput {
+                threshold_mib: DEFAULT_THRESHOLD_MIB,
+                ..input(64 * 1024 * MIB)
+            }),
+            1
+        );
     }
 
     #[test]

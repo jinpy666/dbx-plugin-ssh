@@ -1,3 +1,4 @@
+use super::download_lanes::{download_lanes_eligible, DownloadLanes};
 use super::state::{DownloadPrep, DownloadState, MultistreamState};
 use super::*;
 
@@ -13,6 +14,7 @@ impl SshRuntime {
         conflict: Option<&str>,
         encoding: NameEncoding,
         expand_lzpack: bool,
+        autonomous: bool,
         emitter: &PluginEmitter,
     ) -> Result<Value, String> {
         let remote_path = normalize_remote_path(remote_path)?;
@@ -30,6 +32,7 @@ impl SshRuntime {
                     download_dir,
                     conflict,
                     encoding,
+                    autonomous,
                     emitter,
                 )
                 .await;
@@ -45,6 +48,8 @@ impl SshRuntime {
         if save_to_local && offset > 0 {
             return Err("Local save downloads cannot resume from an offset".to_string());
         }
+        // 自主驱动只对本机落盘成立：浏览器模式的字节必须经分块帧回传。
+        let autonomous = autonomous && save_to_local;
         // latin-1 生效且 wire 含 `%XX` 转义（latin-1 列表产出的非 UTF-8
         // 名字）时，走裸包 STAT 取真实字节数——高层客户端会把转义串按字
         // 面量发出去，命中不了远端文件（M14-B：传输用服务器原始字节）。
@@ -166,8 +171,18 @@ impl SshRuntime {
                 eligible: compression == CompressionMode::None
                     && !(latin1 && sftp_name::has_wire_escapes(&remote_path)),
             });
-        let multistream =
-            (multistream_depth > 1).then(|| Arc::new(MultistreamState::new(multistream_depth)));
+        // 并行车道（多 SFTP 通道各读不相交的段）优先：它覆盖多流窗口的目标
+        // 场景且无逐片 seek 过读；两者同开会双倍打服务端。
+        let lanes = download_lanes_eligible(
+            size,
+            compression,
+            throttle.enabled(),
+            crate::preferences::sftp_compat_mode(&self.data_dir),
+            latin1 && sftp_name::has_wire_escapes(&remote_path),
+        )
+        .then(|| DownloadLanes::start(self, session_id, &remote_path, size, offset));
+        let multistream = (lanes.is_none() && multistream_depth > 1)
+            .then(|| Arc::new(MultistreamState::new(multistream_depth)));
         let multistream_enabled = multistream.is_some();
         if multistream.is_some() {
             eprintln!(
@@ -227,7 +242,10 @@ impl SshRuntime {
                     raw_client: Arc::new(AsyncMutex::new(None)),
                     expand_lzpack: false,
                     prefetch: Arc::new(AsyncMutex::new(None)),
+                    lanes,
                     multistream,
+                    autonomous,
+                    paused: Arc::new(AtomicBool::new(false)),
                 },
             );
         if compression == CompressionMode::Gzip {
@@ -287,8 +305,12 @@ impl SshRuntime {
             &file_name,
             size,
         );
+        // 分块循环交给 sidecar 自己的驱动任务；工作台只看进度与终态事件。
+        if autonomous {
+            self.spawn_autonomous_download(&task_id, emitter);
+        }
         Ok(
-            json!({ "taskId": task_id, "fileName": file_name, "size": size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": offset, "saveToLocal": save_to_local, "compression": compression.as_str(), "multistream": multistream_enabled }),
+            json!({ "taskId": task_id, "fileName": file_name, "size": size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": offset, "saveToLocal": save_to_local, "compression": compression.as_str(), "multistream": multistream_enabled, "autonomous": autonomous }),
         )
     }
 }

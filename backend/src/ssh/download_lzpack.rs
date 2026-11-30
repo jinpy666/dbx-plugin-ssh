@@ -17,8 +17,11 @@ impl SshRuntime {
         download_dir: Option<&str>,
         conflict: Option<&str>,
         encoding: NameEncoding,
+        autonomous: bool,
         emitter: &PluginEmitter,
     ) -> Result<Value, String> {
+        // 自主驱动只对本机落盘成立：浏览器模式的字节必须经分块帧回传。
+        let autonomous = autonomous && save_to_local;
         // 只读连接不解压下载：读远端无副作用，但落盘本地是同一条链——本
         // 判定与 M33 prep 的 read_only 拦截口径一致（prep 需要远端写临时件，
         // lzpack 不需要远端写，因此这里不拦只读）。
@@ -178,6 +181,11 @@ impl SshRuntime {
                     raw_client: Arc::new(AsyncMutex::new(None)),
                     expand_lzpack: true,
                     prefetch: Arc::new(AsyncMutex::new(None)),
+                    lanes: None,
+
+                    autonomous,
+
+                    paused: Arc::new(AtomicBool::new(false)),
                     multistream: None,
                 },
             );
@@ -286,8 +294,11 @@ impl SshRuntime {
             &file_name,
             original_size as u64,
         );
+        if autonomous {
+            self.spawn_autonomous_download(&task_id, emitter);
+        }
         Ok(
-            json!({ "taskId": task_id, "fileName": file_name, "size": original_size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": 0_u64, "saveToLocal": save_to_local, "compression": "lzpack" }),
+            json!({ "taskId": task_id, "fileName": file_name, "size": original_size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": 0_u64, "saveToLocal": save_to_local, "compression": "lzpack", "autonomous": autonomous }),
         )
     }
 

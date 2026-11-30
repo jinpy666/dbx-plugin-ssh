@@ -31,6 +31,7 @@ function mountDownload(status: () => Promise<unknown>) {
     cancelledTransferTasks: new Set(),
     downloadChunkWaiters,
     waitWhilePaused: () => undefined,
+    waitForTransferCompletion: async () => undefined,
     loadDownloadDir: () => "",
     loadDownloadUseDefaultDir: () => true,
     askDownloadTarget: vi.fn(),

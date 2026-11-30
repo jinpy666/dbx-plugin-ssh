@@ -41,6 +41,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from sidecar_client import SidecarClient, SidecarError, lifecycle_params
 
 CHUNK = 256 * 1024
+# Emulates a host IPC that is slower than local disk: >0 paces the spool leg of
+# case_upload to this many MB/s (sftp_throughput_bench.py --ipc-mbps).
+SPOOL_PACE_MB_S = 0.0
 REPLAY_LIMIT = 2 * 1024 * 1024
 
 
@@ -196,6 +199,10 @@ def case_upload(client: SidecarClient, session_id: str, path: str, data: bytes, 
                 break
         client.events = [event for event in client.events
                          if not (event.get("method") == "sftp/upload/ack")]
+        if SPOOL_PACE_MB_S > 0:
+            due = started + (offset + len(chunk)) / (SPOOL_PACE_MB_S * 1_000_000)
+            if (wait := due - time.monotonic()) > 0:
+                time.sleep(wait)
     spool = time.monotonic() - started
     print(f"    spool: {len(data)} bytes in {spool:.2f}s -> {mb_s(len(data), spool):.1f} MB/s (local temp file)")
     network_started = time.monotonic()

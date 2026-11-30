@@ -78,6 +78,49 @@ pub(super) fn symlink_probe_paths(entries: &[SftpEntry]) -> Vec<(usize, String)>
         .collect()
 }
 
+/// Symlink probes (`STAT`s) in flight at once. SFTP multiplexes requests by
+/// id on one channel, so a window of them costs about one RTT instead of one
+/// each; bounded so a directory of thousands of links does not flood the
+/// server's request queue.
+pub(super) const SYMLINK_PROBE_BATCH: usize = 64;
+
+/// Drives every future to completion concurrently on the current task and
+/// returns the outputs in input order. The futures here borrow one SFTP
+/// session guard, so they cannot be spawned; `tokio::join!` needs a static
+/// arity and the `futures` crate is not a dependency. A listing's probes are
+/// all in the same await, so polling each on every wake-up is cheap.
+pub(super) async fn join_all_local<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
+    let mut pending: Vec<Option<std::pin::Pin<Box<F>>>> = futures
+        .into_iter()
+        .map(|future| Some(Box::pin(future)))
+        .collect();
+    let mut outputs: Vec<Option<F::Output>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (slot, output) in pending.iter_mut().zip(outputs.iter_mut()) {
+            if let Some(future) = slot {
+                match future.as_mut().poll(cx) {
+                    std::task::Poll::Ready(value) => {
+                        *output = Some(value);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    outputs
+        .into_iter()
+        .map(|output| output.expect("every future completed"))
+        .collect()
+}
+
 pub(super) fn content_type_for_path(path: &str) -> Option<String> {
     let extension = path.rsplit('.').next()?.to_ascii_lowercase();
     let content_type = match extension.as_str() {
@@ -320,4 +363,35 @@ pub(super) fn is_channel_level_sftp_error(error: &str) -> bool {
         || lowered.contains("unexpected behavior")
         || lowered.contains("channel closed")
         || lowered.contains("channel open failed")
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn join_all_local_runs_futures_concurrently_and_keeps_order() {
+        let started = Instant::now();
+        // Later inputs finish first; output order must still follow the input.
+        let futures: Vec<_> = (0..20_u64)
+            .map(|index| async move {
+                tokio::time::sleep(Duration::from_millis(5 * (20 - index))).await;
+                index
+            })
+            .collect();
+        let outputs = join_all_local(futures).await;
+        assert_eq!(outputs, (0..20).collect::<Vec<u64>>());
+        // Serial would take 5ms * (1+..+20) = 1050ms; concurrent ~100ms.
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn join_all_local_handles_empty_and_immediate_futures() {
+        assert!(join_all_local(Vec::<std::future::Ready<u8>>::new())
+            .await
+            .is_empty());
+        let ready = vec![std::future::ready(1), std::future::ready(2)];
+        assert_eq!(join_all_local(ready).await, vec![1, 2]);
+    }
 }

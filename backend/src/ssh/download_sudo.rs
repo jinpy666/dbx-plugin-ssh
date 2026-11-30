@@ -58,14 +58,17 @@ impl SshRuntime {
     /// (finally semantics; cleanup failures surface as a non-fatal warning).
     #[allow(clippy::too_many_arguments)]
     pub async fn start_sudo_download(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         path: &str,
         save_to_local: bool,
         download_dir: Option<&str>,
         conflict: Option<&str>,
+        autonomous: bool,
         emitter: &PluginEmitter,
     ) -> Result<Value, String> {
+        // 自主驱动只对本机落盘成立：浏览器模式的字节必须经分块帧回传。
+        let autonomous = autonomous && save_to_local;
         // 与其余 start 路径同走 transfer_depth_limit（M14-B 偏好与 compat
         // 模式强制 1 都要约束 sudo 车道；此前字面 3 绕过了两者）。
         if self.active_transfer_count(session_id)? as u64 >= self.transfer_depth_limit() {
@@ -82,6 +85,7 @@ impl SshRuntime {
                 save_to_local,
                 download_dir,
                 conflict,
+                autonomous,
                 emitter,
             )
             .await;
@@ -98,13 +102,15 @@ impl SshRuntime {
         outcome
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn start_sudo_download_staged(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         staged: &sudo_download::StagedSource,
         save_to_local: bool,
         download_dir: Option<&str>,
         conflict: Option<&str>,
+        autonomous: bool,
         emitter: &PluginEmitter,
     ) -> Result<Value, String> {
         if staged.size > MAX_TRANSFER_SIZE {
@@ -161,6 +167,11 @@ impl SshRuntime {
                     raw_client: Arc::new(AsyncMutex::new(None)),
                     expand_lzpack: false,
                     prefetch: Arc::new(AsyncMutex::new(None)),
+                    lanes: None,
+
+                    autonomous,
+
+                    paused: Arc::new(AtomicBool::new(false)),
                     multistream: None,
                 },
             );
@@ -179,8 +190,11 @@ impl SshRuntime {
             &staged.file_name,
             staged.size,
         );
+        if autonomous {
+            self.spawn_autonomous_download(&task_id, emitter);
+        }
         Ok(
-            json!({ "taskId": task_id, "fileName": staged.file_name, "size": staged.size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": 0_u64, "saveToLocal": save_to_local, "sudo": true }),
+            json!({ "taskId": task_id, "fileName": staged.file_name, "size": staged.size, "chunkSize": TRANSFER_CHUNK_SIZE, "resumeOffset": 0_u64, "saveToLocal": save_to_local, "sudo": true, "autonomous": autonomous }),
         )
     }
 }

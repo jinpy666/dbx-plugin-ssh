@@ -1753,25 +1753,7 @@ impl Plugin {
             // （sftp/download/next）、finish 与进度事件复用既有下载管线；
             // cancel 与 sftp/transfer/cancel 同构（任务住同一个注册表）。
             "sudo/download/start" => {
-                let session_id = required_string(&params, "sessionId")?;
-                let path = required_string(&params, "path")?;
-                let save_to_local = params
-                    .get("saveToLocal")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let download_dir = params
-                    .get("downloadDir")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let conflict = params.get("conflict").and_then(Value::as_str);
-                self.runtime.block_on(self.ssh.start_sudo_download(
-                    session_id,
-                    path,
-                    save_to_local,
-                    download_dir.as_deref(),
-                    conflict,
-                    emitter,
-                ))
+                ssh::transfer_rpc::sudo_start(&self.ssh, &self.runtime, &params, emitter)
             }
             "sudo/download/cancel" => {
                 let reason = params
@@ -1971,62 +1953,14 @@ impl Plugin {
                     .block_on(self.ssh.finish_upload(task_id, encoding, emitter))
             }
             "sftp/download/start" => {
-                let session_id = required_string(&params, "sessionId")?;
-                let remote_path = required_string(&params, "remotePath")?;
-                let offset = optional_u64(&params, "offset", 0);
-                let save_to_local = params
-                    .get("saveToLocal")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let download_dir = params
-                    .get("downloadDir")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let conflict = params.get("conflict").and_then(Value::as_str);
-                // 判定走连接级优先级（M16）：连接覆盖 > 全局偏好 > 缺省
-                // auto。M28-B 修 D-7：单文件下载判分支按生效编码区分——
-                // auto 一律走高层客户端（auto 列表 uri 字面 `%` 未自转义，
-                // wire 串里的 `%XX` 是文件名字面量），latin-1 维持
-                // has_wire_escapes 判裸包车道。
-                let encoding = self.resolve_sftp_encoding(session_id);
-                // 显式解压下载（ST10）：expandLzpack=true 时源是 .dbxz，交付
-                // 原始文件（本地自研解压，远端零依赖）。
-                let expand_lzpack = params
-                    .get("expandLzpack")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                self.runtime.block_on(self.ssh.start_download(
-                    session_id,
-                    remote_path,
-                    offset,
-                    save_to_local,
-                    download_dir.as_deref(),
-                    conflict,
-                    encoding,
-                    expand_lzpack,
-                    emitter,
-                ))
+                ssh::transfer_rpc::download_start(&self.ssh, &self.runtime, &params, emitter)
             }
             // 递归目录下载：远端 read_dir 走树（不碰 shell、不产生远端临时
             // 包），逐文件复用下方分块下载管线，本地按相对路径镜像；分块与
             // finish/cancel 与单文件下载共用（任务在同一个注册表里）。
             // latin-1：远端遍历走裸包 READDIR，整树路径字节保真。
             "sftp/download/tree/start" => {
-                let session_id = required_string(&params, "sessionId")?;
-                let remote_path = required_string(&params, "remotePath")?;
-                let download_dir = params
-                    .get("downloadDir")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                // 判定走连接级优先级（M16）：连接覆盖 > 全局偏好（整树 latin-1 遍历）。
-                let encoding = self.resolve_sftp_encoding(session_id);
-                self.runtime.block_on(self.ssh.start_tree_download(
-                    session_id,
-                    remote_path,
-                    download_dir.as_deref(),
-                    encoding,
-                    emitter,
-                ))
+                ssh::transfer_rpc::tree_start(&self.ssh, &self.runtime, &params, emitter)
             }
             "sftp/download/next" => {
                 let task_id = required_string(&params, "taskId")?;
@@ -2038,6 +1972,9 @@ impl Plugin {
                 self.ssh
                     .complete_download(required_string(&params, "taskId")?, emitter),
             ),
+            // 自主下载的分块循环在 sidecar 里推进，工作台的暂停按钮经
+            // ssh::transfer_rpc::pause 到达它。
+            "sftp/transfer/pause" => ssh::transfer_rpc::pause(&self.ssh, &params),
             // 跨主机 SFTP 直传（监控面板「互传」，DESIGN_MONITOR_PANEL §13）：
             // 双端会话在 sidecar 内泵送，字节不经 webview；参数校验/历史在
             // ssh::host_transfer。

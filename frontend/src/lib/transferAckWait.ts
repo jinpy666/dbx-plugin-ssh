@@ -27,7 +27,59 @@ export function createUploadAckWait(deps: TransferAckWaitDeps) {
   // 条目（clearTimeout + delete + resolve/reject），机制外移不改外部消费形态。
   const waiters = new Map<string, { nextOffset: number; resolve: () => void; reject: (error: Error) => void; timer: number }>();
 
+  // 带窗口发送（同一任务多片未确认在途）所需的累计状态：ACK 事件可能先于
+  // 等待器登记到达（等待器只为窗口里最老的一片登记），所以每个 ACK 都记
+  // 进 acked（单调取最大，nextOffset 是 sidecar 的累计接收量），随后登记
+  // 的等待器若已被覆盖就直接放行。error 事件同理落 failures，避免在途窗口
+  // 没满、没有等待器时把 sidecar 的拒收丢掉。
+  const acked = new Map<string, number>();
+  const failures = new Map<string, Error>();
+
+  /** 任务开始发片前登记起点（断点续传从 resumeOffset 起算）。 */
+  function begin(taskId: string, startOffset: number): void {
+    acked.set(taskId, startOffset);
+    failures.delete(taskId);
+  }
+
+  /** 终态后清掉该任务的累计状态（成功/失败/取消都要调，防表增长）。 */
+  function forget(taskId: string): void {
+    acked.delete(taskId);
+    failures.delete(taskId);
+  }
+
+  /** ACK 事件入口：记累计量，并放行已被覆盖的等待器。 */
+  function recordAck(taskId: string, nextOffset: number): void {
+    if (!Number.isFinite(nextOffset)) return;
+    if (nextOffset > (acked.get(taskId) ?? 0)) acked.set(taskId, nextOffset);
+    const waiter = waiters.get(taskId);
+    if (waiter && nextOffset >= waiter.nextOffset) {
+      window.clearTimeout(waiter.timer);
+      waiters.delete(taskId);
+      waiter.resolve();
+    }
+  }
+
+  /** sidecar 拒收事件入口：记下失败，并让在途等待器立即失败。 */
+  function recordFailure(taskId: string, error: Error): void {
+    failures.set(taskId, error);
+    const waiter = waiters.get(taskId);
+    if (waiter) {
+      window.clearTimeout(waiter.timer);
+      waiters.delete(taskId);
+      waiter.reject(error);
+    }
+  }
+
+  /** 发片循环里在两次发送之间调用：已记录的拒收在这里抛出。 */
+  function throwIfFailed(taskId: string): void {
+    const failure = failures.get(taskId);
+    if (failure) throw failure;
+  }
+
   function waitForAck(taskId: string, nextOffset: number): Promise<void> {
+    const failure = failures.get(taskId);
+    if (failure) return Promise.reject(failure);
+    if ((acked.get(taskId) ?? 0) >= nextOffset) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       const resolveSettled = () => {
         deps.clearAckLagging(taskId);
@@ -69,5 +121,5 @@ export function createUploadAckWait(deps: TransferAckWaitDeps) {
     });
   }
 
-  return { waitForAck, waiters };
+  return { waitForAck, waiters, begin, forget, recordAck, recordFailure, throwIfFailed };
 }

@@ -31,6 +31,9 @@ export interface TransferTask {
   currentFile?: string;
   failedCount?: number;
   failureSample?: string;
+  // 自主下载（sidecar 自己跑完分块循环并收尾）的终态事件带回的明细。
+  skippedCount?: number;
+  failedFiles?: Array<{ path?: string; error?: string }>;
   // 多文件上传批次标记（issue #165）：同一批（一次选择/拖拽/粘贴）的
   // 任务共享一个 batchId，面板聚合成「文件 N/M + 总字节」进度卡。事件
   // 从不携带该键，updateTransfer 透传已有记录上的值。
@@ -274,4 +277,21 @@ export async function runTransfers<T>(items: readonly T[], limit: number, option
 
   const workerCount = Math.max(1, Math.min(clampTransferConcurrency(limit), tracked.length));
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+}
+
+/** 终态事件自带的收尾明细并入任务行。自主下载的 finish 在 sidecar 里完成，
+ * 工作台拿不到它的返回值——落盘路径与文件夹下载汇总只随终态 progress 事件
+ * 走；事件没带的字段沿用行上的现值。 */
+export function mergeTerminalDetail(task: TransferTask, params: Record<string, unknown>): TransferTask {
+  const row = { ...task };
+  if (typeof params.localPath === "string" && params.localPath) row.localPath = params.localPath;
+  for (const key of ["failedCount", "skippedCount"] as const) {
+    const value = Number(params[key]);
+    if (params[key] !== undefined && Number.isFinite(value) && value > 0) row[key] = value;
+  }
+  if (typeof params.failureSample === "string") row.failureSample = params.failureSample;
+  if (Array.isArray(params.failedFiles)) {
+    row.failedFiles = params.failedFiles.filter((item): item is { path?: string; error?: string } => typeof item === "object" && item !== null);
+  }
+  return row;
 }
