@@ -337,7 +337,8 @@ import { fileIcon, fileIconClass } from "./lib/fileIcons";
 import {
   folderUploadPercent,
 } from "./lib/folderUpload";
-import { decideFileRowAction, decideSftpPaneAction } from "./lib/fileRowKeydown";
+import { decideFileRowAction } from "./lib/fileRowKeydown";
+import { decideSftpHotkey, decideSftpRowHotkey, isTextEditingTarget } from "./lib/sftpHotkeys"; import { useSftpHotkeys } from "./composables/useSftpHotkeys";
 import { createCrossSurfaceStorageReader, subscribeStorageEvents } from "./lib/appearanceSync";
 import { attachWebglRenderer, loadWebglEnabled, persistWebglEnabled, syncWebglRenderer, type WebglRecoveryOptions, type WebglRendererLike } from "./lib/terminalWebgl";
 import {
@@ -839,6 +840,7 @@ const terminalBehavior = ref<TerminalBehaviorSettings>(loadTerminalBehavior());
 const termSelectCopy = computed(() => terminalBehavior.value.copyOnSelect);
 // 终端快捷键绑定（对标 Tabby「Hotkeys」页）：平台默认 + 用户改写，单键持久化。
 const terminalHotkeys = ref<TerminalHotkeyBindings>(loadTerminalHotkeys(applePlatform));
+const { sftpHotkeys } = useSftpHotkeys(); // SFTP 面板快捷键（#337）：与设置页共享的惰性单例
 // 沙箱宿主读不到系统剪贴板：右键粘贴的降级链靠这份插件视图内的复制副本。
 const terminalCopyCache = createTerminalCopyCache();
 const followDirectory = ref(loadDirectoryFollowPref());
@@ -7634,11 +7636,10 @@ const {
   joinRemote, remoteBasename, pathFromUri, loadDirectory,
 });
 
-// R3-P2-5：文件行键盘语义——Enter 打开（目录进入/文件预览）、F2 重命名、
-// Delete 删除，对齐主流文件管理器；动作决策走 fileRowKeydown 纯模块（有
-// 单测），重命名输入框内的按键已自带 .stop。
+// R3-P2-5/#337：文件行键盘语义——Enter 打开恒定；重命名/删除走可自定义绑定
+// （useSftpHotkeys，默认 F2/Delete）；决策为纯函数（lib/sftpHotkeys，有单测）。
 function onFileRowKeydown(event: KeyboardEvent, entry: SftpEntry) {
-  const action = decideFileRowAction(event.key, canWrite.value);
+  const action = decideFileRowAction(event.key, canWrite.value) === "open" ? "open" : decideSftpRowHotkey(event, sftpHotkeys.value, canWrite.value);
   if (!action) return;
   event.preventDefault();
   event.stopPropagation();
@@ -7647,23 +7648,21 @@ function onFileRowKeydown(event: KeyboardEvent, entry: SftpEntry) {
   else deleteTarget.value = entry;
 }
 
-// #337-3：SFTP 面板级快捷键——行级 F2/Delete 只在行持有焦点时生效，这里补齐
-// 面板空白/工具栏按钮焦点下的常用键。输入控件（路径栏/搜索/重命名框）内不
-// 接管：那些场景的 Delete/F2 是文本编辑；行级处理器对已接管按键
-// stopPropagation，冒泡不会到这里重复触发。
+// #337-3：SFTP 面板级快捷键（F2/Delete/F5/Alt+↑/新建文件夹，可自定义）；文本输入
+// 控件内不接管，行级已接管的键 stopPropagation 不会重复到这里。
 function onSftpPaneKeydown(event: KeyboardEvent) {
-  const target = event.target;
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
-  if (target instanceof HTMLElement && (target.isContentEditable || target.closest("[contenteditable='true']"))) return;
-  const action = decideSftpPaneAction(event.key, canWrite.value, selectedEntries.value.length);
+  if (isTextEditingTarget(event.target)) return;
+  const action = decideSftpHotkey(event, sftpHotkeys.value, { canWrite: canWrite.value, connected: connected.value, selectionCount: selectedEntries.value.length, loading: loadingFiles.value, atRoot: currentPath.value === "/" });
   if (!action) return;
   event.preventDefault();
+  event.stopPropagation();
   if (action === "rename") beginRename(selectedEntries.value[0]!);
   else if (action === "delete-single") deleteTarget.value = selectedEntries.value[0]!;
-  else batchDeleteOpen.value = true;
+  else if (action === "delete-multi") batchDeleteOpen.value = true;
+  else if (action === "refresh") void loadDirectory();
+  else if (action === "go-up") goParent();
+  else { operationDraft.value = ""; operationDialog.value = "mkdir"; }
 }
-
-
 
 // 外部编辑回传：watch 确认状态机/上传串行链收口在 composables/useExternalEdits。
 const {

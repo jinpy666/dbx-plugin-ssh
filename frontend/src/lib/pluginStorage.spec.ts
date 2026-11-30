@@ -43,6 +43,8 @@ describe("ssh pluginStore wiring", () => {
         "ssh-terminal-font-family",
         "ssh-terminal-behavior",
         "ssh-terminal-hotkeys",
+        // SFTP 面板快捷键（#337）。
+        "ssh-sftp-hotkeys",
         "ssh-terminal-appearance",
         // dock 面板精简工具条隐藏偏好。
         "ssh-panel-toolbar-hidden",

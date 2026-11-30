@@ -63,6 +63,9 @@ export const PLUGIN_STORE_KEYS: readonly string[] = [
   "ssh-terminal-font-family",
   "ssh-terminal-behavior",
   "ssh-terminal-hotkeys",
+  // SFTP 面板快捷键（issue #337，sftpHotkeys.ts 经 useSftpHotkeys 读写）：漏登记 =
+  // 水合不拉，自定义键位重启后静默回落默认。
+  "ssh-sftp-hotkeys",
   "ssh-terminal-appearance",
   // dock 面板（底部栏）精简工具条的隐藏偏好（"1" = 隐藏）。
   "ssh-panel-toolbar-hidden",

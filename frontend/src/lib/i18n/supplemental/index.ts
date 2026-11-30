@@ -43,6 +43,7 @@ import { monitorCompareMessages } from "./monitor-compare";
 import { monitorTransferMessages } from "./monitor-transfer";
 import { monitorBulkExecMessages } from "./monitor-bulk-exec";
 import { settingsNavSearchMessages } from "./settings-nav-search";
+import { sftpHotkeysMessages } from "./sftp-hotkeys";
 
 /** 增量文案表（按合并顺序排列；i18n.ts 的 supplemental 声明在其后填充基础键）。 */
 export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, string>>> = [
@@ -88,6 +89,7 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   monitorTransferMessages,
   monitorBulkExecMessages,
   settingsNavSearchMessages,
+  sftpHotkeysMessages,
 ];
 
 /** 按表清单顺序把各 locale 的增量键合并进目标表（原地修改并返回）。 */
