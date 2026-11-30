@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMonitorContext, isMonitorContribution, isTunnelManagerContext, MONITOR_CONTRIBUTION_ID, readPluginMode, readPluginShell, resolveWorkbenchId, tunnelManagerConnectionId } from "./pluginContext";
+import { isMonitorContext, isMonitorContribution, isTunnelManagerContext, MONITOR_CONTRIBUTION_ID, readPluginMode, readPluginShell, readSplitConnections, resolveWorkbenchId, stripSplitConnections, tunnelManagerConnectionId } from "./pluginContext";
 
 // Read helpers for the PR-A4 context.plugin namespace. The cases lock two things: type-safe reads of the A4 target shape
 // type-safe reads (including the hard-switch rejection of the legacy { localTerminal: true } passthrough shape) and
@@ -85,5 +85,44 @@ describe("pluginContext (PR-A4 context.plugin namespace)", () => {
     // it must NOT self-route to monitor; it relies on the contribution-id gate, and
     // must never trip the tunnels gate here.
     expect(isMonitorContext({ id: "conn-1", dbType: "ssh", name: "Prod" })).toBe(false);
+  });
+
+  // #327 分屏组载荷
+  it("reads split connections from context.plugin and drops malformed entries", () => {
+    expect(readSplitConnections(undefined)).toEqual([]);
+    expect(readSplitConnections({ plugin: [] })).toEqual([]);
+    expect(readSplitConnections({ plugin: { splitConnections: "x" } })).toEqual([]);
+    expect(
+      readSplitConnections({
+        plugin: {
+          splitConnections: [
+            { id: " a ", name: "A", connected: false },
+            { id: "" },
+            null,
+            "x",
+            { id: "b", connected: "yes" },
+          ],
+        },
+      }),
+    ).toEqual([{ id: "a", name: "A", connected: false }, { id: "b" }]);
+  });
+
+  it("strips the one-shot split payload but keeps the rest of context.plugin", () => {
+    const stripped = stripSplitConnections({ connectionId: "c", plugin: { mode: "x", splitConnections: [{ id: "a" }] } });
+    expect(stripped).toEqual({ connectionId: "c", plugin: { mode: "x" } });
+    const untouched = { connectionId: "c" };
+    expect(stripSplitConnections(untouched)).toBe(untouched);
+  });
+
+  it("monitor split-group workbench context is not mistaken for the tunnel manager or monitor panel", () => {
+    const context = {
+      connectionId: "c",
+      providerId: "io.dbx.ssh.connection",
+      connectionType: "ssh",
+      connection: { id: "c", name: "C" },
+      plugin: { splitConnections: [{ id: "a" }] },
+    };
+    expect(isTunnelManagerContext(context)).toBe(false);
+    expect(isMonitorContext(context)).toBe(false);
   });
 });

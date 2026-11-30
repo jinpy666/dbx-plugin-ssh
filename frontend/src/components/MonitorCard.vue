@@ -161,7 +161,7 @@ function formatUptime(seconds: number): string {
         data-testid="monitor-card-select"
         @click.stop="onSelect"
       />
-      <strong class="monitor-card-name">{{ displayName }}</strong>
+      <strong class="monitor-card-name" :title="displayName">{{ displayName }}</strong>
       <span v-if="badgeKey" class="monitor-badge" :data-state="state">{{ t(badgeKey) }}</span>
       <span
         v-if="health && health.level !== 'ok'"

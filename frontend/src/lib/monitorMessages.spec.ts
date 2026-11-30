@@ -3,6 +3,7 @@
 // 语义契约：en 为基准的 29 键在其余六语逐一在场、无空串、无占位符漂移，
 // 并抽查关键徽标键在各语都不是键名本身（防漏译渲染成原始键）。
 import { describe, expect, it } from "vitest";
+import { MONITOR_FILTER_KEYS } from "../composables/useMonitorGrouping";
 import { workbenchMessage, workbenchMessageTable, type WorkbenchLocale } from "./i18n";
 
 const LOCALES: WorkbenchLocale[] = ["en", "es", "it", "ja", "pt-BR", "zh-CN", "zh-TW"];
@@ -48,6 +49,13 @@ const MONITOR_KEYS = [
   // 卡片检索（监控面板搜索批）：七语齐全由下面的键集/占位符断言兜底。
   "monitor.searchPlaceholder",
   "monitor.searchClear",
+  // #327 多选分屏打开 / 批量开终端跳过提示 / 摘要（monitor-split-group 增量表）。
+  "monitor.summary",
+  "monitor.bulkTerminalsSkipped",
+  "monitor.bulkOpenSplit",
+  "monitor.bulkOpenSplitHint",
+  "monitor.bulkSplitLimit",
+  "monitor.bulkSplitOpening",
   "monitor.searchNoMatch",
   // V2 多选/对比/阈值/批量（DESIGN_MONITOR_PANEL §12）。
   "monitor.selectHint",
@@ -173,6 +181,28 @@ describe("monitor panel messages", () => {
     for (const locale of LOCALES) {
       for (const key of ["monitor.badgeLive", "monitor.badgeFailed", "monitor.addWatch", "monitor.title"]) {
         expect(workbenchMessage(locale, key), `${locale}.${key}`).not.toBe(key);
+      }
+    }
+  });
+
+  it("status filter buttons resolve to real copy (regression: keys once rendered as raw 'monitorFilterAll')", () => {
+    for (const locale of LOCALES) {
+      for (const key of Object.values(MONITOR_FILTER_KEYS)) {
+        expect(workbenchMessage(locale, key), `${locale}.${key}`).not.toBe(key);
+      }
+    }
+  });
+
+  it("split-group copy exists in every locale with aligned placeholders", () => {
+    const keys = ["splitGroupResult", "splitGroupFailed", "splitGroupSkipped"];
+    const en = workbenchMessageTable("en");
+    for (const locale of LOCALES) {
+      const table = workbenchMessageTable(locale);
+      for (const key of keys) {
+        expect(table[key]?.length, `${locale}.${key}`).toBeGreaterThan(0);
+        const expected = [...en[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+        const actual = [...table[key].matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+        expect(actual, `${locale}.${key}`).toEqual(expected);
       }
     }
   });
