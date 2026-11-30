@@ -4964,12 +4964,12 @@ async function afterSessionConnected() {
     // 主机」的路径（跨主机串目录修复）。
     if (sftpInitialPathPending.value) {
       sftpInitialPathPending.value = false;
-      await Promise.all([loadHome().catch(() => loadDirectory("/", false, true)), restoreTransfers()]);
+      await Promise.all([loadHomeQuiet().catch(() => loadDirectory("/", false, true)), restoreTransfers()]);
     } else {
       await Promise.all([loadDirectory(currentPath.value, false, true), restoreTransfers()]);
       // 面板当前目录可能已被删除/改名：首拉失败时再回落一次主目录，避免停在
       // 一条永远打不开的路径上（只在首次首拉发生，不参与后续手动导航）。
-      if (sftpSoftError.value) await loadHome().catch(() => undefined);
+      if (sftpSoftError.value) await loadHomeQuiet().catch(() => undefined);
     }
     // 侧栏 tree tab 可见时补拉根节点（首连/重连后缓存仍为空的场景）。
     ensureSideTreeRoot();
@@ -6611,7 +6611,7 @@ function copyTextToClipboard(value: string, noticeKey: string, values?: Record<s
 // 会把列表/路径/历史整体回跳；只有最新请求允许落地，过期响应整体丢弃。
 // SFTP 目录导航：loadDirectory 枢纽/sudo/路径跳转收口在 composables/useSftpNavigation。
 const {
-  loadHome,
+  loadHome, loadHomeQuiet,
   refreshSftpHomePath,
   loadDirectory,
   sftpSoftError,
@@ -9308,7 +9308,7 @@ watch(sftpPaneOpen, (open) => {
   // 首次手动打开面板同样回落到服务器主目录。
   if (sftpInitialPathPending.value) {
     sftpInitialPathPending.value = false;
-    void loadHome().catch(() => loadDirectory("/"));
+    void loadHomeQuiet().catch(() => loadDirectory("/", false, true));
   } else void loadDirectory();
 });
 

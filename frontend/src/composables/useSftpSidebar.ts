@@ -49,7 +49,7 @@ const sideQuickPaths = computed<SftpSideQuickPath[]>(() => {
 });
 
 /** 侧栏树懒加载：collapse 只翻标记保留缓存；未加载时拉 sftp/list 挂子节点。 */
-async function expandSideTreeNode(node: DirTreeNode) {
+async function expandSideTreeNode(node: DirTreeNode, quiet = false) {
   if (node.expanded) {
     node.expanded = false;
     return;
@@ -64,7 +64,10 @@ async function expandSideTreeNode(node: DirTreeNode) {
       });
       applyTreeChildren(sftpTree.value, node.path, result.entries.map((entry) => ({ path: pathFromUri(entry.uri), name: entry.name, kind: entry.kind })), sftpShowHidden.value);
     } catch (cause) {
-      showError(cause); // 树展开失败要有反馈，不能静默（对标 files 插件 P-FILES 反馈）
+      // 用户点击展开失败要有反馈，不能静默（对标 files 插件 P-FILES 反馈）；连接后的
+      // 自动根展开（quiet）失败不弹全局横幅（#209：MFA 刚通过/堡垒机列表上必败），
+      // 节点保持未加载，下次手动展开或再次 ensure 时重试。
+      if (!quiet) showError(cause);
     } finally {
       node.loading = false;
     }
@@ -77,7 +80,7 @@ async function expandSideTreeNode(node: DirTreeNode) {
 function ensureSideTreeRoot() {
   if (sftpSideTab.value !== "tree" || !session.value) return;
   const root = sftpTree.value;
-  if (!root.loaded && !root.loading) void expandSideTreeNode(root);
+  if (!root.loaded && !root.loading) void expandSideTreeNode(root, true);
 }
 
 /** 侧栏刷新按钮：整树标记重拉后重展开根。 */
