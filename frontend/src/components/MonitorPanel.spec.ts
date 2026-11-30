@@ -72,6 +72,7 @@ afterEach(() => {
   pluginStore.removeItem(MONITOR_WATCHED_KEY);
   pluginStore.removeItem(MONITOR_PRIVACY_KEY);
   pluginStore.removeItem(MONITOR_GROUPS_KEY);
+  pluginStore.removeItem("ssh-monitor-thresholds");
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
@@ -225,6 +226,75 @@ describe("MonitorPanel", () => {
     await mounted.wrapper.findAll(".monitor-tab").filter((tab) => tab.text() === "Staging")[0].trigger("click");
     const stagingHeaders = mounted.wrapper.findAll("[data-group-id]");
     expect(stagingHeaders.map((header) => header.attributes("data-group-id"))).toEqual(["h2"]);
+    mounted.wrapper.unmount();
+  });
+
+  it("selects cards, shows the bulk bar, and opens the comparison drawer", async () => {
+    const mounted = await mountPanel({
+      rows: [connectionRow("c1"), connectionRow("c2")],
+      samples: { c1: snapshot("live", [sample(10)]), c2: snapshot("live", [sample(20)]) },
+    });
+    expect(mounted.wrapper.find("[data-testid='monitor-selection']").exists()).toBe(false);
+    await mounted.wrapper.find("article[data-connection-id='c1'] [data-testid='monitor-card-select']").trigger("click");
+    const bar = mounted.wrapper.find("[data-testid='monitor-selection']");
+    expect(bar.exists()).toBe(true);
+    expect(bar.text()).toContain("1 selected");
+    expect(mounted.wrapper.find("article[data-connection-id='c1']").classes()).toContain("monitor-card--selected");
+
+    await mounted.wrapper.find("[data-testid='monitor-compare-open']").trigger("click");
+    const drawer = mounted.wrapper.find("[data-testid='monitor-compare-drawer']");
+    expect(drawer.exists()).toBe(true);
+    expect(drawer.findAll("[data-testid='monitor-compare-row']")).toHaveLength(1);
+
+    await mounted.wrapper.find("[data-testid='monitor-compare-close']").trigger("click");
+    expect(mounted.wrapper.find("[data-testid='monitor-compare-drawer']").exists()).toBe(false);
+    mounted.wrapper.unmount();
+  });
+
+  it("opens the transfer dialog and the bulk-exec dialog from the panel", async () => {
+    const mounted = await mountPanel({ rows: [connectionRow("c1"), connectionRow("c2")] });
+    await mounted.wrapper.find("[data-testid='monitor-transfer-open']").trigger("click");
+    await flushPromises();
+    expect(mounted.wrapper.find("[data-testid='monitor-transfer-dialog']").exists()).toBe(true);
+    await mounted.wrapper.find("[data-testid='monitor-transfer-close']").trigger("click");
+
+    await mounted.wrapper.find("article[data-connection-id='c1'] [data-testid='monitor-card-select']").trigger("click");
+    await mounted.wrapper.find("[data-testid='monitor-bulk-exec-open']").trigger("click");
+    const dialog = mounted.wrapper.find("[data-testid='monitor-bulk-exec-dialog']");
+    expect(dialog.exists()).toBe(true);
+    expect(dialog.text()).toContain("C1");
+    mounted.wrapper.unmount();
+  });
+
+  it("removes selected servers from monitoring in one bulk action", async () => {
+    const mounted = await mountPanel({ rows: [connectionRow("c1"), connectionRow("c2")] });
+    await mounted.wrapper.find("article[data-connection-id='c1'] [data-testid='monitor-card-select']").trigger("click");
+    await mounted.wrapper.find("[data-testid='monitor-bulk-watch-off']").trigger("click");
+    await flushPromises();
+    expect(mounted.invokeCalls).toContain('monitor/stop:{"connectionId":"c1"}');
+    expect(mounted.wrapper.find("[data-testid='monitor-bulk-notice']").text()).toContain("Removed 1 servers");
+    mounted.wrapper.unmount();
+  });
+
+  it("persists threshold edits and uses them for the issues filter", async () => {
+    const mounted = await mountPanel({
+      rows: [connectionRow("c1"), connectionRow("c2")],
+      samples: {
+        c1: snapshot("live", [sample(50)]),
+        c2: snapshot("live", [sample(10)]),
+      },
+    });
+    // 默认阈值 90：50% 不进 issues。
+    await mounted.wrapper.find("[data-testid='monitor-filter-issues']").trigger("click");
+    expect(mounted.wrapper.findAll("article")).toHaveLength(0);
+
+    await mounted.wrapper.find("[data-testid='monitor-thresholds']").trigger("click");
+    const cpu = mounted.wrapper.find("[data-testid='monitor-threshold-cpu']");
+    await cpu.setValue(50);
+    await cpu.trigger("change");
+    expect(JSON.parse(pluginStore.getItem("ssh-monitor-thresholds") as string).cpuPct).toBe(50);
+    // 阈值下调后 50% 成为 critical，issues 过滤只剩 c1。
+    expect(mounted.wrapper.findAll("article").map((card) => card.attributes("data-connection-id"))).toEqual(["c1"]);
     mounted.wrapper.unmount();
   });
 

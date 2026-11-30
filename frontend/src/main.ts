@@ -5,6 +5,7 @@ import MonitorPanel from "./components/MonitorPanel.vue";
 import { isMonitorContext, isMonitorContribution, isTunnelManagerContext } from "./lib/pluginContext";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
+import "./monitorPanel.css";
 import "./styles/tailwind.css";
 import { installHostThemeBridge } from "../../shared/frontend/themeSync";
 import { pluginStore } from "./lib/pluginStore";

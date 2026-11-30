@@ -225,6 +225,9 @@ impl SshRuntime {
         // here (they are never rewritten on disk, so another live process'
         // in-flight transfers stay untouched).
         let mut tasks = transfer_history::load_history(&self.data_dir);
+        // Relay rows share the store but belong to `sftp/relay/history`; keep
+        // the upload/download history (and its limit) free of phantom entries.
+        tasks.retain(|row| !crate::host_transfer::is_relay_history_row(row));
         for row in self.live_transfer_rows(connection_id_for) {
             let task_id = row
                 .get("taskId")

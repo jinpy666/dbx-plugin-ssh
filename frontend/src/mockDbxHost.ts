@@ -864,6 +864,24 @@ let mockForwardSeq = 1;
 // per-task 相位计数器推进（每次 snapshot +1），浏览器走查每轮轮询都能看到
 // 曲线前移；数值用确定性正弦叠加（无 Math.random），快照可复现。
 const mockMonitorTasks = new Map<string, { state: string; since: number; phase: number }>();
+// 监控面板「互传」（sftp/relay/*）：内存任务表，list 每次推进 25%，便于 UI 走查。
+interface MockRelayTask {
+  taskId: string;
+  kind: "file" | "dir";
+  sourceConnectionId: string;
+  targetConnectionId: string;
+  sourcePath: string;
+  targetDir: string;
+  fileName: string;
+  size: number;
+  transferred: number;
+  status: string;
+  startedAt: number;
+  files: number;
+  dirs: number;
+}
+const mockRelayTasks = new Map<string, MockRelayTask>();
+let mockRelaySeq = 0;
 // B3 日志流夹具：streamId → 定时器（3 帧后 end；stop 提前清理）。
 const mockDockerLogTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 let mockDockerLogSeq = 0;
@@ -2035,6 +2053,60 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
       mockMonitorTasks.set(connectionId, task);
       result = { state: task.state, since: task.since };
     }
+  }
+  else if (method === "ssh/multi-exec") {
+    const input = params as Record<string, unknown>;
+    const targets = Array.isArray(input.targets) ? input.targets.map(String) : [];
+    result = {
+      runs: targets.map((connectionId, index) => ({
+        connectionId,
+        success: index !== 1,
+        ...(index === 1 ? { error: "No live SSH session for connection" } : { exitCode: 0, output: "mock multi-exec ok", truncated: false }),
+        durationMs: 1 + index,
+      })),
+      stoppedEarly: false,
+    };
+  }
+  else if (method === "sftp/relay/start") {
+    const input = params as Record<string, unknown>;
+    const sourcePath = String(input.sourcePath || "");
+    const name = sourcePath.split("/").filter(Boolean).pop() || "item";
+    const taskId = `relay-${Date.now()}-${++mockRelaySeq}`;
+    const size = 1024 * 1024;
+    mockRelayTasks.set(taskId, {
+      taskId,
+      kind: sourcePath.endsWith(".log") ? "file" : "dir",
+      sourceConnectionId: String(input.sourceConnectionId || ""),
+      targetConnectionId: String(input.targetConnectionId || ""),
+      sourcePath,
+      targetDir: String(input.targetDir || "/"),
+      fileName: name,
+      size,
+      transferred: 0,
+      status: "running",
+      startedAt: Date.now(),
+      files: 1,
+      dirs: sourcePath.endsWith(".log") ? 0 : 1,
+    });
+    result = { taskId, kind: sourcePath.endsWith(".log") ? "file" : "dir", files: 1, dirs: sourcePath.endsWith(".log") ? 0 : 1, totalBytes: size };
+  }
+  else if (method === "sftp/relay/list") {
+    for (const task of mockRelayTasks.values()) {
+      if (task.status === "running") {
+        task.transferred = Math.min(task.size, task.transferred + Math.ceil(task.size / 4));
+        if (task.transferred >= task.size) task.status = "completed";
+      }
+    }
+    result = { tasks: [...mockRelayTasks.values()] };
+  }
+  else if (method === "sftp/relay/cancel") {
+    const taskId = String((params as Record<string, unknown>)?.taskId || "");
+    const task = mockRelayTasks.get(taskId);
+    if (task) task.status = "cancelled";
+    result = { taskId, status: task ? task.status : "unknown" };
+  }
+  else if (method === "sftp/relay/history") {
+    result = { tasks: [...mockRelayTasks.values()].filter((task) => task.status !== "running") };
   }
   else if (method === "monitor/stop") {
     const connectionId = String((params as Record<string, unknown>)?.connectionId || "");

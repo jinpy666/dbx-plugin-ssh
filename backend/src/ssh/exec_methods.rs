@@ -368,4 +368,38 @@ impl SshRuntime {
             "interrupted": false,
         }))
     }
+
+    /// 在连接的**已连接会话**上执行命令（监控面板 `ssh/multi-exec` 专用）：
+    /// 不新拨连接、不碰凭据；返回合并输出、退出码与连接只读标记。真正执行前
+    /// 由调用方按只读标记跑 `multi_exec::command_gate`。
+    /// 连接只读标记（批量执行门禁用；不信任前端）。
+    pub async fn connection_read_only(&self, connection_id: &str) -> Result<bool, String> {
+        Ok(self.stored_connection(connection_id).await?.read_only)
+    }
+
+    pub async fn exec_on_live_connection(
+        &self,
+        connection_id: &str,
+        command: &str,
+        timeout_secs: u64,
+        confirm_destructive: bool,
+    ) -> Result<(String, i32, bool), String> {
+        let stored = self.stored_connection(connection_id).await?;
+        // Defense in depth: the caller's wave gate saw an earlier snapshot of
+        // the read-only flag. Re-check against the config we are about to dial
+        // so a read-only toggle can never slip a write between gate and exec.
+        crate::multi_exec::command_gate(command, stored.read_only, confirm_destructive)?;
+        let handle = self
+            .live_handle_for_connection(connection_id)
+            .await
+            .ok_or_else(|| format!("No live SSH session for connection '{connection_id}'"))?;
+        let outcome = exec::exec_plain(
+            &handle,
+            command,
+            Duration::from_secs(timeout_secs),
+            &stored.set_env,
+        )
+        .await?;
+        Ok((outcome.output, outcome.exit_code, stored.read_only))
+    }
 }

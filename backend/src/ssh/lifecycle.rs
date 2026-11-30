@@ -20,6 +20,7 @@ impl SshRuntime {
             sudo_keepalive: Arc::new(Mutex::new(HashMap::new())),
             metrics_cache: Mutex::new(HashMap::new()),
             exec_tasks: Mutex::new(HashMap::new()),
+            relays: Arc::new(relay_registry::RelayRegistry::default()),
             forwards: Arc::new(forward::ForwardRegistry::default()),
             forward_transports: Arc::new(AsyncMutex::new(HashMap::new())),
             remote_tables: Arc::new(Mutex::new(HashMap::new())),

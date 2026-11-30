@@ -11,6 +11,7 @@ mod file_watch;
 mod forward;
 mod highlight_rules;
 mod host_key;
+mod host_transfer;
 #[cfg(windows)]
 mod job_object;
 mod keys;
@@ -1152,21 +1153,23 @@ impl Plugin {
                 Ok(json!({ "success": true }))
             }
             "sftp/home" => {
-                let session_id = required_string(&params, "sessionId")?;
-                let path = self.runtime.block_on(self.ssh.sftp_home(session_id))?;
+                // sessionId 与 connectionId 二选一：监控面板按连接浏览远端，
+                // 无需先打开 SFTP 工作台（filesystem_session 的同一口径）。
+                let session_id = self.filesystem_session(&params)?;
+                let path = self.runtime.block_on(self.ssh.sftp_home(&session_id))?;
                 Ok(json!({ "path": path }))
             }
             "sftp/list" => {
-                let session_id = required_string(&params, "sessionId")?;
+                let session_id = self.filesystem_session(&params)?;
                 let path = required_string(&params, "path")?;
                 let include_owner = params
                     .get("includeOwner")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 // 文件名编码判定（M16 连接级）：连接覆盖 > 全局偏好（latin-1 时列表走原始字节路径）。
-                let encoding = self.resolve_sftp_encoding(session_id);
+                let encoding = self.resolve_sftp_encoding(&session_id);
                 let entries = self.runtime.block_on(self.ssh.sftp_list_path(
-                    session_id,
+                    &session_id,
                     path,
                     include_owner,
                     encoding,
@@ -1475,6 +1478,13 @@ impl Plugin {
                 self.runtime
                     .block_on(self.ssh.metrics_history(session_id, limit))
             }
+            // 监控面板「批量执行」（DESIGN_MONITOR_PANEL §14）：解析/门禁/波次
+            // 执行全在 multi_exec，命令执行面的安全门只有服务端一处权威。
+            "ssh/multi-exec" => self.runtime.block_on(multi_exec::handle_request(
+                Arc::clone(&self.ssh),
+                params,
+                emitter,
+            )),
             // 监控面板（monitor/*）：每连接常驻快慢采集通道 + 环形缓冲，
             // 见 src/monitor.rs；start 幂等、stop 幂等，failed/unsupported
             // 终态仅 stop+start 复活。
@@ -2028,6 +2038,15 @@ impl Plugin {
                 self.ssh
                     .complete_download(required_string(&params, "taskId")?, emitter),
             ),
+            // 跨主机 SFTP 直传（监控面板「互传」，DESIGN_MONITOR_PANEL §13）：
+            // 双端会话在 sidecar 内泵送，字节不经 webview；参数校验/历史在
+            // ssh::host_transfer。
+            // 四个动作字面量臂集中委托同一处理器：mock/契约脚本按字面量扫描
+            // 分派表，通配前缀臂会被判成「前端调用了后端不存在的方法」。
+            "sftp/relay/start" | "sftp/relay/cancel" | "sftp/relay/list" | "sftp/relay/history" => {
+                self.runtime
+                    .block_on(self.ssh.handle_relay_method(method, params, emitter))
+            }
             "sftp/transfer/cancel" => {
                 // Optional reason slug from the workbench ("user",
                 // "ack-timeout", ...) surfaces in the ledger so a cancel can
@@ -2214,7 +2233,9 @@ impl Plugin {
 
     fn filesystem_session(&self, params: &Value) -> Result<String, String> {
         if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
-            return Ok(session_id.to_string());
+            if !session_id.is_empty() {
+                return Ok(session_id.to_string());
+            }
         }
         let connection_id = connection_id_param(params)?;
         self.runtime

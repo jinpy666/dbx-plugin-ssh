@@ -52,6 +52,31 @@ export function sanitizeTransferHistoryTasks(raw: unknown): TransferHistoryEntry
   return out;
 }
 
+/**
+ * 传输中心「上传/下载历史」分区：只保留既有方向的已结束行（relay 行
+ * `direction:"relay"` / `kind:"relay"` 被丢弃；活动中的上传/下载仍归
+ * SFTP 工作台队列，避免面板里出现没有进度/取消的第二套视图），排除已经
+ * 在互传区渲染的 taskId，按结束时间新→旧截断。
+ */
+export function pickFileTransferHistory(
+  raw: unknown,
+  excludeTaskIds: ReadonlySet<string> = new Set(),
+  limit = 20,
+): TransferHistoryEntry[] {
+  const regular = Array.isArray(raw)
+    ? raw.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const record = item as Record<string, unknown>;
+      if (record.kind === "relay") return false;
+      return record.direction === "upload" || record.direction === "download";
+    })
+    : [];
+  const rows = sanitizeTransferHistoryTasks(regular)
+    .filter((entry) => entry.status !== "running" && !excludeTaskIds.has(entry.taskId));
+  rows.sort((left, right) => (right.finishedAt ?? right.startedAt ?? 0) - (left.finishedAt ?? left.startedAt ?? 0));
+  return rows.slice(0, Math.max(0, limit));
+}
+
 const pad2 = (value: number, width = 2) => String(value).padStart(width, "0");
 
 /** issue #269 历史卡片时间显示：startedAt → 本地 `YYYY-MM-DD HH:mm`；

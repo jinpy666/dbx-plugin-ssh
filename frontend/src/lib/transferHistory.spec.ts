@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatHistoryDuration, formatHistoryStartedAt, normalizeTransferStatus, sanitizeTransferHistoryTasks, TRANSFER_HISTORY_LIMIT } from "./transferHistory";
+import { formatHistoryDuration, formatHistoryStartedAt, normalizeTransferStatus, pickFileTransferHistory, sanitizeTransferHistoryTasks, TRANSFER_HISTORY_LIMIT } from "./transferHistory";
 
 describe("normalizeTransferStatus", () => {
   it("保留已知枚举", () => {
@@ -40,6 +40,31 @@ describe("sanitizeTransferHistoryTasks", () => {
 
   it("查询上限为面板一次取数条数", () => {
     expect(TRANSFER_HISTORY_LIMIT).toBe(50);
+  });
+});
+
+describe("pickFileTransferHistory", () => {
+  it("只保留已结束的 upload/download，丢弃 relay、活动行与畸形行", () => {
+    const rows = pickFileTransferHistory([
+      { taskId: "u1", direction: "upload", status: "completed", finishedAt: 30 },
+      { taskId: "d1", direction: "download", status: "failed", finishedAt: 20 },
+      { taskId: "u2", direction: "upload", status: "running", finishedAt: null },
+      { taskId: "r1", direction: "relay", kind: "relay", status: "completed", finishedAt: 40 },
+      { taskId: "r2", direction: "upload", kind: "relay", status: "completed", finishedAt: 50 },
+      null,
+      { fileName: "no-id" },
+    ]);
+    expect(rows.map((row) => row.taskId)).toEqual(["u1", "d1"]);
+  });
+
+  it("按结束时间新→旧排序、排除已知 taskId 并截断", () => {
+    const raw = [
+      { taskId: "a", direction: "upload", status: "completed", finishedAt: 10 },
+      { taskId: "b", direction: "upload", status: "completed", finishedAt: 30 },
+      { taskId: "c", direction: "download", status: "cancelled", finishedAt: 20 },
+    ];
+    expect(pickFileTransferHistory(raw, new Set(["b"]), 2).map((row) => row.taskId)).toEqual(["c", "a"]);
+    expect(pickFileTransferHistory(raw, new Set(), 0)).toEqual([]);
   });
 });
 

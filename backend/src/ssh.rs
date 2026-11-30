@@ -75,6 +75,7 @@ mod download_sudo;
 mod endpoint;
 mod exec_methods;
 mod host_key_support;
+mod host_transfer;
 mod keepalive;
 mod leases;
 mod lifecycle;
@@ -83,6 +84,8 @@ mod open_session;
 mod port_forward;
 mod probe;
 mod prompt;
+mod relay_dirs;
+mod relay_registry;
 mod settings;
 mod sftp_helpers;
 mod sftp_ops;
@@ -181,6 +184,8 @@ pub struct SshRuntime {
     metrics_cache: Mutex<HashMap<String, CachedMetrics>>,
     /// In-flight remote command executions, cancellable by exec id.
     exec_tasks: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// 跨主机 SFTP 互传任务（DESIGN_MONITOR_PANEL §13）：活动任务 + 并发闸门。
+    relays: Arc<relay_registry::RelayRegistry>,
     /// Per-connection AI terminal mode (`agentTerminalMode`), persisted in
     /// `<data_dir>/agent-modes.json` so the toolbar toggle survives sidecar
     /// restarts (an app restart must not silently drop the user's choice

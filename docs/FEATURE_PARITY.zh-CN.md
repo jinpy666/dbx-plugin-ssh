@@ -668,3 +668,6 @@ Xshell/Termius/SecureCRT 全部不存在，维持不立项；Telnet/Serial 维�
 | motty 能力 | 插件状态 | 说明 |
 | --- | --- | --- |
 | 多服务器监控面板（dashboard） | ✅ 本期新增 | 多台 SSH 服务器的实时资源监控卡片：按宿主侧栏分组区块排列并配色（分组数据依赖宿主 `listConnections` provider-scoped 分支暴露 `groupId`/`groupName`，issue 草案见 `docs/HOST_ISSUE_MONITOR_GROUP_API.zh-CN.md`；未落地时降级平铺，两阶段解耦）；长驻流式采集（快通道秒级计数器行协议 + 慢通道 load/df/who）+ 五态状态徽标 + 每卡直达终端 + 隐私模式；独立 workbench contribution（`io.dbx.ssh.monitor`，与 `io.dbx.ssh.tunnels` 同范式）。多面板制、组搜索/拖拽排序、告警/导出/阈值等做与不做逐项见 `docs/DESIGN_MONITOR_PANEL.zh-CN.md` §7 取舍表 |
+| 多主机同时 review（V2） | ✅ 本期新增 | 卡片多选（shift 区间 / 组内三态全选）+ 对比抽屉（异常等级优先的排序指标表 + 跨主机叠加曲线，数据全部来自现有 `monitor/snapshot`，无新聚合协议）+ CPU/内存/磁盘阈值持久化与 `issues` 真实等级过滤 + 批量加入/移出监控、批量开终端 |
+| 跨主机 SFTP 互传（V2） | ✅ 本期新增 | 新 `sftp/relay/*` 协议族：sidecar 双端 SFTP 直传（字节不经 webview），支持单文件/整目录、进度事件、取消、临时件原子提交、持久化历史；面板内互传对话框（双主机远端浏览）与传输中心（进行中进度 + 2s 采样速率、失败重试、上传/下载只读历史分区）；目标只读拒绝、同主机拒绝、latin-1 明确拒绝。现有 SFTP 工作台「发送到会话…」前端中继保持不动 |
+| 多主机批量执行（V2） | ✅ 本期新增（需人工评审） | 新 `ssh/multi-exec`：1–10 个已连接会话，逐目标复用 `multi_exec::command_gate`（sudo 拒绝 / 只读白名单 / 危险命令显式确认），波次并发、合并输出截断 64 KiB；监控面板批量执行对话框与逐主机结果表 |

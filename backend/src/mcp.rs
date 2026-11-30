@@ -7055,7 +7055,10 @@ mod tests {
     /// return byte-identical results — no state accumulation, no drift.
     #[tokio::test]
     async fn read_only_tools_are_stable_under_repeated_calls() {
-        let state = state();
+        // 真实 DBX app bridge 的连接列表会在 100 次循环期间被外部进程改动；
+        // 这里锁定本地注册表路径保证幂等断言确定性，bridge 合并另有专门用例。
+        let mut state = state();
+        state.bridge_fallback = false;
         let first_connections = state
             .call_tool("ssh_list_connections", &json!({}), None)
             .await

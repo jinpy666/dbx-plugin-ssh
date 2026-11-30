@@ -51,11 +51,12 @@ export function historySeries(history: readonly MonitorHistoryEntry[], pick: (sa
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { CheckCircle2, Loader2, PlusCircle, SquareTerminal } from "@lucide/vue";
+import { CheckCircle2, Loader2, PlusCircle, Send, SquareTerminal } from "@lucide/vue";
 import { sparklineSegments } from "../lib/metricsSparkline";
+import { formatHealthReasons, type MonitorHealth } from "../lib/monitorHealth";
 import type { MonitorConnectionRow, MonitorSnapshot, MonitorState } from "../lib/monitorProtocol";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   row: MonitorConnectionRow;
   snapshot: MonitorSnapshot | null;
   watched: boolean;
@@ -64,14 +65,30 @@ const props = defineProps<{
   privacy: boolean;
   /** 隐私模式下的组内序号（1 起）。 */
   privacyIndex: number;
-  t: (key: string) => string;
-}>();
+  t: (key: string, values?: Record<string, string | number>) => string;
+  /** 多选态（DESIGN_MONITOR_PANEL §12.1）；缺省不显示复选框。 */
+  selected?: boolean;
+  showSelect?: boolean;
+  /** 阈值健康等级（§12.3）；ok 时不渲染色点。 */
+  health?: MonitorHealth | null;
+}>(), {
+  // Boolean prop 缺省会被 Vue 强转为 false；显式默认 true 才能让复选框默认出现。
+  selected: false,
+  showSelect: true,
+  health: null,
+});
 
 const emit = defineEmits<{
   (event: "toggle-watch", connectionId: string, on: boolean): void;
   (event: "open-terminal", row: MonitorConnectionRow): void;
   (event: "retry", connectionId: string): void;
+  (event: "select", connectionId: string, mouseEvent: MouseEvent): void;
+  (event: "send-to-host", row: MonitorConnectionRow): void;
 }>();
+
+function onSelect(event: MouseEvent): void {
+  emit("select", props.row.id, event);
+}
 
 const SPARK_WIDTH = 120;
 const SPARK_HEIGHT = 24;
@@ -127,10 +144,33 @@ function formatUptime(seconds: number): string {
 </script>
 
 <template>
-  <article class="monitor-card" :class="{ 'monitor-card--dimmed': state === 'failed' }" :data-connection-id="row.id" :data-state="state || 'idle'">
+  <article
+    class="monitor-card"
+    :class="{ 'monitor-card--dimmed': state === 'failed', 'monitor-card--selected': selected === true }"
+    :data-connection-id="row.id"
+    :data-state="state || 'idle'"
+  >
     <header class="monitor-card-head">
+      <input
+        v-if="showSelect !== false"
+        type="checkbox"
+        class="monitor-card-select"
+        :checked="selected === true"
+        :aria-label="t('monitor.selectHint')"
+        :title="t('monitor.selectHint')"
+        data-testid="monitor-card-select"
+        @click.stop="onSelect"
+      />
       <strong class="monitor-card-name">{{ displayName }}</strong>
       <span v-if="badgeKey" class="monitor-badge" :data-state="state">{{ t(badgeKey) }}</span>
+      <span
+        v-if="health && health.level !== 'ok'"
+        class="monitor-health-dot"
+        :class="`is-${health.level}`"
+        :title="formatHealthReasons(health.reasons, t)"
+        :aria-label="health.level === 'critical' ? t('monitor.healthCritical') : t('monitor.healthWarn')"
+        data-testid="monitor-card-health"
+      ></span>
       <span class="monitor-card-spacer" aria-hidden="true"></span>
       <!-- 开关收敛为单一 icon-toggle：on=实色勾（title 承载移出文案），off=线框加号 -->
       <button
@@ -144,6 +184,17 @@ function formatUptime(seconds: number): string {
       >
         <CheckCircle2 v-if="watched" :size="15" aria-hidden="true" />
         <PlusCircle v-else :size="15" aria-hidden="true" />
+      </button>
+      <button
+        v-if="connected"
+        type="button"
+        class="monitor-icon-btn"
+        :aria-label="t('monitor.sendToHost')"
+        :title="t('monitor.sendToHost')"
+        data-testid="monitor-card-send"
+        @click="emit('send-to-host', row)"
+      >
+        <Send :size="15" aria-hidden="true" />
       </button>
       <button
         v-if="connected"
@@ -260,6 +311,31 @@ function formatUptime(seconds: number): string {
 }
 .monitor-card--dimmed {
   opacity: 0.55;
+}
+.monitor-card--selected {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.monitor-card-select {
+  width: 0.875rem;
+  height: 0.875rem;
+  margin: 0;
+  flex: none;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.monitor-health-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 999px;
+  flex: none;
+  background: var(--muted-foreground);
+}
+.monitor-health-dot.is-warn {
+  background: var(--warning, #d97706);
+}
+.monitor-health-dot.is-critical {
+  background: var(--destructive, #dc2626);
 }
 .monitor-card-head {
   display: flex;

@@ -2643,6 +2643,18 @@ fn transfer_history_merges_live_rows_over_persisted_ones() {
         }),
     )
     .unwrap();
+    // Relay rows live in the same JSON store but must not leak into the
+    // upload/download history query.
+    transfer_history::record_transition(
+        root,
+        &json!({
+            "taskId": "t-relay", "sessionId": "", "connectionId": "c2",
+            "direction": "relay", "kind": "dir", "fileName": "tree",
+            "size": 3, "transferred": 3, "status": "completed",
+            "startedAt": 600, "finishedAt": 700,
+        }),
+    )
+    .unwrap();
     let runtime = SshRuntime::new(root.to_path_buf());
     runtime.downloads.lock().unwrap().insert(
         "t-live".to_string(),
@@ -2679,6 +2691,10 @@ fn transfer_history_merges_live_rows_over_persisted_ones() {
         .unwrap();
     let tasks = tasks.get("tasks").and_then(Value::as_array).unwrap();
     assert_eq!(tasks.len(), 3);
+    assert!(
+        tasks.iter().all(|task| task["taskId"] != "t-relay"),
+        "relay rows must not appear in upload/download history"
+    );
     // Newest first: the live task (startedAt 3000) leads.
     assert_eq!(tasks[0]["taskId"], "t-live");
     assert_eq!(tasks[0]["transferred"], 5, "live progress wins");

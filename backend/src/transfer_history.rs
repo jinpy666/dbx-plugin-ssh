@@ -152,7 +152,8 @@ fn merge_transition(task: &Value, prev_started_at: Option<u64>, prev_connection_
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| prev_connection_id.to_string());
-    let finished_at = if status == "running" {
+    // queued 也是活动态（relay 任务启动瞬间落盘）：不能提前写 finishedAt。
+    let finished_at = if matches!(status, "running" | "queued") {
         Value::Null
     } else {
         json!(now_ms())
@@ -183,6 +184,24 @@ fn merge_transition(task: &Value, prev_started_at: Option<u64>, prev_connection_
         .filter(|value| !value.is_empty())
     {
         row["localPath"] = json!(local_path);
+    }
+    // 跨主机 relay 行（sftp/relay/*）：端点与目录计数只在存在时追加。
+    if let Some(object) = row.as_object_mut() {
+        for key in [
+            "kind",
+            "sourceConnectionId",
+            "targetConnectionId",
+            "sourcePath",
+            "targetDir",
+            "files",
+            "dirs",
+            "failed",
+            "totalBytes",
+        ] {
+            if let Some(value) = task.get(key).filter(|value| !value.is_null()) {
+                object.insert(key.to_string(), value.clone());
+            }
+        }
     }
     row
 }
@@ -244,6 +263,61 @@ mod tests {
         save_rows(&dir, &rows).unwrap();
         let loaded = load_history(&dir);
         assert_eq!(loaded, rows);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_transitions_stay_open() {
+        let merged = merge_transition(
+            &json!({"taskId": "q", "sessionId": "", "direction": "relay", "status": "queued"}),
+            None,
+            "",
+        );
+        assert_eq!(merged["status"], "queued");
+        assert!(merged["finishedAt"].is_null());
+    }
+
+    #[test]
+    fn relay_rows_keep_endpoint_fields() {
+        let dir = temp_dir();
+        let relay = json!({
+            "taskId": "r1",
+            "sessionId": "",
+            "connectionId": "",
+            "direction": "relay",
+            "kind": "dir",
+            "sourceConnectionId": "src",
+            "targetConnectionId": "dst",
+            "sourcePath": "/srv/app",
+            "targetDir": "/backup",
+            "fileName": "app",
+            "size": 99,
+            "transferred": 99,
+            "status": "completed",
+            "startedAt": 1,
+            "finishedAt": 2,
+            "files": 3,
+            "dirs": 1,
+            "failed": [{"path": "app/bad", "error": "denied"}],
+            "totalBytes": 99,
+        });
+        record_transition(&dir, &relay).unwrap();
+        let loaded = load_history(&dir);
+        assert_eq!(loaded.len(), 1);
+        let row = &loaded[0];
+        for key in [
+            "kind",
+            "sourceConnectionId",
+            "targetConnectionId",
+            "sourcePath",
+            "targetDir",
+            "files",
+            "dirs",
+            "failed",
+            "totalBytes",
+        ] {
+            assert_eq!(row.get(key), relay.get(key), "relay field {key}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

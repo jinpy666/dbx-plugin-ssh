@@ -171,6 +171,10 @@ export const PLUGIN_STORE_KEYS: readonly string[] = [
   "ssh-monitor-refresh-ms",
   // 监控分组配置（wire {groups:[{id,name,color,connectionIds}]}）：面板 tab/区块/配色单一来源。
   "ssh-monitor-groups",
+  // 监控阈值（wire {version:1,cpuPct,memPct,diskPct}，monitorHealth.ts 拆装）：
+  // 只驱动卡片色点/对比表/issues 过滤，不影响采集频率。宿主 storage 不可用时
+  // 会话内使用默认 90/90/90。
+  "ssh-monitor-thresholds",
 ];
 
 export const pluginStore = createPluginKvStore([...PLUGIN_STORE_KEYS]);

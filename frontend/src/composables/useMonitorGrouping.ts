@@ -45,6 +45,8 @@ export function useMonitorGrouping(options: {
   watched: Ref<Record<string, unknown>>;
   tasks: Ref<Array<{ connectionId: string }>>;
   pluginGroups: Ref<MonitorGroupConfig[]>;
+  /** 阈值健康等级（V2）：issues 过滤 = 任务失败/不支持 或 等级 ≠ ok。 */
+  healthOf?: (connectionId: string) => "ok" | "warn" | "critical";
 }) {
   const { connections, snapshots, watched, tasks, pluginGroups } = options;
 
@@ -66,10 +68,12 @@ export function useMonitorGrouping(options: {
     return tasks.value.some((task) => task.connectionId === row.id);
   }
 
-  function matchesFilter(state: MonitorCardState | ""): boolean {
+  function matchesFilter(state: MonitorCardState | "", connectionId?: string): boolean {
     if (statusFilter.value === "all") return true;
     if (statusFilter.value === "live") return state === "live";
-    return state === "failed" || state === "unsupported";
+    if (state === "failed" || state === "unsupported") return true;
+    if (!options.healthOf || !connectionId) return false;
+    return options.healthOf(connectionId) !== "ok";
   }
 
   /** 单行是否通过当前检索词（空词恒真）。 */
@@ -159,7 +163,7 @@ export function useMonitorGrouping(options: {
     let ordinal = 0;
     for (const row of group.rows) {
       const state = stateOf(row);
-      if (!matchesFilter(state)) continue;
+      if (!matchesFilter(state, row.id)) continue;
       if (!matchesQuery(row)) continue;
       ordinal += 1;
       entries.push({ row, privacyIndex: ordinal, state, watched: watchActive(row) });

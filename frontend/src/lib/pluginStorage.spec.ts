@@ -112,6 +112,7 @@ describe("ssh pluginStore wiring", () => {
         "ssh-monitor-privacy",
         "ssh-monitor-refresh-ms",
         "ssh-monitor-groups",
+        "ssh-monitor-thresholds",
       ].sort(),
     );
     for (const banned of [

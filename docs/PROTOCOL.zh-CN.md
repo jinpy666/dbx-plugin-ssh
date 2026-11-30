@@ -72,6 +72,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `ssh/agent/mode/get` | 连接级 AI 终端模式探针（供宿主 MCP 桥转发前判定路由）：`{connectionId}` → `{agentTerminalMode: "off"\|"auto"\|"strict", hasTerminalSession: bool}`；未知连接降级为 `off` + `false` 而非报错，宿主侧任何失败同样回落静默路径 |
 | `ssh/metrics` | 采集服务器指标（CPU/内存/负载/磁盘（含 inode 使用率）+ 网络接口速率 + Top CPU/内存进程，只读命令；`cached: true` 返回上次快照；每次新鲜采集顺带落一行趋势历史） |
 | `ssh/metrics/history` | 趋势历史查询（`metrics-history.jsonl` 环形 720 行，按连接维度过滤，见下文） |
+| `ssh/multi-exec` | 多主机聚合执行（监控面板「批量执行」）：1–10 个 `connectionId` 并发/顺序执行同一条命令，逐目标复用 `multi_exec` 安全门（sudo 拒绝、只读白名单、危险命令显式确认），输出截断，见「ssh/multi-exec」节 |
 | `monitor/start`、`monitor/stop`、`monitor/status`、`monitor/snapshot`、`monitor/details` | 监控面板常驻流式采集：每连接一对快慢 exec 通道（1s `/proc` 计数器 / 5s load/磁盘/用户详情），速率与百分比在 sidecar 侧差分；类型、状态机、iface 断轴与上限见下文 |
 | `ssh/processes/list`、`ssh/processes/kill` | 全量进程表（CPU 序，上限 500 行）与进程信号（pid/signal 校验，pid 0/1 拒绝），见下文 |
 | `ssh/recording/start`、`stop`、`list`、`get`、`delete` | 会话录制（asciicast v2 `.cast` 落盘、回放分页读取、列表/删除，见下文） |
@@ -94,6 +95,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `sftp/symlink-create`、`sftp/symlink-read`、`sftp/symlink-update` | 符号链接三命令（路径来源分工详见 `sftp/list` 节 M16 段）：`create {target, linkPath}` 与 `update {linkPath, target}` 过 `ensure_writable` 只读门禁，`target` 允许相对路径（symlink 语义，仅清洗不归一）；SFTPv3 无 re-link 原语，update 为「读现指向比对——一致即 no-op，否则先删旧链再重建」；`read {linkPath}` → `{linkPath, target}`。latin-1 车道：linkPath 整条 wire 还原、target/指向文本按显示编码回字节，读↔写闭环（裸包建立失败回退高层，读侧任何失败即回退） |
 | `sftp/archive`、`sftp/extract` | 远端 tar.gz 打包与解压；extract 可选 `sudo: true`（文件夹整包上传车道：列档/解包经 sudo 编排、跳过撞名预检恒覆盖），见「文件夹整包上传（folderArchive）」节 |
 | `sftp/copy`、`sftp/move` | 服务器内复制 / 剪切（逐项执行，目标存在需 `overwrite`）；latin-1 下覆盖预检与同目录 move rename 快路径走裸包字节保真（M17，shell 执行层边界见 `sftp/list` 节） |
+| `sftp/relay/start`、`sftp/relay/cancel`、`sftp/relay/list`、`sftp/relay/history` | **跨主机** SFTP 直传（监控面板「互传」）：双端会话在 sidecar 内流式泵送，字节不经 webview；支持单文件/整目录、进度事件、取消、持久化历史，见「sftp/relay/*」节 |
 | `filesystem/list`、`filesystem/read`、`filesystem/write`、`filesystem/delete`、`filesystem/rename`、`filesystem/createDirectory` | 宿主 filesystem-provider 面（manifest 贡献点）：会话归属 `sessionId` 可省、改传 `connectionId` 自动解析到该连接的存活会话；路径参数统一为 `uri`（`sftp:` scheme，归一化剥 `.`/`..`，**无 `..` 逃逸**）。`list {uri}` → `{entries}`（同 `sftp/list` 形状，固定 auto 编码、不支持 `includeOwner`）；`read {uri, offset?, maxBytes?（缺省 256KiB，钳 1–1MiB）}` → `{dataBase64, contentType, truncated}`；`write {uri, dataBase64, create?=false, overwrite?=false}` 过 `ensure_writable` 只读门禁、≤1 MiB（超限提示改走传输槽）、`.dbx-part` 暂存原子落位；`delete {uri, recursive?=false}`；`rename {sourceUri, targetUri}`。宿主面固定 auto：latin-1 裸包车道不适用（编码容错只面向 SFTP 面板） |
 | `sftp/bookmarks/list`、`sftp/bookmarks/save`、`sftp/bookmarks/delete` | SFTP 路径书签管理（**legacy**：权威已迁宿主 `host.storage`，仅 `list` 作一次性搬迁种子，见下文） |
 | `sftp/transfer/cancel` | 取消并清理临时状态（可选 `reason` slug 落入账本，见「上传两阶段计数与收尾语义」） |
@@ -507,6 +509,7 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 | --- | --- | --- | --- |
 | `path` | string | 是 | 远端目录路径 |
 | `includeOwner` | boolean | 否 | 是否附加属主/属组信息，默认 `false` |
+| `sessionId` / `connectionId` | string | 二选一 | 会话内 `sessionId` 与连接级 `connectionId` 二选一（`connectionId` 经 `filesystem_session` 自动解析到该连接最早的存活会话）——监控面板按 `connectionId` 浏览远端，无需先开 SFTP 工作台 |
 
 返回 `{ entries: SftpEntry[] }`。`SftpEntry` 基础字段：`name`、`uri`、`kind`（`file`/`directory`/`symlink`/`other`）、`size`、`modifiedAt`、`permissions`、`contentType`（可选字段缺省时省略）、`lossy`（布尔，文件名含 U+FFFD 替换字符时为 `true`，false 时字段省略——上游 lossy 解码后原始字节已不可恢复，UI 据此显示警示标记；语义详见下方 M14-B 文件名编码段）、`targetKind`（可选，`directory`/`file`/`other`；issue #330）。
 
@@ -1442,6 +1445,122 @@ iface 断轴语义：默认 iface（`/proc/net/route` 缺省时回退 `/proc/net
 上限与生命周期：并发任务上限 24，`monitor/start` 超限返回
 `Err("monitor task limit reached (24)")`；快环 720 点（12 min @ 1s）、慢环 144 点（12 min @ 5s），
 满则丢弃最旧；任务纯内存不落盘，sidecar 重启即消失。
+
+### sftp/relay/start、sftp/relay/cancel、sftp/relay/list、sftp/relay/history
+
+**跨主机** SFTP 直传（监控面板「互传」，issue #334 阶段 2 的后端通道）。与
+`sftp/copy`（同一台服务器内 `cp -a`）不同：源、目标各是一条已连接 SSH 会话，
+sidecar 在两端 SFTP 之间流式读/写 256 KiB 块，**字节不经过 webview**；现有 SFTP
+工作台的「发送到会话…」前端中继（`useSftpRelay`）保持原路径不动。
+
+| 方法 | 入参 | 返回 |
+|---|---|---|
+| `sftp/relay/start` | `{ sourceConnectionId, sourcePath, targetConnectionId, targetDir, overwrite?: false }` | `{ taskId, kind: "file"\|"dir", files, dirs, totalBytes }` |
+| `sftp/relay/cancel` | `{ taskId }` | `{ taskId, status }`；运行中返回 `"cancelling"`，终态/未知任务幂等返回现状态（未知为 `"unknown"`，不报错） |
+| `sftp/relay/list` | `{}` | `{ tasks: [RelayTask] }`：本进程活动任务 + 最近 20 条已结束任务 |
+| `sftp/relay/history` | `{ limit?: number=50 }` | `{ tasks: [RelayTask] }`：`limit` clamp 1..200，持久化历史按 `direction:"relay"` 过滤，新→旧 |
+
+`sourcePath` / `targetDir` 在校验时归一化（折叠重复 `/`、去尾斜杠，拒绝 `..`
+与根路径），扫描与目标拼接都使用归一化后的值，因此 `/srv/app/` 与
+`/srv//app` 的目录树映射与 `/srv/app` 完全一致。
+
+```ts
+type RelayStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+type RelayTask = {
+  taskId: string;
+  kind: "file" | "dir";
+  sourceConnectionId: string;
+  targetConnectionId: string;
+  sourcePath: string;
+  targetDir: string;
+  fileName: string;
+  size: number;
+  transferred: number;
+  status: RelayStatus;
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+  files?: number;
+  dirs?: number;
+  failed?: { path: string; error: string }[];
+};
+```
+
+**连接解析**：两个连接都经 `session_id_for_connection` 取「最早存活的已连接会话」——与
+`sftp/list` 等按 `connectionId` 解析同一口径；不接受 `sessionId`，避免前端指定到某个
+具体工作台会话。任一连接无存活会话即报错。
+
+**路径语义**：`sourcePath` / `targetDir` 必须是绝对路径；源为文件时目标为
+`<targetDir>/<源文件名>`，源为目录时目标为 `<targetDir>/<源 basename>`（与 `sftp/copy`
+的 `toDir` 语义一致）。`overwrite: false`（默认）时：单文件目标已存在 → 该文件失败；
+目录目标已存在 → `start` 直接报错，不进入执行。`overwrite: true` 时文件覆盖、目录合并。
+
+**执行模型**：全局最多 4 个 relay 任务并发（超出报错），任务内文件顺序传输；单文件先写
+目标目录下的 `.dbx-relay-<taskId>-<n>.part`，成功后经 `commit_remote_file` 原子替换最终名
+（旧目标暂存 `.bak`，失败回滚），取消/失败删除临时件。目录走 `scan_remote_tree` 同一遍历与
+上限（`MAX_TREE_FILES=50_000`、`MAX_TREE_DIRS=10_000`、`MAX_TREE_DEPTH=64`、单文件 16 GiB），
+符号链接跳过；目标相对路径使用 wire 原字节名（尾点/空格/Unicode/反斜杠原样保留，不做本机
+下载净化），扫描阶段跳过的不可读目录/超限文件/非法名与单文件复制失败都记入 `failed[]`，
+`failed` 内联上限 50 条、完整计数见任务行，任一失败使任务终态为 `failed`。**不做断点续传**
+（失败重试按文件整份重传）。取消在块边界生效：终态 `transferred` 保留当前文件已写入的字节
+（临时件仍删除，进度不回跳到上一文件边界）；普通失败只计已提交文件，不把已删除的 `.part`
+算成进度。`sftp/transfer/history/clear` 会连同 relay 行一起清空（历史是
+UX 数据，与既有“清空传输历史”语义一致）。
+
+**安全**：目标连接 `readOnly` → 拒绝；源/目标同一连接 → 拒绝（提示用 `sftp/copy`）；
+无 sudo 车道；任一端 `sftp_name_encoding = "latin-1"` 时直接拒绝（高层客户端已做
+`from_utf8_lossy`，端到端字节保真需要 raw 包车道，留 V3 单独立项）。
+
+**进度事件**：复用 `sftp/transfer/progress`，额外字段：
+
+```json
+{ "taskId": "…", "kind": "relay", "direction": "relay",
+  "sourceConnectionId": "…", "targetConnectionId": "…",
+  "fileName": "app.log", "fileIndex": 3, "fileCount": 12,
+  "size": 1048576, "transferred": 524288, "status": "running" }
+```
+
+节流沿用 `progress_throttle.rs`（首帧/窗口/终帧必发）；终态 `completed` / `failed` /
+`cancelled` 不经节流。`sftp/relay/list` 可随时兜底（事件丢失不影响任务状态）。
+
+**历史**：启动时落一条 `queued` 行、完成/失败/取消各落终态行到 `transfer-history.json`，
+行带 `direction:"relay"`（任务族标识）与两端 `connectionId`/路径；`kind` 保留源对象类型
+`file`/`dir`，不要用它识别 relay 行。`sftp/relay/history` 会把进程内活动任务覆盖到同
+`taskId` 的持久行上，因此运行中的任务不会被 `load_history` 的“sidecar 重启”降级误报成
+`failed`；真正的重启遗留行仍显示 `failed` 并带中断说明。`sftp/transfer/history` 与
+`sftp/transfer/list`（按 `sessionId` 过滤）不返回 relay 行，现有上传/下载历史语义不变。
+
+### ssh/multi-exec
+
+监控面板「批量执行」：对 1–10 个连接执行同一条命令并回收输出。复用 MCP
+`ssh_multi_exec` 的 `multi_exec::normalize_targets`、`command_gate` 与单目标执行语义，
+但由工作台 RPC 直接调用（MCP 工具面本身不暴露给工作台）。
+
+参数 / 返回：
+
+| 参数 | 说明 |
+|---|---|
+| `targets` | `connectionId` 数组，1–10 个，去重后保序；空/超限报错 |
+| `command` | 1–8192 字节；前后空白裁剪后为空报错 |
+| `timeoutSecs?` | 默认 30，clamp 5..600 |
+| `parallel?` | 默认 2，clamp 1..4；目标按 `targets` 顺序切波次 |
+| `stopOnError?` | 默认 false；为 true 时某一波出现失败后不再启动下一波（同波已启动的目标跑完；被跳过的目标不出现在 `runs`，用 `stoppedEarly: true` 表示） |
+| `confirmDestructive?` | 默认 false；危险命令门（`multi_exec::command_gate`）不通过的**该目标**记一条失败行，同波其他目标照常执行；`stopOnError` 再决定是否跳过下一波 |
+| `requestId?` | 可选 1–128 字符；带上后每个目标完成时发 `ssh/multi-exec/progress` 事件 |
+
+返回 `{ runs: [{ connectionId, success, exitCode?, output, truncated, durationMs, error? }], stoppedEarly }`：
+`output` 是**合并后的** stdout+stderr（与 `ssh_exec` 的 `ExecOutcome.output` 同源，SSH exec
+通道本身不区分两路），截断 64 KiB（截断时 `truncated: true`）；连接解析/拨号失败记为该行
+`error`，不中断其他目标。
+
+**进度事件**：请求带 `requestId` 时，每完成一个目标（含门禁拒绝/会话缺失的行）立即发
+`ssh/multi-exec/progress`：`{ requestId, run: {…与 runs 行同形…} }`。事件只做提前展示，
+最终集合以 RPC 返回的 `runs` 为准；不带 `requestId` 的旧调用不产生事件。
+
+**安全门**：逐目标按真实连接配置执行 `command_gate(command, read_only, confirm_destructive)`——
+sudo 一律拒绝；只读连接仅放行白名单命令；危险命令必须 `confirmDestructive: true`。前端传入的
+只读/危险标记不作为依据。执行前会在目标连接上按最新配置**复核一次**门禁，避免门禁与拨号之间
+只读开关变化导致写入漏放。该协议属命令执行面变更，按仓库契约需人工评审后合并。
 
 ### ssh/processes/list、ssh/processes/kill
 

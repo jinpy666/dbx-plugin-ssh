@@ -1,0 +1,607 @@
+/* 监控面板 V2 增量样式（多选条/批量确认/阈值徽标/组选择）。
+   从 MonitorPanel.vue 的 scoped 样式移出，避免单文件超出结构预算；
+   选择器均带 monitor- 前缀，不与工作台其它区域冲突。 */
+.monitor-toolbar-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.monitor-count-badge {
+  min-width: 1.125rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground, #fff);
+  font-size: 0.625rem;
+  line-height: 1.125rem;
+  text-align: center;
+}
+.monitor-issue-count {
+  min-width: 1.125rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--destructive, #dc2626);
+  color: #fff;
+  font-size: 0.625rem;
+  line-height: 1.125rem;
+  text-align: center;
+}
+.monitor-group-issues {
+  padding: 0 0.3125rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--destructive, #dc2626) 18%, transparent);
+  color: var(--destructive, #dc2626);
+  font-size: 0.625rem;
+  line-height: 1.25rem;
+}
+.monitor-selection {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--primary);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.monitor-selection-count {
+  font-size: 0.75rem;
+  margin-right: 0.25rem;
+}
+.monitor-selection-btn {
+  font-size: 0.6875rem;
+  padding: 0.1875rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.monitor-selection-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.monitor-bulk-notice {
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+  margin-left: auto;
+}
+.monitor-confirm {
+  position: sticky;
+  bottom: 0.5rem;
+  z-index: 20;
+  padding: 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover, #fff);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  font-size: 0.75rem;
+}
+.monitor-confirm p {
+  margin: 0 0 0.5rem;
+}
+.monitor-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.375rem;
+}
+.monitor-confirm-actions button {
+  font-size: 0.75rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+.monitor-confirm-primary {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-foreground, #fff) !important;
+}
+.monitor-group-select {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.monitor-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+  margin: 0 0 0.75rem;
+}
+.monitor-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.monitor-tab.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground, #fff);
+}
+.monitor-tab-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  flex: none;
+}
+
+/* 互传对话框（MonitorTransferDialog） */
+.monitor-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 45%);
+  padding: 1rem;
+}
+.monitor-dialog {
+  width: min(56rem, 100%);
+  max-height: 88vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--popover, #fff);
+  box-shadow: var(--shadow-modal, 0 16px 48px rgb(0 0 0 / 32%));
+}
+.monitor-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.monitor-dialog-head strong {
+  margin-right: auto;
+  font-size: 0.875rem;
+}
+.monitor-transfer-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  min-height: 0;
+}
+.monitor-transfer-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  min-width: 0;
+}
+.monitor-transfer-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-field span {
+  flex: none;
+  min-width: 4.5rem;
+}
+.monitor-transfer-field select,
+.monitor-transfer-field input {
+  min-width: 0;
+  flex: 1;
+  padding: 0.25rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.75rem;
+}
+.monitor-transfer-hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  height: 14rem;
+  overflow: auto;
+}
+.monitor-transfer-list button {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  padding: 0.1875rem 0.375rem;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.monitor-transfer-list button:hover,
+.monitor-transfer-list button.is-selected {
+  background: var(--muted);
+}
+.monitor-transfer-overwrite {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-error {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--destructive, #dc2626);
+}
+.monitor-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.monitor-dialog-actions button {
+  font-size: 0.75rem;
+  padding: 0.3125rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+.monitor-dialog-primary {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-foreground, #fff) !important;
+}
+.monitor-dialog-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.monitor-spin {
+  animation: monitor-spin 1s linear infinite;
+}
+@keyframes monitor-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 传输中心（MonitorTransferCenter） */
+.monitor-transfer-center {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 38;
+  width: min(26rem, 92vw);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.75rem;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+  box-shadow: -12px 0 32px rgb(0 0 0 / 18%);
+}
+.monitor-transfer-center-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.monitor-transfer-center-head strong {
+  margin-right: auto;
+  font-size: 0.875rem;
+}
+.monitor-transfer-section h3 {
+  margin: 0.25rem 0 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-row {
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 0.375rem;
+  font-size: 0.6875rem;
+}
+.monitor-transfer-row.is-failed {
+  border-color: var(--destructive, #dc2626);
+}
+.monitor-transfer-row.is-history {
+  opacity: 0.8;
+}
+.monitor-transfer-row-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.monitor-transfer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.monitor-transfer-status {
+  color: var(--muted-foreground);
+}
+.monitor-transfer-failures {
+  margin: 0.375rem 0 0;
+  padding: 0.25rem 0.375rem;
+  list-style: none;
+  max-height: 9rem;
+  overflow: auto;
+  border-top: 1px dashed var(--border);
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-failures li {
+  display: flex;
+  gap: 0.375rem;
+  padding: 0.125rem 0;
+}
+.monitor-transfer-failure-path {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+.monitor-transfer-failure-error {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.monitor-transfer-route {
+  margin-top: 0.1875rem;
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monitor-transfer-progress {
+  margin-top: 0.375rem;
+  height: 0.25rem;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.monitor-transfer-progress span {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 0.2s ease;
+}
+.monitor-transfer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+  color: var(--muted-foreground);
+}
+.monitor-transfer-speed {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-transfer-action {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  padding: 0.0625rem 0.375rem;
+  cursor: pointer;
+}
+
+.monitor-summary {
+  font-size: 0.6875rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.monitor-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 6px;
+  border: none;
+  color: var(--muted-foreground);
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.monitor-icon-btn:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+.monitor-icon-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.monitor-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.monitor-search-input {
+  width: 9rem;
+  font-size: 0.75rem;
+  padding: 0.2rem 1.4rem 0.2rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--foreground);
+}
+.monitor-search-input::placeholder { opacity: 0.55; }
+.monitor-search-clear {
+  position: absolute;
+  right: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  padding: 0;
+}
+.monitor-search-clear:hover { color: var(--foreground); }
+
+/* 批量执行（MonitorBulkCommandDialog） */
+.monitor-bulk-exec {
+  width: min(46rem, 100%);
+}
+.monitor-bulk-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+.monitor-bulk-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.monitor-bulk-target button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 0;
+}
+.monitor-bulk-command textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--terminal-font-family, monospace);
+  font-size: 0.75rem;
+}
+.monitor-bulk-hint {
+  margin: 0;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.monitor-bulk-results {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-height: 18rem;
+  overflow: auto;
+}
+.monitor-bulk-summary {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.monitor-bulk-run {
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.monitor-bulk-run.is-failed {
+  border-color: var(--destructive, #dc2626);
+}
+.monitor-bulk-run-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+.monitor-bulk-run-head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.monitor-bulk-exit,
+.monitor-bulk-duration {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+.monitor-bulk-output {
+  margin: 0.375rem 0 0;
+  padding: 0.375rem;
+  max-height: 10rem;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--muted);
+  font-family: var(--terminal-font-family, monospace);
+  font-size: 0.6875rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.monitor-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.monitor-refresh-select {
+  height: 1.75rem;
+  width: 4.5rem;
+  font-size: 0.75rem;
+}
+.monitor-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.monitor-toolbar-btn[aria-pressed="true"] {
+  color: var(--primary);
+  border-color: var(--primary);
+}
+.monitor-banner {
+  margin: 0;
+  font-size: 0.75rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: 8px;
+  border: 1px solid var(--warning, var(--border));
+  background: var(--muted);
+  color: var(--muted-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+.monitor-banner--error {
+  color: var(--destructive);
+  border-color: var(--destructive);
+  cursor: default;
+}

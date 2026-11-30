@@ -23,7 +23,8 @@ const MAX_TEST_LINES: usize = 1_200;
 
 /// 迁移期白名单：相对 `backend/src` 的路径 → 当前允许的行数。
 const LINE_ALLOWLIST: &[(&str, usize)] = &[
-    ("mcp.rs", 9268),
+    // +3：只读工具幂等用例关闭 live app bridge，消除外部连接列表漂移。
+    ("mcp.rs", 9271),
     ("exec.rs", 4777),
     ("connection_import.rs", 4545),
     // 纯搬移的结果，总量未增、只是换了位置：
@@ -32,9 +33,13 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     //   B3：传输原语与共享状态 → ssh/{prompt,transport,leases,state,endpoint}.rs
     // 条目随每批搬移收紧（18,457 → 13,929 → 12,829 → 11,787），阻止 ssh.rs 再长回去；
     // ssh/tests.rs 是测试文件，按测试预算（1,200）登记。
-    ("ssh/tests.rs", 4545),
+    // +16：relay 历史隔离（上传/下载历史不得混入 relay 行）回归用例。
+    ("ssh/tests.rs", 4561),
     ("model.rs", 3537),
-    ("main.rs", 3413),
+    // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
+    // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
+    // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
+    ("main.rs", 3434),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),

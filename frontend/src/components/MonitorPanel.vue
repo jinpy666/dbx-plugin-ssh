@@ -9,22 +9,34 @@
 //   字段 → 单一平铺区（Phase 1 降级）；
 // - 卡片：MonitorCard（五态徽标 / gap 分段 sparkline / 详情 / Retry）。
 // locale 经 window.dbxPlugin 初始值 + env 事件跟随（TunnelManager 同款）。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Eye, EyeOff, RefreshCw, X } from "@lucide/vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import MonitorCard, { GROUP_COLOR_PALETTE, groupColorIndex } from "./MonitorCard.vue";
+import MonitorCompareDrawer from "./MonitorCompareDrawer.vue";
 import MonitorGroupManager from "./MonitorGroupManager.vue";
+import MonitorSelectionBar from "./MonitorSelectionBar.vue";
+import MonitorToolbarActions from "./MonitorToolbarActions.vue";
+import MonitorBulkCommandDialog from "./MonitorBulkCommandDialog.vue";
+import MonitorTransferCenter from "./MonitorTransferCenter.vue";
+import MonitorTransferDialog from "./MonitorTransferDialog.vue";
 import { workbenchMessage } from "../lib/i18n";
 import { pluginStore } from "../lib/pluginStore";
 import { useMonitorPanel } from "../composables/useMonitorPanel";
 import type { MonitorConnectionRow } from "../lib/monitorProtocol";
-import { useMonitorGrouping, MONITOR_FILTER_KEYS, MONITOR_REFRESH_OPTIONS, type MonitorStatusFilter } from "../composables/useMonitorGrouping";
+import { useMonitorGrouping, MONITOR_FILTER_KEYS, MONITOR_REFRESH_OPTIONS, type MonitorGroupView, type MonitorStatusFilter } from "../composables/useMonitorGrouping";
 import { useMonitorGroupManager } from "../composables/useMonitorGroupManager";
+import { useMonitorHealth } from "../composables/useMonitorHealth";
+import { useMonitorBulkActions } from "../composables/useMonitorBulkActions";
+import { useMonitorTransferPanel } from "../composables/useMonitorTransferPanel";
+import { useMonitorBulkCommand } from "../composables/useMonitorBulkCommand";
+import { monitorHealth, type MonitorHealth } from "../lib/monitorHealth";
 
 defineProps<{ context: Record<string, unknown> }>();
 
 const locale = ref(window.dbxPlugin.locale || "zh-CN");
-const t = (key: string) => workbenchMessage(locale.value, key);
+const dbxApi = window.dbxPlugin;
+const t = (key: string, values?: Record<string, string | number>) => workbenchMessage(locale.value, key, values);
 const unsubscribe = window.dbxPlugin.onEvent((event) => {
   if (event.type === "env" && event.locale) locale.value = event.locale;
 });
@@ -56,6 +68,24 @@ const {
   openTerminal,
 } = useMonitorPanel({ api: window.dbxPlugin, storage: pluginStore });
 
+// 阈值偏好（V2 §12.3）：只驱动卡片色点/对比表/issues 过滤。
+const { thresholds, setThresholds, resetThresholds } = useMonitorHealth({ storage: pluginStore });
+
+/** 单主机健康等级：任务失败/不支持优先，其余按阈值比。 */
+function healthFor(connectionId: string): MonitorHealth {
+  const task = tasks.value.find((candidate) => candidate.connectionId === connectionId);
+  const state = task?.state ?? snapshots.value[connectionId]?.state ?? "";
+  return monitorHealth(state, snapshots.value[connectionId], thresholds.value);
+}
+
+/** 工具栏摘要：等级 ≠ ok 的主机数（与 issues 过滤同一口径）。 */
+const issueCount = computed(() => connections.value.filter((row) => healthFor(row.id).level !== "ok").length);
+
+/** 组头异常计数：只数该组当前可见卡片。 */
+function groupIssueCount(group: MonitorGroupView): number {
+  return group.rows.filter((row) => healthFor(row.id).level !== "ok").length;
+}
+
 // 分组/过滤/可见性推导（tree 镜像、自建组、tab 前缀、隐私序号）下沉
 // useMonitorGrouping：面板只留工具栏与卡片渲染。
 const {
@@ -73,11 +103,109 @@ const {
   visibleGroups,
   groupAccent,
   cardEntries,
-} = useMonitorGrouping({ connections, snapshots, watched, tasks, pluginGroups });
-onMounted(() => void start());
+} = useMonitorGrouping({ connections, snapshots, watched, tasks, pluginGroups, healthOf: (id) => healthFor(id).level });
+
+// —— 多选 / 对比 / 批量动作（V2 §12）：编排在 useMonitorBulkActions ——
+
+const {
+  count: selectedCount,
+  selectedRows,
+  isSelected,
+  toggle: toggleSelected,
+  toggleAll,
+  clear: clearSelection,
+  selectAllVisible,
+  groupIds,
+  groupAllSelected,
+  groupSomeSelected,
+  compareOpen,
+  compareMetric,
+  compareRows,
+  compareEntries,
+  bulkNotice,
+  bulkBusy,
+  bulkTerminalConfirm,
+  openCompare,
+  closeCompare,
+  openTerminalFromCompare,
+  locateCard,
+  bulkWatch,
+  requestBulkTerminals,
+  confirmBulkTerminals,
+  dispose: disposeBulkActions,
+} = useMonitorBulkActions({
+  connections,
+  snapshots,
+  tasks,
+  privacy,
+  thresholds,
+  visibleGroups,
+  cardEntries,
+  stateOf,
+  toggleWatch,
+  openTerminal,
+  t,
+  healthFor,
+});
+
+// —— 跨主机互传（V2 §13）：编排在 useMonitorTransferPanel ——
+
+const {
+  tasks: relayTasks,
+  history: relayHistory,
+  speeds: relaySpeeds,
+  fileHistory: relayFileHistory,
+  busy: relayBusy,
+  lastError: relayError,
+  dialogOpen: transferDialogOpen,
+  centerOpen: transferCenterOpen,
+  initialSourceId: transferSourceId,
+  openDialog: openTransferDialog,
+  closeDialog: closeTransferDialog,
+  openCenter: openTransferCenter,
+  closeCenter: closeTransferCenter,
+  submit: submitTransfer,
+  dispose: disposeTransfer,
+  cancel: cancelTransfer,
+  retry: retryTransfer,
+  refresh: refreshTransfer,
+  loadHistory: loadTransferHistory,
+} = useMonitorTransferPanel({ api: window.dbxPlugin, t });
+
+// —— 多主机批量执行（V2 §14）：服务端命令门是唯一权威 ——
+
+const {
+  targetIds: bulkExecTargetIds,
+  command: bulkExecCommand,
+  confirmDestructive: bulkExecConfirm,
+  running: bulkExecRunning,
+  result: bulkExecResult,
+  lastError: bulkExecError,
+  tooLong: bulkExecTooLong,
+  canRun: bulkExecCanRun,
+  setTargets: setBulkExecTargets,
+  removeTarget: removeBulkExecTarget,
+  run: runBulkExec,
+  reset: resetBulkExec,
+} = useMonitorBulkCommand({ api: window.dbxPlugin, t });
+const bulkExecOpen = ref(false);
+
+function openBulkExec(): void {
+  resetBulkExec();
+  setBulkExecTargets(selectedRows.value.map((row) => row.id));
+  bulkExecOpen.value = true;
+}
+
+onMounted(() => {
+  // 互传轮询只在传输中心打开时启动（openCenter），关闭即停，避免面板
+  // 长时间挂着 2s 的 relay/list 轮询。
+  void start();
+});
 onBeforeUnmount(() => {
   unsubscribe();
   dispose();
+  disposeBulkActions();
+  disposeTransfer();
 });
 
 // —— 工具栏 ——
@@ -166,7 +294,38 @@ const { groupManagerOpen } = useMonitorGroupManager({
         <EyeOff v-else :size="14" aria-hidden="true" />
         <span>{{ t("monitor.privacy") }}</span>
       </button>
+      <MonitorToolbarActions
+        :selected-count="selectedCount"
+        :can-compare="selectedRows.length > 0"
+        :can-transfer="connections.some((row: MonitorConnectionRow) => row.connected === true || row.isConnected === true)"
+        :issue-count="issueCount"
+        :thresholds="thresholds"
+        :t="t"
+        @compare="openCompare"
+        @transfer="openTransferDialog()"
+        @update="setThresholds"
+        @reset="resetThresholds"
+      />
     </header>
+
+    <!-- 多选条 + 批量开终端确认（§12.4） -->
+    <MonitorSelectionBar
+      :count="selectedCount"
+      :busy="bulkBusy"
+      :notice="bulkNotice"
+      :confirm-rows="bulkTerminalConfirm"
+      :t="t"
+      @select-all="selectAllVisible"
+      @clear="clearSelection"
+      @watch-on="bulkWatch(true)"
+      @watch-off="bulkWatch(false)"
+      @open-terminals="requestBulkTerminals"
+      @compare="openCompare"
+      @send-to-host="openTransferDialog(selectedRows[0]?.id)"
+      @bulk-exec="openBulkExec"
+      @cancel-confirm="bulkTerminalConfirm = null"
+      @confirm-terminals="confirmBulkTerminals"
+    />
 
     <!-- 分组 tab 条：全部 + 自建分组（色点）+ 管理入口。空连接列表也渲染，方便先建组。 -->
     <nav class="monitor-tabs" role="tablist" :aria-label="t('monitor.groupAll')">
@@ -238,8 +397,19 @@ const { groupManagerOpen } = useMonitorGroupManager({
       <p v-if="activeTab !== 'all' && !visibleGroups().some((candidate) => candidate.rows.length)" class="monitor-empty">{{ t("monitor.emptyGroup") }}</p>
       <section v-for="group in visibleGroups()" :key="group.id || '__flat__'" class="monitor-group">
         <div v-if="group.id" class="monitor-group-head" :data-group-id="group.id">
+          <input
+            type="checkbox"
+            class="monitor-group-select"
+            :checked="groupAllSelected(group)"
+            :indeterminate.prop="groupSomeSelected(group) && !groupAllSelected(group)"
+            :aria-label="t('monitor.selectGroup')"
+            :title="t('monitor.selectGroup')"
+            :data-testid="`monitor-group-select-${group.id}`"
+            @change="toggleAll(groupIds(group))"
+          />
           <span class="monitor-group-accent" :style="{ backgroundColor: groupAccent(group) }" aria-hidden="true"></span>
           <strong class="monitor-group-name">{{ group.name }}</strong>
+          <span v-if="groupIssueCount(group)" class="monitor-group-issues" data-testid="monitor-group-issues">{{ groupIssueCount(group) }}</span>
           <span class="monitor-group-count">{{ cardEntries(group).length }}</span>
         </div>
         <div class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
@@ -253,9 +423,13 @@ const { groupManagerOpen } = useMonitorGroupManager({
             :privacy="privacy"
             :privacy-index="entry.privacyIndex"
             :t="t"
+            :selected="isSelected(entry.row.id)"
+            :health="healthFor(entry.row.id)"
             @toggle-watch="(connectionId, on) => toggleWatch(connectionId, on)"
             @open-terminal="(row) => openTerminal(row)"
             @retry="(connectionId) => retry(connectionId)"
+            @select="(connectionId, event) => toggleSelected(connectionId, event)"
+            @send-to-host="(row) => openTransferDialog(row.id)"
           />
         </div>
         <!-- 空组文案区分「检索无命中」：搜索时给出明确的空因，而不是笼统的空组。 -->
@@ -264,6 +438,60 @@ const { groupManagerOpen } = useMonitorGroupManager({
         </p>
       </section>
     </template>
+
+    <MonitorBulkCommandDialog
+      v-if="bulkExecOpen"
+      :hosts="connections"
+      :target-ids="bulkExecTargetIds"
+      v-model:command="bulkExecCommand"
+      v-model:confirm-destructive="bulkExecConfirm"
+      :running="bulkExecRunning"
+      :too-long="bulkExecTooLong"
+      :can-run="bulkExecCanRun"
+      :result="bulkExecResult"
+      :error="bulkExecError"
+      :t="t"
+      @remove-target="removeBulkExecTarget"
+      @run="runBulkExec"
+      @close="bulkExecOpen = false"
+    />
+
+    <MonitorTransferDialog
+      v-if="transferDialogOpen"
+      :hosts="connections"
+      :initial-source-id="transferSourceId"
+      :api="dbxApi"
+      :busy="relayBusy"
+      :error="relayError"
+      :t="t"
+      @submit="submitTransfer"
+      @close="closeTransferDialog"
+    />
+
+    <MonitorTransferCenter
+      v-if="transferCenterOpen"
+      :tasks="relayTasks"
+      :history="relayHistory"
+      :speeds="relaySpeeds"
+      :file-history="relayFileHistory"
+      :t="t"
+      @cancel="cancelTransfer"
+      @retry="retryTransfer"
+      @refresh="refreshTransfer(); loadTransferHistory()"
+      @close="closeTransferCenter"
+    />
+
+    <MonitorCompareDrawer
+      v-if="compareOpen"
+      :rows="compareRows"
+      :entries-by-host="compareEntries"
+      :metric="compareMetric"
+      :t="t"
+      @close="closeCompare"
+      @open-terminal="openTerminalFromCompare"
+      @locate="locateCard"
+      @update:metric="(metric) => (compareMetric = metric)"
+    />
   </div>
 </template>
 
@@ -310,36 +538,6 @@ const { groupManagerOpen } = useMonitorGroupManager({
   color: var(--primary-foreground, #fff);
 }
 /* —— 分组 tab 条 —— */
-.monitor-tabs {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  flex-wrap: wrap;
-  margin: 0 0 0.75rem;
-}
-.monitor-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.75rem;
-  padding: 0.25rem 0.625rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.monitor-tab.is-active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground, #fff);
-}
-.monitor-tab-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  flex: none;
-}
 .monitor-tab-manage {
   border-style: dashed;
 }
@@ -358,107 +556,6 @@ const { groupManagerOpen } = useMonitorGroupManager({
   background: var(--border);
 }
 /* —— 工具栏摘要与刷新 —— */
-.monitor-summary {
-  font-size: 0.6875rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.monitor-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: 6px;
-  border: none;
-  color: var(--muted-foreground);
-  background: transparent;
-  cursor: pointer;
-  transition: color 0.15s ease, background-color 0.15s ease;
-}
-.monitor-icon-btn:hover {
-  color: var(--foreground);
-  background: var(--muted);
-}
-.monitor-icon-btn:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 1px;
-}
-.monitor-search {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.monitor-search-input {
-  width: 9rem;
-  font-size: 0.75rem;
-  padding: 0.2rem 1.4rem 0.2rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--foreground);
-}
-.monitor-search-input::placeholder { opacity: 0.55; }
-.monitor-search-clear {
-  position: absolute;
-  right: 0.25rem;
-  display: inline-flex;
-  align-items: center;
-  border: none;
-  background: none;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  padding: 0;
-}
-.monitor-search-clear:hover { color: var(--foreground); }
-.monitor-refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
-.monitor-refresh-select {
-  height: 1.75rem;
-  width: 4.5rem;
-  font-size: 0.75rem;
-}
-.monitor-toolbar-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.75rem;
-  padding: 0.25rem 0.625rem;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.monitor-toolbar-btn[aria-pressed="true"] {
-  color: var(--primary);
-  border-color: var(--primary);
-}
-.monitor-banner {
-  margin: 0;
-  font-size: 0.75rem;
-  padding: 0.375rem 0.625rem;
-  border-radius: 8px;
-  border: 1px solid var(--warning, var(--border));
-  background: var(--muted);
-  color: var(--muted-foreground);
-  text-align: left;
-  cursor: pointer;
-}
-.monitor-banner--error {
-  color: var(--destructive);
-  border-color: var(--destructive);
-  cursor: default;
-}
 .monitor-empty {
   margin: 0;
   font-size: 0.8125rem;

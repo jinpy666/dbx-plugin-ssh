@@ -26,7 +26,7 @@ const MAX_SPEC_LINES = 1_200;
 const LINE_ALLOWLIST: Record<string, number> = {
   "./App.vue": 12657,
   "./lib/i18n.ts": 4960,
-  "./mockDbxHost.ts": 2335,
+  "./mockDbxHost.ts": 2407,
   "./components/SettingsDialog.vue": 1881,
   "./composables/useCommandSuggestions.ts": 663,
 };

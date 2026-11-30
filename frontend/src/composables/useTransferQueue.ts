@@ -103,6 +103,9 @@ const transferList = computed(() =>
 const activeTransfers = computed(() => transferList.value.filter((task) => task.status === "queued" || task.status === "running").length);
 
 function updateTransfer(params: Record<string, unknown>) {
+  // 跨主机互传（sftp/relay/*）复用了同一个进度事件通道；它有自己的传输
+  // 中心，不能在这里被当成 upload 占位卡，否则会弹出幽灵上传浮窗。
+  if (params.kind === "relay" || params.direction === "relay") return;
   const taskId = String(params.taskId || "");
   if (!taskId) return;
   const existing = transferTasks[taskId];

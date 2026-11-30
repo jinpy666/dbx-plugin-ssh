@@ -53,6 +53,10 @@ pub struct TreeScan {
     /// Directories to mirror locally (sanitized, root-relative; the root
     /// itself is not listed because the caller creates it separately).
     pub dirs: Vec<String>,
+    /// Wire-form (unsanitized) root-relative directories, parallel to `dirs`.
+    /// Relay copies reuse these so remote names are not mangled; scanners that
+    /// cannot provide them leave the list empty.
+    pub raw_dirs: Vec<String>,
     /// Regular files in download order.
     pub files: Vec<TreeFile>,
     /// Per-path problems recorded while walking (unreadable dirs, unsafe

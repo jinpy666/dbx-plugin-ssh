@@ -89,6 +89,23 @@ describe("uploadSource 占位卡 (#272)", () => {
 // 发生，且 transferred 达标即放行）。
 // ---------------------------------------------------------------------------
 
+describe("跨主机互传事件隔离", () => {
+  it("relay 进度不会生成上传占位卡或打开传输浮窗", () => {
+    const queue = mountQueue();
+    queue.updateTransfer({
+      taskId: "relay-1",
+      kind: "relay",
+      direction: "relay",
+      status: "running",
+      transferred: 5,
+      size: 10,
+    });
+    expect(queue.transferTasks["relay-1"]).toBeUndefined();
+    expect(queue.activeTransfers.value).toBe(0);
+    expect(queue.transferPanelOpen.value).toBe(false);
+  });
+});
+
 describe("兜底轮询时间常数 (#305)", () => {
   const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 

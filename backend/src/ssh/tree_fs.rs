@@ -93,9 +93,9 @@ async fn scan_remote_tree_walk(
     root: &str,
 ) -> Result<sftp_tree::TreeScan, String> {
     let mut scan = sftp_tree::TreeScan::new();
-    let mut pending: VecDeque<(String, String)> = VecDeque::new();
-    pending.push_back((root.to_string(), String::new()));
-    while let Some((dir_remote, dir_relative)) = pending.pop_front() {
+    let mut pending: VecDeque<(String, String, String)> = VecDeque::new();
+    pending.push_back((root.to_string(), String::new(), String::new()));
+    while let Some((dir_remote, dir_relative, raw_dir_relative)) = pending.pop_front() {
         let entries = sftp.lock().await.read_dir(dir_remote.clone()).await;
         let entries = match entries {
             Ok(entries) => entries,
@@ -117,17 +117,29 @@ async fn scan_remote_tree_walk(
             } else {
                 format!("{dir_relative}/{name}")
             };
+            let raw_child = if raw_dir_relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{raw_dir_relative}/{name}")
+            };
             match entry.file_type() {
                 FileType::Dir => {
                     let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
                         scan.record_failure(
-                            &child_relative,
+                            &raw_child,
                             "directory name is not usable on the local filesystem",
                         );
                         continue;
                     };
                     match scan.push_dir(&relative) {
-                        Ok(true) => pending.push_back((format!("{dir_remote}/{name}"), relative)),
+                        Ok(true) => {
+                            scan.raw_dirs.push(raw_child.clone());
+                            pending.push_back((
+                                format!("{dir_remote}/{name}"),
+                                relative,
+                                raw_child,
+                            ));
+                        }
                         Ok(false) => {}
                         Err(capacity) => return Err(capacity.to_string()),
                     }
@@ -135,7 +147,7 @@ async fn scan_remote_tree_walk(
                 FileType::File => {
                     let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
                         scan.record_failure(
-                            &child_relative,
+                            &raw_child,
                             "file name is not usable on the local filesystem",
                         );
                         continue;
@@ -145,7 +157,7 @@ async fn scan_remote_tree_walk(
                         Some(size) => size,
                         None => {
                             scan.record_failure(
-                                &child_relative,
+                                &raw_child,
                                 "directory listing did not report the file size",
                             );
                             continue;
