@@ -38,10 +38,7 @@ impl SshRuntime {
         ))
     }
 
-    pub(crate) async fn sftp(
-        &self,
-        session_id: &str,
-    ) -> Result<Arc<AsyncMutex<SftpSession>>, String> {
+    pub(crate) async fn sftp(&self, session_id: &str) -> Result<Arc<SharedSftp>, String> {
         self.sftp_with_compat(session_id)
             .await
             .map_err(|error| self.compat_hint(session_id, error))
@@ -60,10 +57,7 @@ impl SshRuntime {
     /// 生效时：请求/响应不做流水线并发（读写各 1 路），并避免依赖服务器端
     /// 扩展协商的路径。偏好改动对尚未建立的 SFTP 会话即时生效；已缓存的
     /// 会话复用旧配置（重连后按新值建立）。
-    async fn sftp_with_compat(
-        &self,
-        session_id: &str,
-    ) -> Result<Arc<AsyncMutex<SftpSession>>, String> {
+    async fn sftp_with_compat(&self, session_id: &str) -> Result<Arc<SharedSftp>, String> {
         let session = self.session(session_id).await?;
         let mut current = session.sftp.lock().await;
         if let Some(sftp) = current.as_ref() {
@@ -79,10 +73,12 @@ impl SshRuntime {
             .await
             .map_err(|error| format!("Failed to start SFTP: {error}"))?;
         let compat = crate::preferences::sftp_compat_mode(&self.data_dir);
-        let sftp = Arc::new(AsyncMutex::new(
+        // Compat mode keeps the legacy one-request-at-a-time discipline.
+        let sftp = Arc::new(SharedSftp::new(
             SftpSession::new_with_config(channel.into_stream(), sftp_client_config(compat))
                 .await
                 .map_err(sftp_error)?,
+            compat,
         ));
         *current = Some(sftp.clone());
         Ok(sftp.clone())

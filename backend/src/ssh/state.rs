@@ -33,7 +33,7 @@ pub(super) struct SessionEntry {
     pub(super) triggers: Arc<Mutex<Option<triggers::TriggerEngine>>>,
     pub(super) terminal_tx: mpsc::Sender<TerminalCommand>,
     pub(super) replay: Arc<AsyncMutex<ReplayBuffer>>,
-    pub(super) sftp: AsyncMutex<Option<Arc<AsyncMutex<SftpSession>>>>,
+    pub(super) sftp: AsyncMutex<Option<Arc<SharedSftp>>>,
     /// Output recorder installed while an agent command runs in this
     /// session's PTY (`exec_in_terminal`); `None` outside such a run. Fed
     /// by the read loop at the same point as the auto-sudo observer.

@@ -45,7 +45,7 @@ impl SshRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn push_spool(
         self: &Arc<Self>,
-        sftp: &Arc<AsyncMutex<SftpSession>>,
+        sftp: &Arc<SharedSftp>,
         session_id: &str,
         task_id: &str,
         local_path: &Path,

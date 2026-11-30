@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use crate::shared_sftp::SharedSftp;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use dbx_plugin_sdk::PluginEmitter;
@@ -18,7 +19,7 @@ use russh_sftp::protocol::FileType;
 use serde_json::{json, Value};
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::agent_approvals;
 use crate::agent_terminal::{self, AgentTerminalMode};
@@ -643,11 +644,11 @@ struct McpConnection {
     handle: Arc<Handle<SshClient>>,
     #[allow(dead_code)]
     jumps: Vec<Arc<Handle<SshClient>>>,
-    sftp: Option<Arc<AsyncMutex<SftpSession>>>,
+    sftp: Option<Arc<SharedSftp>>,
 }
 
 impl McpConnection {
-    async fn sftp(&mut self) -> Result<Arc<AsyncMutex<SftpSession>>, String> {
+    async fn sftp(&mut self) -> Result<Arc<SharedSftp>, String> {
         if let Some(sftp) = self.sftp.as_ref() {
             return Ok(sftp.clone());
         }
@@ -660,10 +661,11 @@ impl McpConnection {
             .request_subsystem(true, "sftp")
             .await
             .map_err(|error| format!("Failed to start SFTP: {error}"))?;
-        let sftp = Arc::new(AsyncMutex::new(
+        let sftp = Arc::new(SharedSftp::new(
             SftpSession::new_with_config(channel.into_stream(), sftp_client_config(false))
                 .await
                 .map_err(|error| format!("Failed to start SFTP: {error}"))?,
+            false,
         ));
         self.sftp = Some(sftp.clone());
         Ok(sftp)
@@ -2248,10 +2250,9 @@ impl McpState {
             }
         };
         // sftp_ready 为 None 的分支专用绑定：硬错误分支经它还原原错误文案。
-        let sftp_bind =
-            |error: &str| -> Result<std::sync::Arc<tokio::sync::Mutex<SftpSession>>, String> {
-                sftp_ready.clone().ok_or_else(|| error.to_string())
-            };
+        let sftp_bind = |error: &str| -> Result<Arc<SharedSftp>, String> {
+            sftp_ready.clone().ok_or_else(|| error.to_string())
+        };
         // 文件名编码判定（M17，连接级）：连接覆盖 > 全局偏好 > 缺省 auto。
         // dispatch 层已把 connectionName/端点选择器归一化为显式 connectionId
         // （见 call_tool_inner），这里只需读 connectionId；内联拨号按未覆盖
@@ -2552,10 +2553,9 @@ impl McpState {
                 Err(error) => (entry.handle.clone(), None, error),
             }
         };
-        let sftp_bind =
-            |error: &str| -> Result<std::sync::Arc<tokio::sync::Mutex<SftpSession>>, String> {
-                sftp_ready.clone().ok_or_else(|| error.to_string())
-            };
+        let sftp_bind = |error: &str| -> Result<Arc<SharedSftp>, String> {
+            sftp_ready.clone().ok_or_else(|| error.to_string())
+        };
         // latin-1（M19）：显示路径整条按 latin1_encode_display 还原字节后走
         // 裸包直写（选型：沿既有 sftp_upload 直写语义，无工作台上传族的
         // `.dbx-part` 暂存需求；覆盖预检与写入同一字节口径，复用 M18 的
@@ -2690,10 +2690,9 @@ impl McpState {
                 Err(error) => (entry.handle.clone(), None, error),
             }
         };
-        let sftp_bind =
-            |error: &str| -> Result<std::sync::Arc<tokio::sync::Mutex<SftpSession>>, String> {
-                sftp_ready.clone().ok_or_else(|| error.to_string())
-            };
+        let sftp_bind = |error: &str| -> Result<Arc<SharedSftp>, String> {
+            sftp_ready.clone().ok_or_else(|| error.to_string())
+        };
         // latin-1（M19）：读侧沿 M18 sftp_read_file 同策略——显示路径整条
         // latin1_encode_display 还原字节后 OPEN(READ)+READ，裸包路径任何
         // 失败回退高层重读（读操作安全）。目录探测不单独走裸包 STAT：目录

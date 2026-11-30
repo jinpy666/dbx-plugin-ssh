@@ -6,12 +6,10 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Mutex as AsyncMutex;
-
 use super::*;
 use crate::host_transfer::RelayFailure;
 
-async fn ensure_dir(sftp: &Arc<AsyncMutex<SftpSession>>, path: &str) -> Result<(), String> {
+async fn ensure_dir(sftp: &Arc<SharedSftp>, path: &str) -> Result<(), String> {
     let exists = sftp.lock().await.metadata(path.to_string()).await.is_ok();
     if exists {
         return Ok(());
@@ -25,7 +23,7 @@ async fn ensure_dir(sftp: &Arc<AsyncMutex<SftpSession>>, path: &str) -> Result<(
 
 /// 创建目标根与所有镜像子目录；根失败返回 `Err`，子目录失败逐条返回。
 pub(super) async fn ensure_relay_dirs(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     target_root: &str,
     dirs: &[String],
 ) -> Result<Vec<RelayFailure>, String> {

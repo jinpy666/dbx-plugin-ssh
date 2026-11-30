@@ -112,6 +112,26 @@ export function buildFolderUploadPlan<Source extends { name: string; relativePat
   return { directories: sortDirectoryPaths(directorySet), files, totalBytes };
 }
 
+/** 目录集按深度分层（父层先于子层）：同层目录互不依赖，可并发创建。每层再按
+ * `maxPerBatch` 切批，避免千级目录一次压出海量并发 RPC；层内保持输入顺序。
+ * 逐个串行 mkdir 在高 RTT 链路上每个目录白等一个往返（#305 类「一直卡着」）。 */
+export function groupDirectoriesByDepth(directories: readonly string[], maxPerBatch = 8): string[][] {
+  const limit = Math.max(1, Math.floor(maxPerBatch) || 1);
+  const levels = new Map<number, string[]>();
+  for (const directory of directories) {
+    const depth = directory.split("/").length;
+    const level = levels.get(depth);
+    if (level) level.push(directory);
+    else levels.set(depth, [directory]);
+  }
+  const batches: string[][] = [];
+  for (const depth of [...levels.keys()].sort((left, right) => left - right)) {
+    const level = levels.get(depth) ?? [];
+    for (let index = 0; index < level.length; index += limit) batches.push(level.slice(index, index + limit));
+  }
+  return batches;
+}
+
 /** 相对路径 → 合法段序列；空段与 `.` 跳过，`..` 回弹上一段（栈空则忽略）。 */
 function normalizeRelativeSegments(relativePath: string): string[] {
   const raw = String(relativePath || "").trim();

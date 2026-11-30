@@ -85,3 +85,58 @@ node scripts/e2e_transfer_live.mjs --mb 64 --ipc-delay-ms 2          # 无头 Ch
 - latin-1 车道的上传与压缩 / lzpack / sudo / 续传上传不走边收边推（它们的 finish 需要完整 spool）。
 - E2E 观察到一个与本分支无关的现象：工作台「启动中」时点击工具栏按钮，连接不会继续建立。
   未处理，值得单独立项。
+
+## 6. 第二轮：目录下载与小文件（分支 `codex/ssh/sftp-speed`，基线 `43102069`）
+
+第一轮之后单个大文件已经接近链路上限（本机回环 ~390 MB/s、50 ms RTT ~70–80 MB/s，本轮复测无回退）。
+issue #305（几 KB 文件「一直卡着」）与 #329/#237 的剩余抱怨集中在**目录**与**大量小文件**上。
+测量环境：本机一次性 sshd（仅 localhost、临时 ed25519 密钥，`SetEnv COPYFILE_DISABLE=1`）+ `latency_proxy.py`
+（单向 25 ms，RTT ≈ 50 ms）；Linux 对照用一次性 `linuxserver/openssh-server` 容器（密钥认证）。所有数字都做了
+逐文件 SHA-256 校验（`verified=True`）。**仍是 Python 驱动 + 真实 sidecar，不是真实宿主。**
+
+### 6.1 仍然存在的瓶颈与证据
+
+| # | 现象 | 根因 | 改动 |
+| --- | --- | --- | --- |
+| 1 | 目录下载里的大文件 2.3 MB/s（50 ms RTT；单文件下载同链路 70 MB/s） | 树下载的逐片循环**每 256 KiB 重新 `open` + `read` + `close`（3 个往返）**，不流水线、不条带化 | 自主树下载改由 `ssh/tree_parallel.rs` 驱动：最多 4 条额外 SFTP 通道（占车道许可）上各 4 个文件工作线程，读侧滑动窗口，≥ 8 MiB 文件跨通道条带化，`close` 不等待 |
+| 2 | 2000 个小文件目录下载 260 s（8 个/s） | 文件间完全串行，每个文件 2–3 个往返；高层客户端 `open` 还要排队等会话互斥锁 | 同上：16 个文件在途，走各自通道的裸包客户端（无共享锁） |
+| 3 | 树扫描本身要 24 s（100 个目录 @50 ms） | 逐目录 `read_dir`（open + readdir…+ close ≈ 4 个往返）严格串行 | 按层并发列目录（每批 16 个，持一次会话守卫，结果仍按串行 BFS 顺序消费） |
+| 4 | 小文件上传并发开到 8 也只有 4 个/s（并发 3 → 4.1 个/s，串行 3.1 个/s） | `Arc<Mutex<SftpSession>>`：`create`、尺寸校验 `stat`、提交的 `stat`+`rename` 都在守卫内等往返，所有并发上传与目录列表彼此排队 | 新增 `shared_sftp::SharedSftp`：`SftpSession` 全部是 `&self` 方法、库按请求 id 复用，去掉无意义的互斥。**老旧服务器兼容模式仍保留闸门**（与旧行为逐字等价） |
+| 5 | 压缩树（`compression=gzip`，目录总量大时自动触发）下载后本地出现 `name (1).ext` 副本，磁盘与耗时翻倍 | 解包进 staging 根后，逐片回放又把同一路径开 `.part` 再写一遍，改名撞名让位成 ` (1)` | 压缩树回放只记进度，不再落盘（`finish_tree_file`）；Linux 容器与 macOS 服务端均复现并验证修复 |
+| 6 | 文件夹上传（<200 个文件的逐文件车道）逐目录串行 `createDirectory` | 前端 `for … await mkdir` | `groupDirectoriesByDepth`：同层并发（≤8/批），父层先于子层 |
+
+### 6.2 前后对照（同一台机器、同一代理，RTT ≈ 50 ms 除非注明）
+
+| 场景 | 优化前 | 优化后 |
+| --- | --- | --- |
+| 目录下载 2000 × 4 KiB 文件，100 个目录（总耗时 / 其中扫描） | 260.0 s / 23.9 s | **16.1 s / 2.0 s**（16×） |
+| 目录下载 200 × 4 KiB 文件（20 目录） | 26.6 s / 4.7 s | **2.7 s / 0.9 s**（~10×） |
+| 目录下载含 1 个 100 MiB 文件（`transfer_compress_mode=off`） | 44.2 s（2.3 MB/s） | **2.2 s（~65 MB/s 传输段）**（~20×） |
+| 同上，本机回环 400 MiB 文件 + 4 小文件 | 1.45 s | 1.05 s |
+| 目录下载 2000 × 4 KiB，本机回环 | 11.95 s | 6.56 s |
+| 小文件上传 60–80 个 × 4 KiB，并发 3（工作台默认） | 4.1 个/s | **7.2 个/s** |
+| 小文件上传 80 个，并发 8（`transfer_max_active=8`） | 4.2 个/s（并发无收益） | **15.4 个/s** |
+| 压缩树下载（100 MiB，Linux 容器） | 产生 `(1)` 重复副本，校验失败 | 校验通过 |
+| 单个 200 MiB 文件上传 / 下载（回环；50 ms） | 302 / 389 MB/s；79 / 69 MB/s | 326 / 388 MB/s；82 / 70 MB/s（噪声内，无回退） |
+
+### 6.3 复现
+
+```bash
+# 一次性 sshd：密钥认证，只监听 127.0.0.1:2431（脚本参数见 scripts/sftp_tree_bench.py 头注释）
+python3 scripts/latency_proxy.py --listen 2432 --target-port 2431 --delay-ms 25 &
+export DBX_PLUGIN_SIDECAR=$PWD/.target/release/dbx-plugin-ssh
+python3 scripts/sftp_tree_bench.py --port 2432 --key <临时私钥> --user $USER --phase tree-download --files 2000 --dirs 100
+python3 scripts/sftp_tree_bench.py --port 2432 --key <临时私钥> --user $USER --phase tree-download --files 4 --big-mb 100 --pref transfer_compress_mode=off
+python3 scripts/sftp_tree_bench.py --port 2432 --key <临时私钥> --user $USER --phase upload-files --upload-files 80 --concurrency 8 --pref transfer_max_active=8
+python3 scripts/smoke_tree_parallel.py --port 2431 --key <临时私钥>            # 正确性：镜像/空文件/空目录/unicode/权限失败
+python3 scripts/smoke_tree_parallel.py --port <限速代理> --key <临时私钥> --slow   # 另含取消清理、暂停/恢复
+```
+
+### 6.4 未覆盖 / 已知边界
+
+- 并行树下载只对**自主、普通（非 gzip 暂存）、非 latin-1、未限速**的树生效；拿不到车道许可（并发传输占满、
+  服务器 `MaxSessions` 太小）时回退旧的逐片循环（仍是参考实现）。
+- 单文件上传仍是每文件 ~6 个往返（create、write、close、尺寸校验、`stat`、`rename`）；尺寸校验是防「服务器丢写」
+  的安全网，本轮未动。
+- ≥ 200 个文件的目录上传走 tar 整包车道（一次上传 + 一条远端 `tar`），本轮未重测。
+- 真实宿主的 IPC 开销仍未测量。

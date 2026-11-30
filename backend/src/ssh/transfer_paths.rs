@@ -71,7 +71,7 @@ pub(super) fn preserved_target_permissions(
 /// untouched instead of silently saving a permission-downgraded copy (issue
 /// #37: an executable script must not lose its `+x` on every save).
 pub(crate) async fn apply_preserved_permissions(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     temporary: &str,
     target: Option<&russh_sftp::protocol::FileAttributes>,
 ) -> Result<(), String> {
@@ -124,7 +124,7 @@ pub(super) fn commit_plan(target: Option<&russh_sftp::protocol::FileAttributes>)
 /// #284. It now costs three (STAT + pipelined SETSTAT/RENAME + RENAME, with
 /// the backup REMOVE no longer awaited).
 pub(super) async fn commit_remote_file(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     temporary: &str,
     target: &str,
     backup: &str,
