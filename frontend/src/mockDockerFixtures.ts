@@ -247,3 +247,6 @@ export function mockDockerFileRead(params: Record<string, unknown>): Record<stri
     truncated: bytes.length > shown.length,
   };
 }
+
+// 延迟/耗时夹具另置于 mockLatencyFixtures.ts；经此处转出，让 mockDbxHost 保持单一夹具入口。
+export { MOCK_CONNECT_TIMINGS, mockLatencyProbe } from "./mockLatencyFixtures";

@@ -43,6 +43,7 @@ import { monitorCompareMessages } from "./monitor-compare";
 import { monitorTransferMessages } from "./monitor-transfer";
 import { monitorBulkExecMessages } from "./monitor-bulk-exec";
 import { monitorSplitGroupMessages } from "./monitor-split-group";
+import { connectionLatencyMessages } from "./connection-latency";
 import { settingsNavSearchMessages } from "./settings-nav-search";
 
 /** 增量文案表（按合并顺序排列；i18n.ts 的 supplemental 声明在其后填充基础键）。 */
@@ -90,6 +91,7 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   monitorBulkExecMessages,
   monitorSplitGroupMessages,
   settingsNavSearchMessages,
+  connectionLatencyMessages,
 ];
 
 /** 按表清单顺序把各 locale 的增量键合并进目标表（原地修改并返回）。 */

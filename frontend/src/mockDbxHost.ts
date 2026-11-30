@@ -5,7 +5,7 @@ const contextListeners = new Set<(context: Record<string, unknown>) => void>();
 
 import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, splitConnsFixtureCount } from "./mockConnFixtures";
 import { pluginStore } from "./lib/pluginStore";
-import { mockDockerFileRead, mockDockerFilesListing, mockDockerStatsPayload } from "./mockDockerFixtures";
+import { MOCK_CONNECT_TIMINGS, mockDockerFileRead, mockDockerFilesListing, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
 
 const fixtureParams = new URLSearchParams(location.search);
 // ?render=dom 强制关闭终端 WebGL 加速（pluginStore 偏好，见 lib/pluginStore.ts）：
@@ -655,7 +655,6 @@ interface MockBookmark { id: string; label: string; path: string; createdAt: num
 const bookmarksState: MockBookmark[] = [];
 let bookmarkSeq = 0;
 
-
 // 关键词高亮规则（ssh/highlightRules/*）mock 状态：镜像 sidecar 存储
 // （highlight-rules.json，0600）的响应形状/上限/默认值语义，并镜像后端
 // 首次初始化播种的 22 条默认规则（highlight_rules::DEFAULT_RULE_SPECS：
@@ -749,7 +748,6 @@ const RECORDING_FIXTURE_SUMMARY = {
   durationSecs: 23.5,
   bytes: 4096,
 };
-
 
 // 模拟 VS Code 风格 shell-integration 周期（OSC 633），让 command-marker 条
 // 在 open 与 reattach 两条启动路径下都有内容可渲染（P2-2）。
@@ -965,7 +963,8 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     const staged = protoFixture === "rdp" || protoFixture === "telnet" || protoFixture === "vnc" || protoFixture === "serial" ? protoFixture : "";
     result = { protocol: protoFixture === "pending" ? "" : staged || "ssh", note: protoFixture === "pending" ? "" : "Staging bastion — change window Tue 02:00" };
   }
-  else if (method === "ssh/sessions/list") result = { sessions: failSessionOpen || freshSessionOpen ? [] : [{ sessionId: "visual-session", connectionId: context.connectionId, workbenchId: context.workbenchId, readOnly: !writable, connected: true, sudoKeepalive: true, createdAt: Math.floor(Date.now() / 1000), authMethod: authFixture === "auto" ? "auto" : "private-key", host: "server.demo.internal", port: 22, username: "demo" }] };
+  else if (method === "ssh/latency/probe") result = mockLatencyProbe(params, context.connectionId, failSessionOpen || freshSessionOpen);
+  else if (method === "ssh/sessions/list") result = { sessions: failSessionOpen || freshSessionOpen ? [] : [{ sessionId: "visual-session", connectTimings: MOCK_CONNECT_TIMINGS, connectionId: context.connectionId, workbenchId: context.workbenchId, readOnly: !writable, connected: true, sudoKeepalive: true, createdAt: Math.floor(Date.now() / 1000), authMethod: authFixture === "auto" ? "auto" : "private-key", host: "server.demo.internal", port: 22, username: "demo" }] };
   else if (method === "ssh/session/attach") {
     const input = params as Record<string, unknown>;
     // 默认启动走 sessions/list → reattach；?slow=N 同样延迟 attach，否则

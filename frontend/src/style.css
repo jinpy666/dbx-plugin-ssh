@@ -691,6 +691,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
    gap:0 的三者旧为块级/无间距布局，抵消 wrapper 的 gap-2.5。 */
 .quick-commands-popover { display: flex; width: min(360px, calc(100vw - 24px)); max-height: min(480px, calc(100vh - 60px)); flex-direction: column; gap: 4px; padding: 8px; overflow: auto; }
 .connection-info-popover { gap: 0; width: min(300px, calc(100vw - 24px)); padding: 8px 12px 12px; }
+/* #328 延迟自动检测提示 / #326 连接耗时分解列表（弹层内，紧凑两列）。 */
+.connection-latency-hint { margin-left: 6px; color: var(--muted-foreground); font-size: 10px; }
+.connect-timings-title, .connect-timings { grid-column: 1 / -1; }
+.connect-timings-title { margin-top: 6px; }
+.connect-timings li span:last-child { white-space: nowrap; }
+.connect-timings ul { margin: 0; padding: 0; list-style: none; }
+.connect-timings li { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; line-height: 1.5; }
+.connect-timings li span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell-surface-latency { margin-left: auto; }
 .agent-mode-popover { gap: 0; width: min(280px, calc(100vw - 24px)); padding: 8px 12px 12px; }
 .bookmark-save-popover { display: flex; width: 250px; flex-direction: column; gap: 6px; padding: 8px; }
 .path-history-popover { display: flex; gap: 0; width: 250px; max-height: min(320px, 50vh); flex-direction: column; padding: 8px; overflow: auto; }

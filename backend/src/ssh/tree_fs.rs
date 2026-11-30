@@ -12,6 +12,9 @@ pub(super) async fn publish_terminal(
     replay: &Arc<AsyncMutex<ReplayBuffer>>,
     emitter: &PluginEmitter,
 ) {
+    if matches!(stream, TerminalStream::Stdout) {
+        mark_once_current("first_terminal_publish");
+    }
     let frame = replay.lock().await.push(stream, data);
     if let Err(error) = emitter.binary(&format!("ssh/terminal/out/{session_id}"), &frame.encode()) {
         eprintln!(

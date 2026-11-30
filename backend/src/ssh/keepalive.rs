@@ -1,6 +1,34 @@
 use super::state::KeepaliveRegistration;
 use super::*;
 
+/// Terminal activity keepalive (opt-in per connection): resets server-side idle
+/// policies that watch PTY input, which protocol keepalives don't satisfy.
+/// Holds only the command sender, so the loop ends as soon as the session's
+/// read loop drops its receiver.
+pub(super) fn spawn_terminal_keepalive(
+    terminal_tx: mpsc::Sender<TerminalCommand>,
+    interval_secs: u64,
+) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The interval's first tick fires immediately; the session just opened,
+        // so nothing needs resetting yet.
+        ticker.tick().await;
+        loop {
+            ticker.tick().await;
+            if terminal_tx
+                .send(TerminalCommand::Input(TERMINAL_KEEPALIVE_INPUT.to_vec()))
+                .await
+                .is_err()
+            {
+                // Read loop gone — the session is closed.
+                break;
+            }
+        }
+    });
+}
+
 impl SshRuntime {
     /// Starts a per-connection `sudo -nv` refresh loop after a successful
     /// sudo execution. The loop runs every [`exec::SUDO_KEEPALIVE_INTERVAL`]

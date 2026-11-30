@@ -296,6 +296,8 @@ import { useQuickSelect } from "./composables/useQuickSelect";
 import { useSftpRename } from "./composables/useSftpRename";
 import { useSftpCreateDirectory } from "./composables/useSftpCreateDirectory";
 import { useConnectionInfo } from "./composables/useConnectionInfo";
+import { useConnectionLatencyView } from "./composables/useConnectionLatencyView";
+import ConnectionLatencyInfoRows from "./components/ConnectionLatencyInfoRows.vue";
 import { useSftpArchive } from "./composables/useSftpArchive";
 import { useSftpPathHistory } from "./composables/useSftpPathHistory";
 import { useSymlink } from "./composables/useSymlink";
@@ -406,6 +408,7 @@ import MetricsPanel from "./components/MetricsPanel.vue";
 import FolderPickerDialog from "./components/FolderPickerDialog.vue";
 import FileOpenWithMenu from "./components/FileOpenWithMenu.vue";
 import SideNavPanel from "./components/SideNavPanel.vue";
+import ConnectionLatencyBadge from "./components/ConnectionLatencyBadge.vue";
 import DockerWindow from "./components/DockerWindow.vue";
 import DockerWhaleLogo from "./components/DockerWhaleLogo.vue";
 import { Switch } from "./components/ui/switch";
@@ -8321,7 +8324,8 @@ function toggleConnectionInfo() {
   closeToolbarPopovers();
   connectionInfoOpen.value = next;
   if (next) {
-    void measureLatency();
+    if (latencyUnsupported.value) void measureLatency();
+    else refreshLatencyNow();
     void refreshConnectionAuthMethod();
     // 发行版徽标数据源是 metrics 快照：未拉过时补拉一次（一次 exec，约 0.4s），
     // 否则从未开过指标浮层的会话在连接信息里永远看不到徽标。
@@ -8360,11 +8364,13 @@ const {
   connectionLatencyBusy,
   connectionLatencyFailed,
   connectionAuthMethod,
+  connectionTimings,
   refreshConnectionAuthMethod,
   measureLatency,
 } = useConnectionInfo({ t, session, connectionReadOnly });
 
-
+// #328 连接延迟自动检测（每 5s，SSH 层 keepalive，不碰终端）；断线/失败/无 transport 显示「—」。
+const { currentLatencyRow, latencyRowFor, latencyUnsupported, refreshLatencyNow } = useConnectionLatencyView({ connectionId, shellMenuOpen: localShellSurfaceOpen, dockConnections });
 
 // 录制目标会话：SSH 连接优先（与既有语义一致）；本地终端（运行中的 shell）
 // 走 local/recording 家族——sidecar 侧与 ssh/recording 同形同目录。
@@ -9643,12 +9649,7 @@ function flagHintsSource(command: string): string {
             <dt>{{ t("connectionInfoAuth") }}</dt><dd>{{ connectionAuthMethodLabel }}</dd>
             <template v-if="connectionNoteText"><dt>{{ t("connectionInfoNote") }}</dt><dd class="connection-note">{{ connectionNoteText }}</dd></template>
             <template v-if="connection.readOnly || connectionReadOnly"><dt>{{ t("readOnly") }}</dt><dd>{{ t("yes") }}</dd></template>
-            <dt>{{ t("connectionInfoLatency") }}</dt>
-            <dd>
-              <span class="mono">{{ connectionLatencyBusy ? t("connectionInfoMeasuring") : formatLatency(connectionLatency) }}</span>
-              <span v-if="connectionLatencyFailed && !connectionLatencyBusy" class="task-error">{{ t("connectionInfoFailed") }}</span>
-              <button class="link-button" :disabled="connectionLatencyBusy || !connected" @click="measureLatency">{{ t("connectionInfoMeasure") }}</button>
-            </dd>
+            <ConnectionLatencyInfoRows :row="currentLatencyRow" :unsupported="latencyUnsupported" :legacy-text="connectionLatencyBusy ? t('connectionInfoMeasuring') : formatLatency(connectionLatency)" :legacy-failed="connectionLatencyFailed && !connectionLatencyBusy" :can-measure="!connectionLatencyBusy && connected" :phases="connectionTimings" :t="t" @measure="measureLatency" />
           </dl>
           </PopoverContent>
         </Popover>
@@ -9877,6 +9878,7 @@ function flagHintsSource(command: string): string {
                         <p class="shell-surface-header">{{ t("localTerminal.connectionTerminals") }}</p>
                         <button v-for="connection in dockConnections" :key="`conn-${connection.id}`" class="shell-surface-item" @click="openConnectionSurface(connection)">
                           <TerminalIcon class="h-3.5 w-3.5" />{{ connection.name }}
+                          <ConnectionLatencyBadge class="shell-surface-latency" :row="latencyRowFor(connection.id)" :t="t" />
                         </button>
                       </template>
                     </PopoverContent>
@@ -11078,6 +11080,8 @@ function flagHintsSource(command: string): string {
             :tree-root="sftpTree"
             :quick-paths="sideQuickPaths"
             :current-path="currentPath"
+            :connection-label="connectionId ? (connection.name || connectionIdentity) : ''"
+            :latency="currentLatencyRow"
             :t="t"
             @update:tab="setSftpSideTab"
             @update:collapsed="setSftpSideCollapsed"
