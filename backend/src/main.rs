@@ -45,6 +45,7 @@ mod sftp_ext;
 mod sftp_name;
 mod sftp_raw;
 mod sftp_tree;
+mod shared_sftp;
 mod ssh;
 mod ssh_algorithms;
 mod startup_commands;

@@ -14,9 +14,8 @@
 
 use std::sync::Arc;
 
-use russh_sftp::client::SftpSession;
+use crate::shared_sftp::SharedSftp;
 use serde_json::{json, Value};
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::exec;
 use crate::model::normalize_remote_path;
@@ -292,7 +291,7 @@ impl CopyExecutor<'_> {
         }
     }
 
-    async fn sftp(&self) -> Option<Arc<AsyncMutex<SftpSession>>> {
+    async fn sftp(&self) -> Option<Arc<SharedSftp>> {
         match self {
             CopyExecutor::Session(runtime, session_id) => runtime.sftp(session_id).await.ok(),
         }

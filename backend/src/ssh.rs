@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use crate::shared_sftp::SharedSftp;
 use dbx_plugin_sdk::{
     host_client, PluginEmitter, PluginError, UserInputAnswer, UserInputOption, UserInputPrompt,
     HOST_REQUEST_USER_INPUT_FEATURE, HOST_REQUEST_USER_INPUT_METHOD,
@@ -105,6 +106,7 @@ mod transport;
 mod tree_chunk;
 mod tree_download;
 mod tree_fs;
+mod tree_parallel;
 mod upload;
 mod upload_compress;
 mod upload_finish;

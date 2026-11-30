@@ -68,8 +68,8 @@ struct RelayJob {
     /// 扫描阶段跳过的条目（不可读目录、超限文件、非法名），必须进入失败汇总。
     scan_failures: Vec<RelayFailure>,
     total_bytes: u64,
-    source_sftp: Arc<AsyncMutex<SftpSession>>,
-    target_sftp: Arc<AsyncMutex<SftpSession>>,
+    source_sftp: Arc<SharedSftp>,
+    target_sftp: Arc<SharedSftp>,
     cancel: Arc<AtomicBool>,
     emitter: PluginEmitter,
     _permit: OwnedSemaphorePermit,

@@ -1,5 +1,5 @@
 use super::state::DownloadState;
-use super::tree_fs::{discard_tree_current, finalize_tree_current, open_tree_sink};
+use super::tree_fs::{discard_tree_current, finish_tree_file, open_tree_sink};
 use super::*;
 
 impl SshRuntime {
@@ -33,6 +33,8 @@ impl SshRuntime {
         let Some(mut tree) = download.tree else {
             return Err("Download task is not a folder download".to_string());
         };
+        // 压缩树且未回落普通管线：字节已在本地 staging，见下方回放分支。
+        let staged_tree = download.compression == CompressionMode::Gzip && !download.serving_plain;
         loop {
             if tree.current.is_none() {
                 let Some(file) = tree.files.pop_front() else {
@@ -62,16 +64,25 @@ impl SshRuntime {
                         json!({ "taskId": task_id, "offset": offset, "length": 0, "eof": true, "fileName": download.file_name }),
                     );
                 };
-                match open_tree_sink(&tree.root_local, &file.relative).await {
-                    Ok(sink) => {
-                        tree.sink = Some(Arc::new(sink));
-                        tree.current = Some(file);
-                        tree.current_offset = 0;
-                    }
-                    Err(error) => {
-                        tree.failures
-                            .push(json!({ "path": file.relative, "error": error }));
-                        continue;
+                if staged_tree {
+                    // 压缩树：文件已由 prep 解包在 root_local 里，这里只是按
+                    // 偏移回放给调用方记进度——不再开 `.part` 落盘（此前对
+                    // 同一路径再写一遍并改名，撞名后得到 `name (1).ext`
+                    // 副本，磁盘与耗时翻倍）。
+                    tree.current = Some(file);
+                    tree.current_offset = 0;
+                } else {
+                    match open_tree_sink(&tree.root_local, &file.relative).await {
+                        Ok(sink) => {
+                            tree.sink = Some(Arc::new(sink));
+                            tree.current = Some(file);
+                            tree.current_offset = 0;
+                        }
+                        Err(error) => {
+                            tree.failures
+                                .push(json!({ "path": file.relative, "error": error }));
+                            continue;
+                        }
                     }
                 }
             }
@@ -80,7 +91,7 @@ impl SshRuntime {
             if remaining == 0 {
                 // 当前文件收尾：暂存 .part 改名落位（空文件也会在这一步真实
                 // 落地），失败记入汇总且不中断整树。
-                finalize_tree_current(self, &mut tree).await;
+                finish_tree_file(self, &mut tree, staged_tree).await;
                 continue;
             }
             let requested = remaining.min(TRANSFER_CHUNK_SIZE as u64) as usize;
@@ -255,7 +266,7 @@ impl SshRuntime {
             // 文件耗尽即在本调用内收尾（改名落位）：eof 与落位必须同帧，否则
             // eof 后调用方直接 finish，最后一个文件会被记成未传输。
             if tree.current_offset >= file.size {
-                finalize_tree_current(self, &mut tree).await;
+                finish_tree_file(self, &mut tree, staged_tree).await;
             }
             let next_offset = offset + length as u64;
             if !download.autonomous {

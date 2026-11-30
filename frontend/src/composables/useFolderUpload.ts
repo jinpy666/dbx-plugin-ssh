@@ -1,5 +1,5 @@
 import { ref, type Ref } from "vue";
-import { advanceFolderUploadDirectories, buildFolderUploadPlan, createFolderUploadProgress, folderUploadOutcome, settleFolderUploadFile, type FolderUploadProgress } from "../lib/folderUpload";
+import { advanceFolderUploadDirectories, buildFolderUploadPlan, createFolderUploadProgress, folderUploadOutcome, groupDirectoriesByDepth, settleFolderUploadFile, type FolderUploadProgress } from "../lib/folderUpload";
 import { createTarChunkSource, shouldFolderArchive } from "../lib/folderArchive";
 import { runTransfers } from "../lib/transferQueue";
 
@@ -123,20 +123,22 @@ export function useFolderUpload(options: {
       folderUploadProgress.value = { ...progress, currentFile };
     };
     publish();
-    // 逐目录 ensure：集合已去重且父先于子；单目录失败不阻断（文件上传会
+    // 目录按深度分层 ensure：集合已去重，父层先于子层，同层并发（逐个串行
+    // 在高 RTT 链路上每个目录白等一个往返）；单目录失败不阻断（文件上传会
     // 因目录缺失自然失败并计入 failed），创建失败只降级提示。
-    for (const relative of plan.directories) {
-      const remotePath = joinRemote(base, relative);
-      try {
-        // sudo 车道建目录换 sudo/mkdir（参数族同用 path），父目录不可写时
-        // SFTP createDirectory 必失败。
-        const mkdirMethod = sudoUpload() ? "sudo/mkdir" : "sftp/createDirectory";
-        await window.dbxPlugin.invoke(mkdirMethod, { sessionId, path: remotePath });
-      } catch {
-        // 已存在/权限不足等：由后续文件上传结果兜底，这里不中止整批。
-      }
-      progress = advanceFolderUploadDirectories(progress);
-      publish();
+    const mkdirMethod = sudoUpload() ? "sudo/mkdir" : "sftp/createDirectory";
+    for (const batch of groupDirectoriesByDepth(plan.directories)) {
+      await Promise.all(batch.map(async (relative) => {
+        try {
+          // sudo 车道建目录换 sudo/mkdir（参数族同用 path），父目录不可写时
+          // SFTP createDirectory 必失败。
+          await window.dbxPlugin.invoke(mkdirMethod, { sessionId, path: joinRemote(base, relative) });
+        } catch {
+          // 已存在/权限不足等：由后续文件上传结果兜底，这里不中止整批。
+        }
+        progress = advanceFolderUploadDirectories(progress);
+        publish();
+      }));
     }
     let skipped = 0;
     let failed = 0;

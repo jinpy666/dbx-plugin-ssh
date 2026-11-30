@@ -47,6 +47,13 @@ impl SshRuntime {
                 Some(_) => tokio::time::sleep(AUTONOMOUS_TICK).await,
             }
         }
+        // Folder downloads: the sidecar can overlap files over extra SFTP
+        // channels instead of pumping one file chunk by chunk.
+        let parallel_done = match self.run_parallel_tree(task_id, emitter).await {
+            super::tree_parallel::ParallelTree::NotApplicable => false,
+            super::tree_parallel::ParallelTree::Completed => true,
+            super::tree_parallel::ParallelTree::Handled => return,
+        };
         let mut offset = self
             .downloads
             .lock()
@@ -54,6 +61,10 @@ impl SshRuntime {
             .and_then(|downloads| downloads.get(task_id).map(|download| download.next_offset))
             .unwrap_or(0);
         loop {
+            // The parallel runner already moved every byte: go finish.
+            if parallel_done {
+                break;
+            }
             match self.autonomous_gate(task_id) {
                 None => return,
                 Some((_, true)) => {
@@ -111,7 +122,7 @@ impl SshRuntime {
 
     /// `(ready, paused)` of a registered download, `None` once it is gone
     /// from the registry (cancelled, or its session closed).
-    fn autonomous_gate(&self, task_id: &str) -> Option<(bool, bool)> {
+    pub(super) fn autonomous_gate(&self, task_id: &str) -> Option<(bool, bool)> {
         self.downloads
             .lock()
             .ok()?
@@ -123,7 +134,12 @@ impl SshRuntime {
     /// workbench to call `sftp/transfer/cancel`, the cleanup that cancel
     /// performs (temp files, sudo staging) happens here — recorded as a
     /// failure with its cause rather than as a cancellation.
-    async fn fail_autonomous_download(&self, task_id: &str, error: &str, emitter: &PluginEmitter) {
+    pub(super) async fn fail_autonomous_download(
+        &self,
+        task_id: &str,
+        error: &str,
+        emitter: &PluginEmitter,
+    ) {
         let download = self
             .downloads
             .lock()

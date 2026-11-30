@@ -1287,6 +1287,15 @@ optional `multistream: true`，下载启用并发预读窗口——供给第 N �
 （`failedFiles` 内联上限 50 条，完整计数始终随行）。`sftp/transfer/progress` 事件为聚合进度，
 树任务额外携带 `fileCount`/`fileIndex`/`currentFile`。
 
+**并行车道（无协议变更）**：`autonomous: true` 的普通树（非 latin-1、未限速、未走 gzip 暂存）不再由
+单文件分块循环逐文件逐片推进（旧路径每片「重新 open + read + close」三个往返、文件间不重叠，50 ms RTT
+下大文件仅 ~2.3 MB/s、小文件 ~8 个/s），而由 sidecar 在最多 4 条额外 SFTP 通道（占用车道许可，拿不到
+就回退旧路径）上并行：每条通道 4 个文件工作线程，读侧保持滑动窗口，≥ 8 MiB 的文件跨全部通道条带化读取，
+`close` 不等待应答。进度事件形状不变（`fileCount`/`fileIndex`/`currentFile`），暂停/取消照旧在 150 ms 内生效，
+取消后本地根目录整棵清除。**树扫描**按层并发列目录（每批 16 个目录），扫描顺序仍与串行 BFS 一致。
+压缩树（`compression=gzip`）的逐片回放不再对 staging 根做二次落盘（此前同一路径被写第二遍，撞名后产生
+`name (1).ext` 副本并使磁盘用量/耗时翻倍），现在只做进度回放。
+
 语义约定：
 
 - **符号链接与特殊条目默认跳过**（永不跟随，防环），计入 `skippedCount`。
