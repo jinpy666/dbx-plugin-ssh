@@ -18,7 +18,7 @@ import SettingsTransferPane from "./SettingsTransferPane.vue";
 import SettingsTerminalPane from "./SettingsTerminalPane.vue";
 import SettingsSchemePane from "./SettingsSchemePane.vue";
 import TerminalSchemePicker from "./TerminalSchemePicker.vue";
-import TerminalHotkeyEditor from "./TerminalHotkeyEditor.vue";
+import TerminalHotkeyEditor from "./TerminalHotkeyEditor.vue"; import SftpHotkeyEditor from "./SftpHotkeyEditor.vue"; // SFTP 快捷键（#337）自治单例读写
 import HighlightRulesSection from "./HighlightRulesSection.vue";
 import QuickCommandsSection from "./QuickCommandsSection.vue";
 import { HIGHLIGHT_RULES_LIMIT, type HighlightDisplayMode, type HighlightRuleView } from "../lib/keywordHighlight";
@@ -1715,7 +1715,7 @@ defineExpose({ consumeInlineEsc, setDownloadDirDraft, setDownloadUseDefaultDraft
             <h3 class="settings-section-title">{{ t("terminalHotkeys.sectionTitle") }}</h3>
             <p class="muted settings-note">{{ t("terminalHotkeys.hint") }}</p>
             <TerminalHotkeyEditor :bindings="terminalHotkeys" :apple-platform="applePlatform" :t="t" @update="updateHotkeys" />
-            <p class="muted settings-note">{{ t("settingsHotkeys.sftpNote") }}</p>
+            <SftpHotkeyEditor :t="t" />
             </div>
 
           <div v-show="settingsCategory === 'security'" class="settings-pane">

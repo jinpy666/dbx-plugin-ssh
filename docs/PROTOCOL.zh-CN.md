@@ -316,7 +316,10 @@ sidecar 方法提供）。
 
 - 存储：复用 `local/preferences/*` 白名单键 `startup_commands`（`<plugin_data_dir>/preferences.json`），按 connectionId 分桶：`{ <connectionId>: { enabled: bool（默认 false）, commands: [{ command: string（≤4KiB，结尾 CR/LF 剥离）, delayMs: u64（0..=30000，缺省 300）, enabled: bool（默认 true） }] } }`；每连接最多 20 条、最多 512 个连接桶，桶/行级非法形状丢弃不报错（整体非对象由 set 报错）。前端「设置 → 终端 → 启动命令」列表编辑（增删/排序/启停/延迟毫秒，开关默认关），改动对之后新开的会话生效（`open_session` 时读取）。
 - 执行：shell 起来后 spawn 一次性顺序注入器；每条命令先等 `delayMs`（首条等待同时覆盖 shell 提示符就绪），再写入 `command + "\r"`；会话关闭（输入通道断开）注入即停。命令可能含敏感串——**永不进日志、审计或事件**。
-- 事件 `ssh/startup`：注入结束发一次 `{ sessionId, count, completed }`（`count` 为计划条数；`completed: false` 表示会话中途关闭、序列未走完），**不带任何命令内容**。
+- 连接表单字段 `startup_commands`（issue #343；manifest 字段，binding `config`，textarea，默认空串，SSH 高级项，七语齐备；0.7.18 起）：每行一条命令，空行忽略，最多 20 条、单条 ≤4KiB，每条前默认等 300ms；**含控制字符（ESC/Ctrl-C/NUL/DEL，Tab 除外）的行整行丢弃**，避免粘贴内容驱动 PTY 做「键入命令+回车」之外的事。与偏好列表叠加顺序：**表单字段在前、偏好列表在后**（偏好列表可在表单设定的目录基础上继续）。内容明文存于连接配置且会回显在终端，表单描述已警告勿放密码。
+- 执行时机：`open_session` 每次新建 PTY 都执行——含**重连、复制会话、工作台重开**（与 `remote_command` 同口径，属预期）；附着到已在运行的会话（replay）不重放。`remote_command` 非空或 `spawnCommand` 会话一律跳过。
+- 只读连接闸：`read_only` 连接上**两个来源的启动命令一律不键入**（与 0.7.17 起 MCP 在只读连接上禁止 `ssh_exec`/`ssh_terminal_input` 同口径——自动键入即命令注入，不依赖命令分类器以免重开重定向/进程替换穿透）。非只读连接不额外过滤（用户自己的配置）。此为对既有偏好列表行为的收紧。
+- 事件 `ssh/startup`：注入结束发一次 `{ sessionId, count, completed, skipped }`（`count` 为实际键入条数；`completed: false` 表示会话中途关闭、序列未走完；`skipped` 为被控制字符规则/条数上限/只读闸丢弃的条数），**不带任何命令内容**。
 
 ## Quick Sudo 远程执行
 

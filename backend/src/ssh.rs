@@ -54,6 +54,7 @@ use crate::sftp_raw;
 use crate::sftp_tree;
 use crate::ssh_algorithms;
 use crate::startup_commands;
+use crate::startup_form;
 use crate::sudo_download;
 use crate::sudo_profiles;
 use crate::transfer_compress::{self, CompressionMode};

@@ -49,6 +49,7 @@ mod shared_sftp;
 mod ssh;
 mod ssh_algorithms;
 mod startup_commands;
+mod startup_form;
 mod sudo_allowlist;
 mod sudo_download;
 mod sudo_fs;

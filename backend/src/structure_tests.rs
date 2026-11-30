@@ -27,7 +27,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // -300：ssh_multi_exec 移出 MCP 工具面——工具目录/dispatch/handler、
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
-    ("mcp.rs", 8971),
+    ("mcp.rs", 8972),
     ("exec.rs", 4777),
     ("connection_import.rs", 4545),
     // 纯搬移的结果，总量未增、只是换了位置：
@@ -38,7 +38,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // ssh/tests.rs 是测试文件，按测试预算（1,200）登记。
     // +16：relay 历史隔离（上传/下载历史不得混入 relay 行）回归用例。
     ("ssh/tests.rs", 4561),
-    ("model.rs", 3537),
+    ("model.rs", 3560),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
@@ -62,7 +62,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
     ("sudo_profiles.rs", 968),
-    ("ssh/open_session.rs", 883),
+    ("ssh/open_session.rs", 892),
     ("docker/rpc.rs", 881),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),

@@ -271,7 +271,15 @@ impl SshRuntime {
         // PROTOCOL.zh-CN.md). The event reports only the count and completion:
         // command contents can carry secrets and never reach logs or events.
         if spawn_exec.is_none() && startup_commands::executes_for(&connection.remote_command) {
-            let plan = startup_commands::load_plan(&self.data_dir, &connection.id);
+            // Form field (#343) first, then the workbench list; read-only
+            // connections only ever type provably read-only commands.
+            let outcome = startup_form::build_plan(
+                &connection.startup_commands,
+                startup_commands::load_plan(&self.data_dir, &connection.id),
+                connection.read_only,
+            );
+            let startup_skipped = outcome.skipped;
+            let plan = outcome.commands;
             if !plan.is_empty() {
                 let terminal_tx = entry.terminal_tx.clone();
                 let startup_emitter = emitter.clone();
@@ -294,6 +302,7 @@ impl SshRuntime {
                             "sessionId": startup_session_id,
                             "count": startup_count,
                             "completed": completed,
+                            "skipped": startup_skipped,
                         }),
                     );
                 });
