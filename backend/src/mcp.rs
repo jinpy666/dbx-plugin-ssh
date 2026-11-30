@@ -4,7 +4,6 @@
 //! parameters with a per-process connection pool.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -31,7 +30,6 @@ use crate::mcp_safety::{self, CommandRisk};
 use crate::model::{
     normalize_remote_path, AuthenticationMethod, JumpHost, StoredConnection, SudoSource,
 };
-use crate::multi_exec;
 use crate::preferences;
 use crate::sftp_name;
 use crate::sftp_raw;
@@ -376,7 +374,7 @@ pub fn scope_allows(scope: &[String], id: &str, name: Option<&str>, host: &str) 
 /// its scope contract is "local tool" (issue #246 read-only gate only).
 fn is_confirm_gated_tool(name: &str) -> bool {
     (is_write_tool(name) && name != "ssh_remove_known_host")
-        || matches!(name, "ssh_exec" | "ssh_multi_exec" | "ssh_terminal_input")
+        || matches!(name, "ssh_exec" | "ssh_terminal_input")
 }
 
 /// Tools whose resolved target must sit inside a non-empty
@@ -1648,7 +1646,6 @@ impl McpState {
                     }
                     "ssh_run_bg" => self.ssh_run_bg_tool(arguments).await,
                     "ssh_terminal_input" => self.ssh_terminal_input_tool(arguments).await,
-                    "ssh_multi_exec" => self.ssh_multi_exec_tool(arguments).await,
                     "ssh_task_status" => self.ssh_task_status_tool(arguments).await,
                     other => self.sftp_tool(other, arguments).await,
                 };
@@ -2078,190 +2075,6 @@ impl McpState {
                     .await
             }
             agent_terminal::RoutingDecision::Deny(reason) => Err(reason.to_string()),
-        }
-    }
-
-    /// `ssh_multi_exec` (IMPL_PLAN_NETCATTY A2-T4): aggregate execution
-    /// across several saved connections on the hidden channel (never routes
-    /// through the visible terminal or agentTerminalMode). Targets are
-    /// resolved and scope-gated up front (any out-of-scope target refuses
-    /// the whole call); per-target gates share the call's
-    /// `confirmDestructive`. Sequential mode honors `stopOnError`.
-    async fn ssh_multi_exec_tool(&self, arguments: &Value) -> Result<Value, String> {
-        // Enumerate every missing required parameter in one error (round 6):
-        // an absent targets/command pair is reported together so the caller
-        // does not burn one round per gap. Wrong-typed values fall through to
-        // the precise per-parameter errors below.
-        missing_required(arguments, &["targets", "command"])?;
-        let command = required_str(arguments, "command")?;
-        let targets = arguments
-            .get("targets")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                "targets must be an array of 1-10 connection references \
-                 (connectionId or connectionName strings)"
-                    .to_string()
-            })?
-            .iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_string)
-                    .filter(|text| !text.is_empty())
-                    .ok_or_else(|| "targets must be non-empty strings".to_string())
-            })
-            .collect::<Result<Vec<String>, String>>()?;
-        let parallel = multi_exec::normalize_targets(&targets)?;
-        let mode = arguments
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("parallel");
-        let sequential = match mode {
-            "parallel" => false,
-            "sequential" => true,
-            other => {
-                return Err(format!(
-                    "mode must be \"parallel\" or \"sequential\"; got '{other}'"
-                ))
-            }
-        };
-        let stop_on_error = arg_bool(arguments, "stopOnError")?.unwrap_or(false);
-        let timeout_secs =
-            arg_u64(arguments, "timeoutSecs")?.map(|secs| Duration::from_secs(secs.clamp(5, 300)));
-        let confirm_destructive = arg_bool(arguments, "confirmDestructive")?.unwrap_or(false);
-        let read_only = self.connection_is_read_only(arguments).await;
-        // Per-target gates are arguments-only (command text), so they run
-        // once here and apply to every dial; the per-connection read-only
-        // flag is enforced per dial in `multi_exec_one`. No sudo allowlist
-        // lookup: `command_gate` refuses `sudo …` outright (escalation goes
-        // through single-target `ssh_exec_sudo`).
-        multi_exec::command_gate(command, read_only, confirm_destructive)?;
-
-        // Resolve every raw selector into its registry identity up front so
-        // an unknown/ambiguous reference refuses the whole call before any
-        // dial (IMPL_PLAN §1.1: 全量归一化 + 作用域门在执行前)。§1.3 作用域：
-        // 任一目标越界整体拒绝。
-        let scope = self.effective_scope();
-        let mut targets_resolved: Vec<multi_exec::TargetRef> = Vec::with_capacity(parallel.len());
-        for raw in &parallel {
-            let mut selector = json!({ "connectionId": raw });
-            let resolved = match self.registered_connection_by_ref(&selector).await? {
-                Some(stored) => stored,
-                None => {
-                    selector = json!({ "connectionName": raw });
-                    self.registered_connection_by_ref(&selector)
-                        .await?
-                        .ok_or_else(|| format!("No saved connection matched '{raw}'"))?
-                }
-            };
-            if scope.is_active()
-                && !scope.allows(&resolved.id, resolved.name.as_deref(), &resolved.host)
-            {
-                return Err(format!(
-                    "Connection '{}' ({} / {}) is outside this MCP server's connectionScope; \
-                     remove it from targets or ask the operator to widen the scope",
-                    resolved.id, resolved.host, resolved.username
-                ));
-            }
-            let payload = json!({
-                "id": resolved.id,
-                "host": resolved.host,
-                "port": resolved.port,
-                "username": resolved.username,
-            });
-            match multi_exec::target_from_connection(raw, &payload) {
-                Some(target) => targets_resolved.push(target),
-                None => return Err(format!("Connection '{raw}' registry entry is malformed")),
-            }
-        }
-
-        let mut results: Vec<Value> = Vec::with_capacity(targets_resolved.len());
-        if sequential {
-            for target in &targets_resolved {
-                let row = self.multi_exec_one(target, command, timeout_secs).await;
-                let failed = row.get("ok").and_then(Value::as_bool) != Some(true);
-                results.push(row);
-                if failed && stop_on_error {
-                    break;
-                }
-            }
-        } else {
-            let mut runs = Vec::with_capacity(targets_resolved.len());
-            for target in &targets_resolved {
-                runs.push(self.multi_exec_one(target, command, timeout_secs));
-            }
-            // join! 的参数个数是静态的，动态 1–10 路扇出用递归 helper。
-            let rows = join_all(runs).await;
-            for row in rows {
-                results.push(row);
-            }
-        }
-        let sent = results
-            .iter()
-            .filter(|row| row.get("ok").and_then(Value::as_bool) == Some(true))
-            .count();
-        let failed = results.len() - sent;
-        Ok(json!({
-            "ok": failed == 0,
-            "sent": sent,
-            "failed": failed,
-            "results": results,
-        }))
-    }
-
-    /// One target row of `ssh_multi_exec`: resolves the saved connection
-    /// (already normalized by `normalize_targets`), dials through the shared
-    /// pool, and runs the command on the hidden channel. Failures become an
-    /// `ok: false` row instead of failing the aggregate call.
-    async fn multi_exec_one(
-        &self,
-        target: &multi_exec::TargetRef,
-        command: &str,
-        timeout_secs: Option<Duration>,
-    ) -> Value {
-        let arguments = json!({ "connectionId": target.connection_id });
-        let result: Result<Value, String> = async {
-            let stored = self
-                .registered_connection_by_ref(&arguments)
-                .await?
-                .ok_or("Connection is no longer registered")?;
-            if stored.read_only {
-                return Err("Connection is read-only".to_string());
-            }
-            let set_env = stored.set_env.clone();
-            let connection = self.connection(&arguments).await?;
-            let outcome = exec::exec_plain(
-                &connection,
-                command,
-                timeout_secs.unwrap_or(exec::PLAIN_EXEC_TIMEOUT),
-                &set_env,
-            )
-            .await?;
-            Ok(json!({ "output": outcome.output, "exitCode": outcome.exit_code }))
-        }
-        .await;
-        match result {
-            Ok(outcome) => json!({
-                "target": target.raw,
-                "connectionId": target.connection_id,
-                "host": target.host,
-                "port": target.port,
-                "username": target.username,
-                "ok": true,
-                "output": outcome["output"],
-                "exitCode": outcome["exitCode"],
-            }),
-            Err(error) => json!({
-                "target": target.raw,
-                "connectionId": target.connection_id,
-                "host": target.host,
-                "port": target.port,
-                "username": target.username,
-                "ok": false,
-                "output": "",
-                "exitCode": Value::Null,
-                "error": error,
-            }),
         }
     }
 
@@ -3459,7 +3272,6 @@ pub(crate) fn arg_bool(arguments: &Value, key: &str) -> Result<Option<bool>, Str
 pub const TOOL_NAMES: &[&str] = &[
     "ssh_exec",
     "ssh_exec_sudo",
-    "ssh_multi_exec",
     "ssh_terminal_input",
     "ssh_run_bg",
     "ssh_task_status",
@@ -3481,9 +3293,16 @@ fn is_known_tool(name: &str) -> bool {
 
 /// Actionable error for an unregistered tool name: a separator/case
 /// variant (`sftp-listdir`, `SSH_EXEC`) suggests the exact registered
-/// name, and every miss points at the discovery surface.
+/// name, and every miss points at the discovery surface. `ssh_multi_exec`
+/// keeps a dedicated redirect for agents carrying an older prompt.
 fn unknown_tool_message(name: &str) -> String {
     let compact = |text: &str| text.to_ascii_lowercase().replace(['-', '_', ' '], "");
+    if compact(name) == "sshmultiexec" {
+        return "Unknown tool: 'ssh_multi_exec'. It is no longer on the MCP tool surface \
+                (multi-host batch execution lives in the DBX workbench); run ssh_exec once \
+                per connection in parallel instead. Use tools/list to list the available tools."
+            .to_string();
+    }
     let query = compact(name);
     let mut suggestion = None;
     for tool in TOOL_NAMES {
@@ -3499,49 +3318,12 @@ fn unknown_tool_message(name: &str) -> String {
     format!(
         "Unknown tool: '{name}'. {}Use tools/list to list the {} available tools \
          (ssh_exec, ssh_exec_sudo, ssh_run_bg, ssh_task_status, \
-         ssh_terminal_input, ssh_multi_exec, sftp_*, ...).",
+         ssh_terminal_input, sftp_*, ...).",
         suggestion
             .map(|tool| format!("Did you mean '{tool}'? "))
             .unwrap_or_default(),
         TOOL_NAMES.len(),
     )
-}
-
-/// Runs a dynamically sized batch of futures concurrently and returns all
-/// outputs in input order. `tokio::join!` arities are static, so this small
-/// divide-and-conquer helper covers `ssh_multi_exec`'s dynamic 1-10 fan-out
-/// without pulling in the `futures` crate: halves recurse (depth ≤4 for 10
-/// targets) until each leaf is a static-arity `join!`. The previous single
-/// sweep awaited each slot to completion inside the loop — sequential
-/// execution wearing a concurrent signature; 10 targets × a 300s timeout
-/// serialized to up to 3000s.
-async fn join_all<F, T>(mut futures: Vec<F>) -> Vec<T>
-where
-    F: Future<Output = T> + Send,
-    T: Send,
-{
-    match futures.len() {
-        0 => Vec::new(),
-        1 => {
-            let mut iter = futures;
-            vec![iter.pop().expect("len 1").await]
-        }
-        2 => {
-            let mut iter = futures;
-            let second = iter.pop().expect("len 2");
-            let first = iter.pop().expect("len 2");
-            let (first_output, second_output) = tokio::join!(first, second);
-            vec![first_output, second_output]
-        }
-        len => {
-            let second = futures.split_off(len / 2);
-            // 递归分支经 Box::pin 间接化：async fn 直接自递归的 future 大小
-            // 无界，编译期即拒绝。
-            let (first_outputs, second_outputs) =
-                tokio::join!(Box::pin(join_all(futures)), Box::pin(join_all(second)));
-            first_outputs.into_iter().chain(second_outputs).collect()
-        }
-    }
 }
 
 fn sftp_error(error: russh_sftp::client::error::Error) -> String {
@@ -4449,7 +4231,6 @@ fn tool_annotations(name: &str) -> Value {
     const DESTRUCTIVE: &[&str] = &[
         "ssh_exec",
         "ssh_exec_sudo",
-        "ssh_multi_exec",
         "ssh_terminal_input",
         "ssh_run_bg",
         "ssh_remove_known_host",
@@ -4481,7 +4262,6 @@ fn tool_title(name: &str) -> Option<&'static str> {
     Some(match name {
         "ssh_exec" => "Run SSH command",
         "ssh_exec_sudo" => "Run SSH command with sudo",
-        "ssh_multi_exec" => "Run SSH command on several connections",
         "ssh_terminal_input" => "Inject terminal input",
         "ssh_run_bg" => "Start background SSH task",
         "ssh_task_status" => "Poll background SSH task",
@@ -4530,24 +4310,6 @@ pub fn tool_definitions() -> Value {
                 ]),
                 "required": ["command"],
                 "anyOf": connection_selector_requirements(),
-            },
-        },
-        {
-            "name": "ssh_multi_exec",
-            "description": "Run one command on several saved connections and collect per-target results (hidden channel; never a visible terminal). targets: 1-10 connection references (connectionId or connectionName), deduplicated in order. mode: parallel (default) or sequential; stopOnError (sequential only) stops at the first failure. confirmDestructive: true covers catastrophic commands on every target; sudo is NOT available here - use single-target ssh_exec_sudo for escalation. Per target: read-only connections are refused (each target is gated independently); the host may abandon the wait after ~15s while commands keep running - for anything slow use ssh_run_bg.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "targets": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 10,
-                                 "description": "Connection references (connectionId or connectionName); deduplicated preserving order" },
-                    "command": { "type": "string", "description": "Shell command to run on every target" },
-                    "mode": { "type": "string", "enum": ["parallel", "sequential"],
-                              "description": "parallel (default) runs all targets concurrently; sequential walks them in order" },
-                    "stopOnError": { "type": "boolean", "description": "Sequential mode only: stop before the next target once one fails (default false)" },
-                    "timeoutSecs": { "type": "integer", "description": "Plugin-side wait cap per target (5-300)" },
-                    "confirmDestructive": { "type": "boolean", "description": "Set true to allow a command recognized as catastrophic on all targets" },
-                },
-                "required": ["targets", "command"],
             },
         },
         {
@@ -4728,9 +4490,9 @@ mod tests {
     /// 把工具目录重新拼装成自己的文本再返回，两次序列化不是同一结果（实测
     /// 桥文本 ≈ raw × 0.9：#203 前单轮实测 99,909 → 90,114，桥比率 0.902）。
     ///
-    /// **实测值与断言口径**：#203 描述瘦身二轮后实测 raw JSON = 43,842 字符
-    /// （43,866 字节），估算桥文本 ≈ 39.5k。断言 50_000 = raw 上限，对应
-    /// 桥文本 ≤ ≈45k，仍低于 **Claude Code ≈50,000 字符落盘线**
+    /// **实测值与断言口径**：`ssh_multi_exec` 移出 MCP 面后实测 raw JSON =
+    /// 45,676 字符（45,700 字节），估算桥文本 ≈ 41.2k。断言 50_000 = raw 上限，
+    /// 对应桥文本 ≤ ≈45k，仍低于 **Claude Code ≈50,000 字符落盘线**
     /// （persistenceThresholdCeiling，实测客户端中最严；Qoder CLI ≈75,000）——
     /// 即断言内即可保证 Claude Code 不落盘。#172 时代的 100k 预算只是防回归，
     /// 不是客户端无落盘判据——当时 33 个工具实测 90k 桥文本在两个实测客户端
@@ -4750,10 +4512,16 @@ mod tests {
     fn tool_definitions_stay_under_budget() {
         let serialized = tool_definitions().to_string();
         let chars = serialized.chars().count();
+        // 文档口径（PROTOCOL「尺寸实测」）以此输出为准：
+        // cargo test tool_definitions_stay_under_budget -- --nocapture
+        println!(
+            "tools/list raw JSON: {chars} chars / {} bytes",
+            serialized.len()
+        );
         assert!(
             chars <= 50_000,
-            "tools/list raw JSON is {chars} chars (budget 50_000; measured 43_842 after \
-             the #203 description slim-down); at the ~0.9 bridge ratio that keeps the \
+            "tools/list raw JSON is {chars} chars (budget 50_000; measured 45_676 after \
+             ssh_multi_exec left the MCP face); at the ~0.9 bridge ratio that keeps the \
              host dbx_plugin_tools text under ~45k, inside Claude Code's ~50k \
              persistence line. Trim the fattest descriptions in \
              connection_properties/tool_definitions or reconsider whether the new \
@@ -4823,7 +4591,6 @@ mod tests {
             "ssh_exec",
             "ssh_exec_sudo",
             "ssh_run_bg",
-            "ssh_multi_exec",
             "ssh_terminal_input",
             "sftp_write_file",
             "sftp_upload",
@@ -4966,7 +4733,6 @@ mod tests {
         for name in [
             "ssh_exec",
             "ssh_exec_sudo",
-            "ssh_multi_exec",
             "ssh_terminal_input",
             "ssh_run_bg",
             "ssh_remove_known_host",
@@ -4989,7 +4755,7 @@ mod tests {
         let tools = definitions.as_array().unwrap();
         assert_eq!(
             tools.len(),
-            16,
+            15,
             "tool count changed; revisit annotation sets"
         );
         for tool in tools {
@@ -5026,7 +4792,7 @@ mod tests {
         ];
         // Remote writes that are NOT blocked wholesale: gated per-call by the
         // command-text gates / control-sequence gate instead.
-        const COMMAND_GATED: &[&str] = &["ssh_exec", "ssh_multi_exec", "ssh_terminal_input"];
+        const COMMAND_GATED: &[&str] = &["ssh_exec", "ssh_terminal_input"];
         // Provably read-only (annotations READ_ONLY set).
         const SAFE: &[&str] = &[
             "ssh_list_connections",
@@ -5181,38 +4947,6 @@ mod tests {
         assert_eq!(code, None);
         assert_eq!(alive, None);
         assert_eq!(tail, "");
-    }
-
-    #[tokio::test]
-    async fn join_all_runs_its_futures_concurrently() {
-        // 确定性并发探针：f1 轮询门闩直到 f2 置位。串行执行下 f1 的 100 次
-        // 1ms 轮询全空转、返回 0；真并发下 f2 先完成置位、f1 返回 1。
-        let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        // 两个 async block 类型不同，统一装箱成 trait object 才能进同一个 Vec。
-        let first: std::pin::Pin<Box<dyn Future<Output = i32> + Send>> = Box::pin({
-            let gate = gate.clone();
-            async move {
-                for _ in 0..100 {
-                    if gate.load(std::sync::atomic::Ordering::SeqCst) {
-                        return 1;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-                }
-                0
-            }
-        });
-        let second: std::pin::Pin<Box<dyn Future<Output = i32> + Send>> = Box::pin(async move {
-            gate.store(true, std::sync::atomic::Ordering::SeqCst);
-            2
-        });
-        assert_eq!(join_all(vec![first, second]).await, vec![1, 2]);
-    }
-
-    #[tokio::test]
-    async fn join_all_preserves_input_order_across_recursion() {
-        // 二分递归路径（>2 元）：输出顺序必须仍与输入下标一致。
-        let futures: Vec<_> = (0..7).map(|value| async move { value * 10 }).collect();
-        assert_eq!(join_all(futures).await, vec![0, 10, 20, 30, 40, 50, 60]);
     }
 
     #[tokio::test]
@@ -5849,7 +5583,6 @@ mod tests {
             "ssh_exec_sudo",
             "ssh_run_bg",
             "ssh_terminal_input",
-            "ssh_multi_exec",
             "ssh_task_status",
             "ssh_close",
             "ssh_list_known_hosts",
@@ -6124,20 +5857,6 @@ mod tests {
     #[tokio::test]
     async fn missing_required_errors_enumerate_every_gap() {
         let state = state();
-        // ssh_multi_exec: both gaps named in one error, schema required order.
-        let message = multi_exec_error(&state, json!({})).await;
-        assert!(message.contains("Missing required parameters"), "{message}");
-        assert!(
-            message.contains("targets") && message.contains("command"),
-            "{message}"
-        );
-
-        // Only one gap → only that one named (the other was supplied).
-        let message = multi_exec_error(&state, json!({ "targets": ["conn-1"] })).await;
-        assert_eq!(message, "Missing required parameters: command", "{message}");
-        let message = multi_exec_error(&state, json!({ "command": "uptime" })).await;
-        assert_eq!(message, "Missing required parameters: targets", "{message}");
-
         // sftp_upload / sftp_download: both paths enumerated together.
         for name in ["sftp_upload", "sftp_download"] {
             let message = tool_error(&state, name, json!({})).await;
@@ -6151,42 +5870,30 @@ mod tests {
             );
         }
 
-        // Present-but-wrong-typed stays a per-parameter error (smoke pins the
-        // array case too): enumeration must not mislabel it as missing. Note
-        // `{"targets": "conn-1"}` alone still enumerates command — command is
-        // genuinely absent there.
-        let message =
-            multi_exec_error(&state, json!({ "targets": "conn-1", "command": "uptime" })).await;
-        assert!(message.contains("targets must be an array"), "{message}");
-        // Null counts as absent (JSON's explicit "no value").
-        let message =
-            multi_exec_error(&state, json!({ "targets": ["conn-1"], "command": null })).await;
-        assert_eq!(message, "Missing required parameters: command", "{message}");
-    }
+        // Only one gap → only that one named (the other was supplied).
+        let message = tool_error(
+            &state,
+            "sftp_upload",
+            json!({ "localPath": "/tmp/in", "remotePath": null }),
+        )
+        .await;
+        assert_eq!(
+            message, "Missing required parameters: remotePath",
+            "{message}"
+        );
 
-    async fn multi_exec_error(state: &McpState, arguments: Value) -> String {
-        tool_error(state, "ssh_multi_exec", arguments).await
-    }
-
-    /// Round 7 (§3.3 live coverage input): the `mode` enum is case-sensitive
-    /// by design — invalid and wrong-case values must fail fast with the
-    /// full legal value list (matching the schema enum) before any dial or
-    /// saved-connection resolution, so the refusal has no side effects.
-    #[tokio::test]
-    async fn multi_exec_mode_enum_rejects_invalid_and_wrong_case() {
-        let state = state();
-        for mode in ["wrong", "PARALLEL", "Sequential"] {
-            let message = multi_exec_error(
-                &state,
-                json!({ "targets": ["conn-1"], "command": "echo probe", "mode": mode }),
-            )
-            .await;
-            assert!(
-                message.contains(r#"mode must be "parallel" or "sequential""#)
-                    && message.contains(mode),
-                "mode {mode}: {message}"
-            );
-        }
+        // Present-but-wrong-typed stays a per-parameter error: enumeration
+        // must not mislabel it as missing.
+        let message = tool_error(
+            &state,
+            "sftp_upload",
+            json!({ "localPath": 42, "remotePath": "/tmp/out" }),
+        )
+        .await;
+        assert!(
+            message.contains("localPath") && message.contains("non-empty string"),
+            "{message}"
+        );
     }
 
     async fn tool_error(state: &McpState, name: &str, arguments: Value) -> String {
@@ -7961,6 +7668,16 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("Did you mean 'ssh_exec'?"), "{error}");
+        // 已移出 MCP 面的工具保留专用迁移提示（旧提示词的 agent 不至于空转）。
+        let error = state
+            .call_tool("ssh_multi_exec", &json!({}), None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.contains("no longer on the MCP tool surface")
+                && error.contains("ssh_exec once per connection"),
+            "{error}"
+        );
         // 完全无关的名字指向 tools/list。
         let error = state
             .call_tool("database_query", &json!({}), None)
@@ -8071,23 +7788,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("timeoutSecs must be an integer"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn multi_exec_rejects_non_array_targets_with_guidance() {
-        let state = state();
-        let error = state
-            .call_tool(
-                "ssh_multi_exec",
-                &json!({ "targets": "conn-1", "command": "uptime" }),
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            error.contains("targets must be an array") && error.contains("connectionId"),
-            "{error}"
-        );
     }
 
     #[tokio::test]

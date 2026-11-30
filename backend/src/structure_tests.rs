@@ -24,7 +24,10 @@ const MAX_TEST_LINES: usize = 1_200;
 /// 迁移期白名单：相对 `backend/src` 的路径 → 当前允许的行数。
 const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +3：只读工具幂等用例关闭 live app bridge，消除外部连接列表漂移。
-    ("mcp.rs", 9271),
+    // -300：ssh_multi_exec 移出 MCP 工具面——工具目录/dispatch/handler、
+    // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
+    // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
+    ("mcp.rs", 8971),
     ("exec.rs", 4777),
     ("connection_import.rs", 4545),
     // 纯搬移的结果，总量未增、只是换了位置：

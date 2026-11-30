@@ -72,7 +72,7 @@ More screenshots live in the [showcase page](docs/MEDIA.en.md).
 
 ## MCP automation
 
-The plugin ships 16 MCP tools — remote commands, sudo elevation, multi-exec, terminal
+The plugin ships 15 MCP tools — remote commands, sudo elevation, terminal
 input, background tasks, known-hosts management, connection listing, and SFTP files —
 so AI coding agents (ZCode, Claude, or any MCP
 client) can operate your servers inside your permission boundaries. Two ways to connect:
@@ -111,7 +111,7 @@ DBX_SSH_MCP_READ_ONLY=1 dbx-plugin-ssh --mcp
 | --- | --- |
 | Remote inspection | `ssh_exec`, `ssh_list_connections`, `sftp_list_dir`, `sftp_stat` |
 | Privileged work | `ssh_exec_sudo` (auto-answers TOTP) |
-| Multi-exec | `ssh_multi_exec` (up to 10 saved connections, parallel or sequential) |
+| Multi-exec | Workbench "Batch command" `ssh/multi-exec` (up to 10 saved connections, parallel or sequential; not part of the MCP tool surface) |
 | Long-running jobs | `ssh_run_bg` + `ssh_task_status` (survive disconnects and new sessions) |
 | File transfer | `sftp_upload` / `sftp_download` / `sftp_read_file` / `sftp_write_file` |
 | Terminal input | `ssh_terminal_input` (answer prompts, Ctrl+C; output is not collected) |

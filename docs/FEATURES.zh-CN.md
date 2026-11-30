@@ -344,8 +344,8 @@ POSIX `sh`、`base64`、`wc`、`head`、`tr`（distroless 容器不可用）；�
 
 - 两种接入：DBX MCP 桥（推荐，凭据由宿主按连接注入）或独立 stdio
   （`dbx-plugin-ssh --mcp`）。
-- 工具面 **16 个**：`ssh_exec`、`ssh_exec_sudo`、`ssh_multi_exec`、
-  `ssh_terminal_input`、`ssh_run_bg`、`ssh_task_status`、`ssh_close`、
+- 工具面 **15 个**：`ssh_exec`、`ssh_exec_sudo`、`ssh_terminal_input`、
+  `ssh_run_bg`、`ssh_task_status`、`ssh_close`、
   `ssh_list_known_hosts`、`ssh_list_connections`、`ssh_remove_known_host`、
   `sftp_list_dir`、`sftp_stat`、`sftp_upload`、`sftp_download`、`sftp_read_file`、
   `sftp_write_file`。
@@ -356,8 +356,8 @@ POSIX `sh`、`base64`、`wc`、`head`、`tr`（distroless 容器不可用）；�
 - 运维级只读开关：`DBX_SSH_MCP_READ_ONLY=1` 让整个进程强制只读。
 
 **限制**：MCP 工具面刻意小于工作台 RPC 面（会话/面板类方法不暴露）；桥模式在
-旧宿主上不可见；独立 stdio 模式的未知主机走 TOFU；`README.md` 写的「31 个工具」
-是过期数字，实际是 16 个。
+旧宿主上不可见；独立 stdio 模式的未知主机走 TOFU；`tools/list` 的 15 个
+即全部 MCP 工具。
 
 ### 调度任务
 
@@ -417,8 +417,7 @@ RDP 协议标注为 experimental。
    `listConnections` 的 `groupId`，缺失时平铺。
 10. **Docker 面板依赖目标机 CLI**（docker/podman），不直连 daemon；Windows 字段
     较少；动作是固定白名单。
-11. **MCP 只有 16 个工具**，工作台 RPC 不全部暴露；桥模式需要宿主 grant；
-    `README.md` 的「31 个」已过期。
+11. **MCP 只有 15 个工具**，工作台 RPC 不全部暴露；桥模式需要宿主 grant。
 12. **AI 需要宿主能力**：`capabilities.ai` 缺失时入口降级；插件不存密钥；
     失败修复默认开（会采集失败命令输出），介意隐私需手动关闭。
 13. **补全的 `fig` 与 `fig-safe` 本版本等价**；动态候选只来自已加载的 SFTP 目录；

@@ -1,7 +1,7 @@
 # SSH MCP Guide
 
-The plugin exposes 16 SSH/SFTP MCP tools to MCP clients (ZCode, Claude, or any
-AI agent): remote commands, sudo elevation, multi-exec, terminal input, background
+The plugin exposes 15 SSH/SFTP MCP tools to MCP clients (ZCode, Claude, or any
+AI agent): remote commands, sudo elevation, terminal input, background
 tasks, file transfer, and host/connection management. Two ways to connect. Protocol
 details and the full safety model
 live in the [SSH MCP reference](MCP.zh-CN.md).
@@ -84,7 +84,7 @@ ZCode example — register in the user-level `~/.zcode/cli/config.json`
 
 Notes:
 
-- `tools/list` returns all 16 tools; no DBX required.
+- `tools/list` returns all 15 tools; no DBX required.
 - This mode has no DBX connection store, so credentials travel inline per call
   (`host`/`username`/`password` or `privateKeyPath`, plus jump-chain and
   Quick Sudo orchestration fields).
@@ -118,7 +118,7 @@ credential exposure footprint:
 3. **Inline credentials** (last resort): credentials enter tool arguments and
    the LLM context; use only in trusted local sessions.
 
-## Tool catalog (16 tools)
+## Tool catalog (15 tools)
 
 ### Remote execution
 
@@ -126,7 +126,6 @@ credential exposure footprint:
 | --- | --- |
 | `ssh_exec` | Non-interactive remote command; read-only connections allow whitelisted inspection commands; use `ssh_run_bg` for anything longer than ~10s |
 | `ssh_exec_sudo` | Privileged execution with automatic password injection and TOTP/2FA answering |
-| `ssh_multi_exec` | Run one command on up to 10 saved connections (parallel or sequential) |
 | `ssh_run_bg` | Start a long command detached (nohup); returns `taskId`/`logPath` immediately |
 | `ssh_task_status` | Poll a background task: state, exit code, output tail |
 | `ssh_terminal_input` | Inject interactive input (prompt answers, Ctrl+C) into the open DBX terminal; output is not collected |
@@ -168,11 +167,12 @@ ssh_run_bg {connectionId, command: "apt upgrade -y"} → taskId/logPath
 → ssh_task_status {connectionId, logPath}   # survives disconnects and new sessions
 ```
 
-**Multi-exec**:
+**Multi-host inspection** (send one `ssh_exec` per host in parallel; each call
+is approved and cancelled independently):
 
 ```
 ssh_list_connections                              # collect several connectionIds
-→ ssh_multi_exec {connectionId array, command: "uptime", mode: "parallel"}
+→ ssh_exec {connectionId, command: "uptime"} × N in parallel
 ```
 
 **File distribution**:
