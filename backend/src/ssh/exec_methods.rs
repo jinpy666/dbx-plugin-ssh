@@ -25,6 +25,45 @@ impl SshRuntime {
         sudo: bool,
         timeout_secs: Option<u64>,
     ) -> Result<Value, String> {
+        self.exec_inner(session_id, exec_id, command, sudo, timeout_secs, None)
+            .await
+    }
+
+    /// [`Self::exec`] for long-running commands that report their own progress:
+    /// stdout is streamed to `watch` as it arrives (not buffered), and
+    /// `idle_secs` (clamped 5..=300) is an idle limit — any received chunk
+    /// re-arms it — instead of a total-duration limit. The returned `output`
+    /// carries only stderr; completion status is the observer's to judge.
+    /// `exec_id` is required so the caller can cancel through `ssh/exec/cancel`.
+    pub async fn exec_watched(
+        &self,
+        session_id: &str,
+        exec_id: &str,
+        command: &str,
+        sudo: bool,
+        idle_secs: u64,
+        watch: exec::ExecWatch,
+    ) -> Result<Value, String> {
+        self.exec_inner(
+            session_id,
+            Some(exec_id),
+            command,
+            sudo,
+            Some(idle_secs),
+            Some(watch),
+        )
+        .await
+    }
+
+    async fn exec_inner(
+        &self,
+        session_id: &str,
+        exec_id: Option<&str>,
+        command: &str,
+        sudo: bool,
+        timeout_secs: Option<u64>,
+        watch: Option<exec::ExecWatch>,
+    ) -> Result<Value, String> {
         let session = self.session(session_id).await?;
         if sudo && session.read_only {
             return Err(
@@ -80,7 +119,7 @@ impl SshRuntime {
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let run = async move {
             let outcome = if sudo {
-                exec::exec_with_sudo_cancellable(
+                exec::exec_with_sudo_watched(
                     &handle,
                     &orchestration,
                     &command,
@@ -88,15 +127,17 @@ impl SshRuntime {
                     use_pty,
                     &connection.set_env,
                     &mut cancel_rx,
+                    watch.as_ref(),
                 )
                 .await?
             } else {
-                exec::exec_plain_cancellable(
+                exec::exec_plain_watched(
                     &handle,
                     &command,
                     timeout,
                     &connection.set_env,
                     &mut cancel_rx,
+                    watch.as_ref(),
                 )
                 .await?
             };

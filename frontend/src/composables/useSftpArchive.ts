@@ -1,4 +1,5 @@
 import { ref, type Ref } from "vue";
+import { ExtractCancelledError, runExtract } from "./useExtractJob";
 
 /** 压缩/解压（sftp/archive、sftp/extract）：行内右键的归档与解包操作及
  * 归档名判定。侧栏目录压缩（archiveSidePath）因与目录树缓存联动仍留在
@@ -59,16 +60,23 @@ async function extractEntry(entry: ArchiveEntry) {
   archiveBusy.value = true;
   const directoryName = archiveDirectoryName(entry.name);
   try {
-    await window.dbxPlugin.invoke("sftp/extract", {
+    // 后端按「无进展」而非总时长判停，解包期间有进度卡片与取消（useExtractJob）。
+    await runExtract({
       sessionId,
       archivePath: pathFromUri(entry.uri),
       destinationPath: joinRemote(currentPath.value, directoryName),
       overwrite: false,
-    }, { timeoutMs: 30 * 60 * 1000 });
+    });
     showNotice(t("extract.done", { name: directoryName }));
     await loadDirectory();
   } catch (cause) {
-    showError(cause);
+    if (cause instanceof ExtractCancelledError) {
+      // 用户自己的归档绝不删；暂存目录由远端脚本清理，目标里没有半个文件夹。
+      showNotice(t("folderArchive.extractCancelled"));
+      await loadDirectory();
+    } else {
+      showError(cause);
+    }
   } finally {
     archiveBusy.value = false;
   }
