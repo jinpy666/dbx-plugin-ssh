@@ -17,6 +17,8 @@ What it proves (docs/PERF_SFTP_TRANSFER.zh-CN.md §8):
   stall       tar frozen (SIGSTOP) => stall verdict, tar killed, staging gone
   cancel      user cancel mid-extract => tar killed, staging gone, archive kept
   netcut      connection killed mid-extract => remote self-cleans; retry works
+  blackhole   TCP up but no bytes flow => client gives up after the heartbeat-lost window,
+              the remote job finishes in the background, retry is idempotent
   longslow    >120 s progressing extraction (the old fixed limit) completes
   sudo        sftp/extract with sudo:true (pipe + PTY): staging, cancel, stall
   gz          .tar.gz archive: byte-position progress through gzip, cancel reaps tar+gzip
@@ -616,6 +618,52 @@ def case_netcut(env: "Env") -> None:
     report.check("netcut: retry after reconnect extracts everything (SHA-256)", ok and not bad, f"{len(bad)} bad")
 
 
+def case_blackhole(env: "Env") -> None:
+    """Network black hole (TCP stays up, no bytes flow): the client side gives up after the heartbeat-lost
+    window; the remote job — whose stdout pipe is still open — finishes in the background."""
+    report, c = env.report, env.container
+    if not env.proxy:
+        print("    SKIP blackhole: needs --proxy-port")
+        return
+    dest = f"{REMOTE_ROOT}/hole-out"
+    name = f"hole-{env.args.mid_gib}"
+    _, size = prepare_extract_target(env, name, env.args.mid_gib, dest)
+    frozen = threading.Event()
+    marks: dict[str, float] = {}
+
+    def on_event(message: dict):
+        if message.get("method") == "sftp/extract/progress" and message["params"].get("phase") == "extracting" and not frozen.is_set():
+            if (message["params"].get("doneBytes") or 0) > size * 0.05:
+                frozen.set()
+                marks["frozen"] = time.monotonic()
+                os.kill(env.proxy.pid, signal.SIGSTOP)
+        return None
+
+    env.session.client.timeout = 120
+    try:
+        env.session.request("sftp/extract", {"archivePath": f"{REMOTE_ROOT}/{name}.tar", "destinationPath": dest, "overwrite": True,
+                                             "archiveSize": size, "execId": "hole-1"}, timeout=300, on_event=on_event)
+        report.check("blackhole: verdict", False, "extract unexpectedly succeeded")
+    except SidecarError as error:
+        waited = time.monotonic() - marks.get("frozen", time.monotonic())
+        report.check("blackhole: client gives up on heartbeat loss (~60s), with a retry hint", 50 <= waited <= 90 and "interrupted" in str(error), f"{waited:.0f}s: {str(error)[:120]}")
+    finally:
+        os.kill(env.proxy.pid, signal.SIGCONT)
+    # The remote job is still attached to its (open) stdout pipe and was never cancelled: it completes.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and any(leftovers(c, dest).values()):
+        time.sleep(1)
+    state = leftovers(c, dest)
+    remote = remote_hashes(c, dest)
+    _, hashes = prepare_big(env, f"mid-{env.args.mid_gib}", env.args.mid_gib)
+    bad = [member for member, digest in hashes.items() if remote.get(member) != digest]
+    report.check("blackhole: remote job finished in the background (complete + no staging)", not bad and not any(state.values()), f"{len(bad)} bad, {state}")
+    env.restart_proxy()
+    env.reconnect()
+    result = env.session.request("sftp/extract", {"archivePath": f"{REMOTE_ROOT}/{name}.tar", "destinationPath": dest, "overwrite": True, "archiveSize": size}, timeout=1800)
+    report.check("blackhole: retry is idempotent (direct overwrite)", result.get("success") is True and result.get("mode") == "direct", str(result))
+
+
 def case_longslow(env: "Env") -> None:
     """A progressing extraction longer than the OLD fixed 120 s limit."""
     session, report, c = env.session, env.report, env.container
@@ -784,12 +832,12 @@ def case_gz(env: "Env") -> None:
 
 
 # Cases that need an extraction slow enough to interrupt (heartbeats are ~2 s apart).
-THROTTLED_CASES = {"stall", "cancel", "netcut", "sudo", "big", "gz"}
+THROTTLED_CASES = {"stall", "cancel", "netcut", "sudo", "big", "gz", "blackhole"}
 
 CASES = {
     "probe": case_probe, "roundtrip": case_roundtrip, "merge": case_merge, "safety": case_safety,
     "big": case_big, "slow": case_slow, "stall": case_stall, "cancel": case_cancel,
-    "netcut": case_netcut, "longslow": case_longslow, "sudo": case_sudo, "gz": case_gz,
+    "netcut": case_netcut, "longslow": case_longslow, "sudo": case_sudo, "gz": case_gz, "blackhole": case_blackhole,
 }
 
 
