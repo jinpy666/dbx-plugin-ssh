@@ -956,9 +956,7 @@ pub struct SftpEntry {
     pub lossy: bool,
     /// 符号链接指向的目标类型（issue #330），取值 `directory`/`file`/
     /// `other`（指向链接或无法判定）。仅 `kind == "symlink"` 的条目做一次
-    /// 跟随探测，探测失败或非链接条目字段省略。sftp 车道由 STAT 探测，
-    /// sudo 车道（`sudo/listDir`）在同一次 exec 内由 shell 内建判型探测
-    /// （只产出 `directory`/`file`，见 `sudo_fs::list_command`）。**只用于渲染与导航**：
+    /// 跟随探测（sudo 车道见 `sudo_fs/link_probe.rs`），失败/非链接省略。**只用于渲染与导航**：
     /// delete/rename/递归判型永远按链接自身处理，绝不因本字段变成递归
     /// 删除（见前端 `useSftpDelete`）。
     #[serde(skip_serializing_if = "Option::is_none")]
