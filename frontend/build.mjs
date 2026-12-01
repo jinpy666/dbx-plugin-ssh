@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
 import tailwindcss from "@tailwindcss/vite";
+import { internDuplicateLiterals } from "./buildPlugins/internDuplicateLiterals.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const temporary = path.join(root, "dist");
@@ -12,7 +13,8 @@ const output = path.resolve(root, "../ui");
 await build({
   root,
   configFile: false,
-  plugins: [vue(), tailwindcss()],
+  // internDuplicateLiterals：重复长字面量（rtf.js 码页表等）提取为单份常量，见插件头注释。
+  plugins: [vue(), tailwindcss(), internDuplicateLiterals()],
   base: "./",
   resolve: {
     alias: {
