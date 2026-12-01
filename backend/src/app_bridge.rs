@@ -131,12 +131,13 @@ fn split_http_response(raw: &str) -> Result<(u16, &str), String> {
 /// verbatim to the read-timeout message so each route can explain what may
 /// still be running behind the wait.
 async fn post_bridge(
+    app_data_dir: Option<&Path>,
     path: &str,
     body: Vec<u8>,
     read_budget: Duration,
     read_timeout_hint: &str,
 ) -> Result<String, String> {
-    let Some(port) = bridge_port(None) else {
+    let Some(port) = bridge_port(app_data_dir) else {
         return Err(
             "DBX app bridge port not found: the DBX app has not published mcp-bridge-port"
                 .to_string(),
@@ -194,10 +195,12 @@ async fn post_bridge(
     ))
 }
 
-/// Forwards one tool call through the app bridge. The 200 body is the app's
-/// `mcp/call` result (already MCP-content wrapped) and is returned verbatim;
-/// any other status becomes `Err` carrying the body text.
-pub async fn call_plugin_tool(
+/// Forwards one tool call through the app bridge (`app_data_dir` override for
+/// hermetic tests; `None` resolves `DBX_APP_DATA_DIR` / platform default).
+/// The 200 body is the app's `mcp/call` result (already MCP-content wrapped)
+/// and is returned verbatim; any other status becomes `Err` carrying the body.
+pub async fn call_plugin_tool_in(
+    app_data_dir: Option<&Path>,
     connection_id: &str,
     tool: &str,
     arguments: Value,
@@ -211,6 +214,7 @@ pub async fn call_plugin_tool(
     ))
     .map_err(|error| format!("Failed to encode the DBX app bridge request: {error}"))?;
     let text = post_bridge(
+        app_data_dir,
         "/call-plugin-tool",
         body,
         timeout + APPROVAL_READ_MARGIN,
@@ -221,6 +225,16 @@ pub async fn call_plugin_tool(
         .map_err(|error| format!("DBX app bridge returned invalid JSON: {error}"))
 }
 
+#[allow(dead_code)]
+pub async fn call_plugin_tool(
+    connection_id: &str,
+    tool: &str,
+    arguments: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    call_plugin_tool_in(None, connection_id, tool, arguments, timeout).await
+}
+
 /// Fetches the app's saved-connection list for this plugin through the
 /// bridge (`POST /list-plugin-connections`). The 200 body is
 /// `{"connections": [...]}` with metadata-only connection objects
@@ -229,10 +243,11 @@ pub async fn call_plugin_tool(
 /// field). Any other outcome (older app without the route, refused call,
 /// app not running) becomes `Err`; callers degrade to their session
 /// registry instead of failing.
-pub async fn list_plugin_connections() -> Result<Vec<Value>, String> {
+pub async fn list_plugin_connections_in(app_data_dir: Option<&Path>) -> Result<Vec<Value>, String> {
     let body = serde_json::to_vec(&list_connections_request_body())
         .map_err(|error| format!("Failed to encode the DBX app bridge request: {error}"))?;
     let text = post_bridge(
+        app_data_dir,
         "/list-plugin-connections",
         body,
         LIST_READ_BUDGET,
@@ -250,12 +265,16 @@ pub async fn list_plugin_connections() -> Result<Vec<Value>, String> {
     Ok(connections.clone())
 }
 
-/// Ensures the app's bridge is reachable: returns the published port
+#[allow(dead_code)]
+pub async fn list_plugin_connections() -> Result<Vec<Value>, String> {
+    list_plugin_connections_in(None).await
+}
+
 /// Returns the published bridge port only after a TCP connect probe proves
 /// something is actually listening: the port file outlives a killed app and
 /// would otherwise hand out a stale port forever.
-async fn bridge_port_alive() -> Option<u16> {
-    let port = bridge_port(None)?;
+pub async fn bridge_port_alive_in(app_data_dir: Option<&Path>) -> Option<u16> {
+    let port = bridge_port(app_data_dir)?;
     let target = ("127.0.0.1", port);
     match tokio::time::timeout(
         Duration::from_secs(2),
@@ -273,17 +292,23 @@ async fn bridge_port_alive() -> Option<u16> {
 
 /// Waits for a reachable app bridge: verifies immediately when present,
 /// otherwise wakes the app (`DBX_APP_LAUNCH_CMD` override, else macOS
-/// `open -a DBX.app`) and re-reads + re-probes the port file every 500 ms
-/// until `wait` elapses, so a relaunched app's fresh port is picked up.
-pub async fn ensure_app_bridge(wait: Duration) -> Result<u16, String> {
-    if let Some(port) = bridge_port_alive().await {
+/// `open -a DBX.app` when `app_data_dir` is `None`) and re-reads + re-probes
+/// the port file every 500 ms until `wait` elapses, so a relaunched app's
+/// fresh port is picked up.
+pub async fn ensure_app_bridge_in(
+    app_data_dir: Option<&Path>,
+    wait: Duration,
+) -> Result<u16, String> {
+    if let Some(port) = bridge_port_alive_in(app_data_dir).await {
         return Ok(port);
     }
-    launch_app();
+    if app_data_dir.is_none() {
+        launch_app();
+    }
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if let Some(port) = bridge_port_alive().await {
+        if let Some(port) = bridge_port_alive_in(app_data_dir).await {
             return Ok(port);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -296,6 +321,11 @@ pub async fn ensure_app_bridge(wait: Duration) -> Result<u16, String> {
             ));
         }
     }
+}
+
+#[allow(dead_code)]
+pub async fn ensure_app_bridge(wait: Duration) -> Result<u16, String> {
+    ensure_app_bridge_in(None, wait).await
 }
 
 /// Best-effort app launch; failure is not fatal because the port-file poll

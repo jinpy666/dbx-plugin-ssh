@@ -21,6 +21,7 @@
  */
 
 import { pluginStore } from "./pluginStore";
+import { notifyTerminalAppearanceBus } from "./terminalAppearanceBus";
 
 export const TERMINAL_BEHAVIOR_KEY = "ssh-terminal-behavior";
 
@@ -185,6 +186,7 @@ export function persistTerminalBehavior(settings: TerminalBehaviorSettings, stor
   } catch {
     // Storage unavailable: the settings stay session-scoped.
   }
+  if (!storage) notifyTerminalAppearanceBus();
 }
 
 /** The subset of xterm terminal options the behavior settings drive. */

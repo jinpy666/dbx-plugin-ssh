@@ -41,6 +41,10 @@ use crate::ssh::{
 use crate::sudo_allowlist;
 use crate::sudo_profiles;
 
+mod terminal_bridge;
+#[cfg(test)]
+mod terminal_bridge_tests;
+
 /// Fallback protocol version for the `initialize` handshake: answered when
 /// the peer's request names no version from [`SUPPORTED_PROTOCOL_VERSIONS`].
 /// The 2026-07-28 revision removed the initialize handshake entirely
@@ -708,6 +712,10 @@ pub struct McpState {
     /// in production; tests flip it off to keep decision paths hermetic (no
     /// real app bridge on the box).
     bridge_fallback: bool,
+    /// Optional app-data dir override for `app_bridge` port discovery (`None`
+    /// in production = `DBX_APP_DATA_DIR` / platform default; set in tests for
+    /// parallel-safe hermetic bridge stubs without mutating process env).
+    bridge_app_data_dir: Option<PathBuf>,
 }
 
 /// Truthy values accepted for `DBX_SSH_MCP_READ_ONLY`.
@@ -732,6 +740,7 @@ impl McpState {
             limits_path,
             global_read_only: env_read_only(),
             bridge_fallback: true,
+            bridge_app_data_dir: None,
         }
     }
 
@@ -750,6 +759,7 @@ impl McpState {
             limits_path,
             global_read_only: env_read_only(),
             bridge_fallback: true,
+            bridge_app_data_dir: None,
         }
     }
 
@@ -1042,11 +1052,25 @@ impl McpState {
         arguments: &Value,
         emitter: Option<&PluginEmitter>,
     ) -> Result<Value, String> {
+        self.call_tool_from(name, arguments, emitter, false).await
+    }
+
+    async fn call_tool_from(
+        &self,
+        name: &str,
+        arguments: &Value,
+        emitter: Option<&PluginEmitter>,
+        from_app_bridge: bool,
+    ) -> Result<Value, String> {
         if !is_confirm_gated_tool(name) {
-            return self.call_tool_inner(name, arguments, emitter).await;
+            return self
+                .call_tool_inner(name, arguments, emitter, from_app_bridge)
+                .await;
         }
         let started = std::time::Instant::now();
-        let result = self.call_tool_inner(name, arguments, emitter).await;
+        let result = self
+            .call_tool_inner(name, arguments, emitter, from_app_bridge)
+            .await;
         let ts_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
@@ -1107,6 +1131,7 @@ impl McpState {
         name: &str,
         arguments: &Value,
         emitter: Option<&PluginEmitter>,
+        from_app_bridge: bool,
     ) -> Result<Value, String> {
         // Cheapest local checks first: an unregistered tool name and a
         // malformed port must fail with an actionable error before any gate,
@@ -1292,19 +1317,21 @@ impl McpState {
             if let Some((connection_id, forwarded)) =
                 self.bridge_forward_plan(name, arguments).await?
             {
-                if let Ok(result) = self
+                match self
                     .forward_tool_via_bridge(name, &connection_id, &forwarded)
                     .await
                 {
-                    return Ok(result);
+                    Ok(result) => return Ok(result),
+                    Err(error) if terminal_bridge::should_surface_bridge_error(name, &error) => {
+                        return Err(error);
+                    }
+                    Err(_) => {}
                 }
-                // Bridge unreachable or refused (app down, unwakeable, older
-                // app): fall through to the inline path so the original
-                // guidance error — now carrying the self-heal hints — is
-                // what the caller sees.
             }
         }
-        let text = self.run_tool(name, arguments, emitter).await?;
+        let text = self
+            .run_tool_from(name, arguments, emitter, from_app_bridge)
+            .await?;
         // The app-bridge forward returns the app's MCP content envelope
         // verbatim (`app_bridge::call_plugin_tool`); wrapping again would
         // bury the app's answer one JSON level deeper, so an already
@@ -1487,126 +1514,22 @@ impl McpState {
         })
     }
 
-    /// L1 stdio bridge fallback decision: `Ok(Some((connection_id,
-    /// arguments)))` when the call must be forwarded through the DBX app
-    /// bridge, `Ok(None)` when the local path owns the call (registered
-    /// reference, no connection reference, local-only tool, runInTerminal
-    /// routing, or a name the bridge list cannot resolve — the inline path
-    /// then raises its own guidance error), `Err` for an actionable
-    /// disambiguation failure from the bridge list.
-    async fn bridge_forward_plan(
-        &self,
-        name: &str,
-        arguments: &Value,
-    ) -> Result<Option<(String, Value)>, String> {
-        if !self.bridge_fallback || !is_connection_bound_tool(name) {
-            return Ok(None);
-        }
-        // runInTerminal routing already owns its own bridge forward
-        // (`ssh_exec_app_bridge`), which never required a registry entry;
-        // keep that path exclusive so a down bridge cannot stack two
-        // sequential wake-and-wait attempts. A malformed value cannot reach
-        // here (call_tool validated the arguments' port only; be lossy).
-        if arg_bool(arguments, "runInTerminal").unwrap_or(None) == Some(true) {
-            return Ok(None);
-        }
-        if let Some(id) = arguments
-            .get("connectionId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        {
-            let registered = self.dbx_connections.read().await.contains_key(id);
-            // Registered: the local path runs unchanged (embedded-bridge
-            // semantics). Unregistered: forward as-is — the app-side sidecar
-            // holds the connection's credentials, read-only flag, and sudo
-            // whitelist, and answers with its own MCP envelope.
-            return Ok((!registered).then(|| (id.to_string(), arguments.clone())));
-        }
-        if arguments.get("connectionName").is_none() && endpoint_selector(arguments).is_none() {
-            return Ok(None);
-        }
-        // A registry hit (unique or ambiguous) stays local — the same
-        // resolver reports ambiguity with all candidates. Only a stdio
-        // session with no registry entry needs the bridge list to resolve
-        // the selector to an id before forwarding.
-        match self.registered_connection_by_ref(arguments).await {
-            Ok(Some(_)) | Err(_) => Ok(None),
-            Ok(None) => match self.resolve_connection_via_bridge(arguments).await {
-                Ok(id) => {
-                    let mut forwarded = arguments.clone();
-                    if let Some(map) = forwarded.as_object_mut() {
-                        map.insert("connectionId".to_string(), json!(id.clone()));
-                    }
-                    Ok(Some((id, forwarded)))
-                }
-                // Bridge list unavailable or selector not found: fall
-                // through so the inline path reports the normal guidance.
-                Err(_) => Ok(None),
-            },
-        }
-    }
-
-    /// stdio connection resolution: reads the bridge list (no app wake-up —
-    /// a down bridge simply fails the resolution and the call degrades) and
-    /// applies the same exact-name / unique-endpoint rules as the lifecycle
-    /// registry.
-    async fn resolve_connection_via_bridge(&self, arguments: &Value) -> Result<String, String> {
-        let entries = app_bridge::list_plugin_connections().await?;
-        resolve_connection_in_bridge_list(&entries, arguments)
-    }
-
-    /// Forwards one connection-bound tool call through the DBX app bridge
-    /// (L1). Same wake-and-verify contract as `ssh_exec_app_bridge`; the
-    /// tool timeout follows the `timeoutSecs` argument with the same 5–300s
-    /// clamp ssh_exec applies. The 200 body is the app's MCP content
-    /// envelope and is returned verbatim.
-    async fn forward_tool_via_bridge(
-        &self,
-        name: &str,
-        connection_id: &str,
-        arguments: &Value,
-    ) -> Result<Value, String> {
-        app_bridge::ensure_app_bridge(app_bridge::DEFAULT_ENSURE_WAIT).await?;
-        let timeout_secs = arg_u64(arguments, "timeoutSecs")
-            .ok()
-            .flatten()
-            .map(|secs| secs.clamp(5, 300))
-            .unwrap_or(300);
-        app_bridge::call_plugin_tool(
-            connection_id,
-            name,
-            arguments.clone(),
-            Duration::from_secs(timeout_secs),
-        )
-        .await
-    }
-
-    /// `ssh_list_connections`: saved-connection discovery for stdio agents.
-    /// The bridge list comes first (metadata only — the app never returns
-    /// credentials), merged with this session's lifecycle registry
-    /// (deduplicated by id; registry entries may add credential-presence
-    /// flags because they carry the secrets). A bridge that answers nothing
-    /// (app down, or an older app without the /list-plugin-connections
-    /// route) degrades to the registry alone plus an upgrade note instead of
-    /// failing.
-    async fn ssh_list_connections_tool(&self) -> Result<Value, String> {
-        let registry: Vec<StoredConnection> = self
-            .dbx_connections
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect();
-        let bridge = app_bridge::list_plugin_connections().await;
-        let scope = self.effective_scope();
-        Ok(connection_list_result(bridge, &registry, &scope))
-    }
-
+    #[cfg(test)]
     async fn run_tool(
         &self,
         name: &str,
         arguments: &Value,
         emitter: Option<&PluginEmitter>,
+    ) -> Result<Value, String> {
+        self.run_tool_from(name, arguments, emitter, false).await
+    }
+
+    async fn run_tool_from(
+        &self,
+        name: &str,
+        arguments: &Value,
+        emitter: Option<&PluginEmitter>,
+        from_app_bridge: bool,
     ) -> Result<Value, String> {
         match name {
             "ssh_close" => self.ssh_close(arguments).await,
@@ -1644,10 +1567,14 @@ impl McpState {
             _ => {
                 let mut result = match name {
                     "ssh_exec" | "ssh_exec_sudo" => {
-                        self.ssh_exec_tool(name, arguments, emitter).await
+                        self.ssh_exec_tool(name, arguments, emitter, from_app_bridge)
+                            .await
                     }
                     "ssh_run_bg" => self.ssh_run_bg_tool(arguments).await,
-                    "ssh_terminal_input" => self.ssh_terminal_input_tool(arguments).await,
+                    "ssh_terminal_input" => {
+                        self.ssh_terminal_input_tool(arguments, from_app_bridge)
+                            .await
+                    }
                     "ssh_task_status" => self.ssh_task_status_tool(arguments).await,
                     other => self.sftp_tool(other, arguments).await,
                 };
@@ -1671,7 +1598,8 @@ impl McpState {
                         if retryable {
                             result = match name {
                                 "ssh_exec" | "ssh_exec_sudo" => {
-                                    self.ssh_exec_tool(name, arguments, emitter).await
+                                    self.ssh_exec_tool(name, arguments, emitter, from_app_bridge)
+                                        .await
                                 }
                                 _ => self.ssh_run_bg_tool(arguments).await,
                             };
@@ -1688,6 +1616,7 @@ impl McpState {
         name: &str,
         arguments: &Value,
         emitter: Option<&PluginEmitter>,
+        from_app_bridge: bool,
     ) -> Result<Value, String> {
         let command = required_str(arguments, "command")?;
         let timeout_secs =
@@ -1719,6 +1648,19 @@ impl McpState {
                     // terminal decides the `off` + elevated matrix cell
                     // (approve with explicit opt-in, deny without it).
                     let explicit = run_in_terminal == Some(true);
+                    if let Some(forwarded) = self
+                        .forward_headless_terminal_exec_if_needed(
+                            name,
+                            connection_id,
+                            arguments,
+                            explicit,
+                            timeout_secs,
+                            from_app_bridge,
+                        )
+                        .await
+                    {
+                        return forwarded;
+                    }
                     return self
                         .ssh_exec_terminal_tool(
                             name,
@@ -1736,14 +1678,18 @@ impl McpState {
                 // the app opens the connection's workbench tab and runs the
                 // tool on its own sidecar, so the command lands in the app's
                 // visible terminal.
-                let Some(connection_id) = connection_id else {
+                let resolved_id = match connection_id {
+                    Some(id) => Some(id.to_string()),
+                    None => self.resolve_stdio_terminal_connection(arguments).await,
+                };
+                let Some(connection_id) = resolved_id else {
                     return Err(
                         "runInTerminal needs a saved DBX connection: pass connectionId (the connection must exist in the DBX app) so the command can run in the app's visible terminal. Saved connection ids can be listed with ssh_list_connections."
                             .to_string(),
                     );
                 };
                 return self
-                    .ssh_exec_app_bridge(name, connection_id, arguments, timeout_secs)
+                    .ssh_exec_app_bridge(name, &connection_id, arguments, timeout_secs, true)
                     .await;
             }
             (Some(_), None) if run_in_terminal == Some(true) => {
@@ -2086,7 +2032,11 @@ impl McpState {
     /// terminal itself shows it; for captured output the caller uses
     /// `ssh_exec` with `runInTerminal: true`. No session means a guidance
     /// error, matching the agent terminal "visible before it runs" rule.
-    async fn ssh_terminal_input_tool(&self, arguments: &Value) -> Result<Value, String> {
+    async fn ssh_terminal_input_tool(
+        &self,
+        arguments: &Value,
+        from_app_bridge: bool,
+    ) -> Result<Value, String> {
         let input = required_str(arguments, "input")?;
         let append_newline = arg_bool(arguments, "appendNewline")?.unwrap_or(false);
         let normalized = mcp_safety::normalize_terminal_input(input);
@@ -2102,16 +2052,25 @@ impl McpState {
                 ));
             }
         };
-        let session_id = self
-            .runtime
-            .session_id_for_connection(&connection_id)
-            .await
-            .map_err(|_| {
-                format!(
+        let session_id = match self.runtime.session_id_for_connection(&connection_id).await {
+            Ok(id) => id,
+            Err(_) => {
+                if let Some(forwarded) = self
+                    .forward_headless_terminal_input_if_needed(
+                        &connection_id,
+                        arguments,
+                        from_app_bridge,
+                    )
+                    .await
+                {
+                    return forwarded;
+                }
+                return Err(format!(
                     "{NO_TERMINAL_SESSION_MESSAGE}; for captured output use \
                      ssh_exec with runInTerminal: true"
-                )
-            })?;
+                ));
+            }
+        };
         // batch_terminal_input reports per-target outcomes (it cannot fail
         // as a call); a full/closed input queue surfaces in the row error.
         let outcome = self
@@ -2135,26 +2094,6 @@ impl McpState {
                 .to_string());
         }
         Ok(json!({ "sent": true, "sessionId": session_id }))
-    }
-
-    /// stdio-mode terminal forwarding: relays the exec tool call to the DBX
-    /// app's local TCP bridge, which opens the connection's workbench tab and
-    /// runs the tool on the app's own sidecar — the same process as the
-    /// visible terminal. The 200 body is already MCP-content wrapped and is
-    /// returned verbatim (`call_tool` passes it through untouched); failures
-    /// keep the bridge error and add reconnect guidance.
-    async fn ssh_exec_app_bridge(
-        &self,
-        name: &str,
-        connection_id: &str,
-        arguments: &Value,
-        timeout_secs: Option<Duration>,
-    ) -> Result<Value, String> {
-        app_bridge::ensure_app_bridge(app_bridge::DEFAULT_ENSURE_WAIT).await?;
-        let timeout = timeout_secs.unwrap_or(Duration::from_secs(300));
-        app_bridge::call_plugin_tool(connection_id, name, arguments.clone(), timeout)
-            .await
-            .map_err(|error| format!("{error}. Open the connection in DBX and retry"))
     }
 
     /// Command-text gates shared by the first pass (the caller-submitted text)
@@ -2975,6 +2914,7 @@ impl McpState {
         if !arguments.is_object() {
             return Err("arguments must be a JSON object".to_string());
         }
+        let from_app_bridge = terminal_bridge::strip_bridge_hop_flag(&mut arguments);
         if let Some(lifecycle) = params.get("lifecycle") {
             let connection = StoredConnection::from_lifecycle_params(lifecycle)?;
             self.dbx_connections
@@ -2985,7 +2925,8 @@ impl McpState {
                 map.insert("connectionId".to_string(), json!(connection.id));
             }
         }
-        self.call_tool(&tool, &arguments, emitter.as_ref()).await
+        self.call_tool_from(&tool, &arguments, emitter.as_ref(), from_app_bridge)
+            .await
     }
 }
 
@@ -3377,6 +3318,7 @@ fn is_connection_bound_tool(name: &str) -> bool {
         name,
         "ssh_exec"
             | "ssh_exec_sudo"
+            | "ssh_terminal_input"
             | "ssh_run_bg"
             | "ssh_task_status"
             | "sftp_list_dir"
@@ -4458,8 +4400,12 @@ mod tests {
 
     fn state() -> McpState {
         // Unique data dir per call: settings persistence (limits AND the
-        // §1.3 permission keys) must not leak across parallel tests.
-        McpState::new(std::env::temp_dir().join(format!("dbx-mcp-test-{}", uuid::Uuid::new_v4())))
+        // §1.3 permission keys) must not leak across parallel tests, and an
+        // isolated bridge dir keeps host `DBX.app` ports out of unit tests.
+        let dir = std::env::temp_dir().join(format!("dbx-mcp-test-{}", uuid::Uuid::new_v4()));
+        let mut s = McpState::new(dir.clone());
+        s.bridge_app_data_dir = Some(dir.join("app-bridge"));
+        s
     }
 
     #[test]
@@ -7851,11 +7797,14 @@ mod tests {
             .copied()
             .filter(|name| is_connection_bound_tool(name))
             .collect();
-        assert_eq!(forwarders.len(), 10, "connection-bound tool set drifted");
+        assert_eq!(forwarders.len(), 11, "connection-bound tool set drifted");
         for name in forwarders {
             let arguments = match name {
                 "ssh_exec" | "ssh_exec_sudo" | "ssh_run_bg" => {
                     json!({ "connectionId": "ghost", "command": "uptime" })
+                }
+                "ssh_terminal_input" => {
+                    json!({ "connectionId": "ghost", "input": "uptime\r" })
                 }
                 "ssh_task_status" => {
                     json!({ "connectionId": "ghost", "logPath": "/tmp/dbx-ssh-tasks.AbCdEf1234/x.log" })

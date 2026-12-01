@@ -32,15 +32,13 @@ import { useMonitorTransferPanel } from "../composables/useMonitorTransferPanel"
 import { useMonitorBulkCommand } from "../composables/useMonitorBulkCommand";
 import { monitorHealth, type MonitorHealth } from "../lib/monitorHealth";
 import { useMonitorLatency } from "../composables/useMonitorLatency";
+import { useMonitorAppearance } from "../composables/useMonitorAppearance";
 
 defineProps<{ context: Record<string, unknown> }>();
 
-const locale = ref(window.dbxPlugin.locale || "zh-CN");
 const dbxApi = window.dbxPlugin;
+const { locale, panelStyle } = useMonitorAppearance({ api: dbxApi, storage: pluginStore });
 const t = (key: string, values?: Record<string, string | number>) => workbenchMessage(locale.value, key, values);
-const unsubscribe = window.dbxPlugin.onEvent((event) => {
-  if (event.type === "env" && event.locale) locale.value = event.locale;
-});
 
 const {
   connections,
@@ -196,7 +194,6 @@ onMounted(() => {
   void start();
 });
 onBeforeUnmount(() => {
-  unsubscribe();
   dispose();
   disposeBulkActions();
   disposeTransfer();
@@ -222,7 +219,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
 </script>
 
 <template>
-  <div class="monitor-panel">
+  <div class="monitor-panel" :style="panelStyle">
     <header class="monitor-toolbar">
       <h1 class="monitor-title">{{ t("monitor.title") }}</h1>
       <!-- 服务器计数摘要：列表来源就绪后的直观规模感（列表空时不显示） -->
@@ -558,8 +555,8 @@ const { groupManagerOpen } = useMonitorGroupManager({
   color: var(--muted-foreground);
 }
 .monitor-diag {
-  margin: 4px 0 0;
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  margin: 0.25rem 0 0;
+  font: 0.6875rem/1.5 var(--terminal-font-family, ui-monospace, SFMono-Regular, Consolas, monospace);
   color: var(--muted-foreground);
   opacity: 0.75;
 }

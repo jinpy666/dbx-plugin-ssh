@@ -118,6 +118,7 @@ EXPECTED_TOOLS = [
 CONNECTION_BOUND_TOOLS = [
     "ssh_exec",
     "ssh_exec_sudo",
+    "ssh_terminal_input",
     "ssh_run_bg",
     "ssh_task_status",
     "sftp_list_dir",
@@ -864,6 +865,17 @@ def stub_app_bridge_section(args: argparse.Namespace) -> None:
             })
             assert output.get("output") == "via-stub-bridge", output
             assert any(call["tool"] == "sftp_stat" for call in forwarded_calls)
+
+            # ssh_terminal_input forwards through /call-plugin-tool too so raw
+            # terminal input reaches the open DBX workbench PTY.
+            output = call_tool(proc, next_id, "ssh_terminal_input", {
+                "connectionName": "prod-web-01", "input": "uptime", "appendNewline": True,
+            })
+            assert output.get("output") == "via-stub-bridge", output
+            ti_forwards = [call for call in forwarded_calls if call["tool"] == "ssh_terminal_input"]
+            assert ti_forwards, "ssh_terminal_input never reached the bridge"
+            assert ti_forwards[-1]["connection_id"] == "conn-stub-1", ti_forwards[-1]
+            assert ti_forwards[-1]["arguments"]["input"] == "uptime", ti_forwards[-1]
 
         finally:
             if proc.stdin:

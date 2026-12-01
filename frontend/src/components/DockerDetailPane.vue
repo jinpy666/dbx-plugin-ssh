@@ -223,6 +223,7 @@ const displayName = (container: DockerContainerRow): string =>
 
 .docker-detail-body {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
   overflow: hidden;

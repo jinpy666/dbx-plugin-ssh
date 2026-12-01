@@ -13,6 +13,7 @@
 
 import { clampFontSize } from "./terminalZoom";
 import { pluginStore } from "./pluginStore";
+import { notifyTerminalAppearanceBus } from "./terminalAppearanceBus";
 
 export const TERMINAL_FONT_SIZE_KEY = "ssh-terminal-font-size";
 export const TERMINAL_FONT_FAMILY_KEY = "ssh-terminal-font-family";
@@ -79,6 +80,7 @@ export function persistTerminalFontFamily(family: string | null, storage?: Pick<
   } catch {
     // localStorage 不可用时设置仅对当前会话生效。
   }
+  if (!storage) notifyTerminalAppearanceBus();
 }
 
 /** 写入/清除字号设置；null 删键（恢复宿主基准）。 */
@@ -90,4 +92,5 @@ export function persistTerminalFontSize(size: number | null, storage?: Pick<Stor
   } catch {
     // localStorage 不可用时设置仅对当前会话生效。
   }
+  if (!storage) notifyTerminalAppearanceBus();
 }

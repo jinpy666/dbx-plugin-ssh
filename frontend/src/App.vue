@@ -347,12 +347,7 @@ import { decideFileRowAction } from "./lib/fileRowKeydown";
 import { decideSftpHotkey, decideSftpRowHotkey, isTextEditingTarget } from "./lib/sftpHotkeys"; import { useSftpHotkeys } from "./composables/useSftpHotkeys";
 import { createCrossSurfaceStorageReader, subscribeStorageEvents } from "./lib/appearanceSync";
 import { attachWebglRenderer, loadWebglEnabled, persistWebglEnabled, syncWebglRenderer, type WebglRecoveryOptions, type WebglRendererLike } from "./lib/terminalWebgl";
-import {
-  activeProfileId,
-  loadTerminalAppearance,
-  terminalOptionPatch,
-  type TerminalAppearanceState,
-} from "./lib/terminalAppearance";
+import { activeProfileId, loadTerminalAppearance, persistTerminalAppearance, terminalOptionPatch, type TerminalAppearanceState } from "./lib/terminalAppearance";
 import { terminalWordEditingInput, wordEditingLineUntrusted } from "./lib/terminalWordEditing";
 import { BUILTIN_TERMINAL_SCHEMES, schemeTone } from "./lib/terminalScheme";
 import {
@@ -2963,6 +2958,7 @@ const appearanceCrossSurfaceSync = useAppearanceCrossSurfaceSync({
     // 只落地非空部分：字体未变时不重写终端字体（避免无谓的持久化回声）。
     if (decision.appearance) {
       terminalAppearance.value = decision.appearance;
+      persistTerminalAppearance(decision.appearance);
       applyTerminalAppearance();
     }
     if (decision.font) setTerminalFont(decision.font.fontFamily, decision.font.fontSize);
@@ -11805,7 +11801,7 @@ function flagHintsSource(command: string): string {
       :quick-saving="quickSaving"
       :quick-importing="quickImportBusy"
       :t="t"
-      @notice="showNotice"
+      @notice="(msg: string) => { showNotice(msg); void refreshAgentMode(); }"
       @error="showError"
       @save-highlight-rule="saveHighlightRule"
       @delete-highlight-rule="deleteHighlightRule"

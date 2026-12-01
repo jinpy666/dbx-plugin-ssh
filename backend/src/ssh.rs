@@ -219,6 +219,11 @@ pub struct SshRuntime {
     agent_challenges: Mutex<HashMap<String, PendingChallenge>>,
     /// Monotonic session creation counter (see `SessionEntry::created_seq`).
     session_seq: AtomicU64,
+    /// Set once the DBX workbench host drives this sidecar (`connection/connect`
+    /// or `ssh/agent/mode/get`), distinguishing the app's own sidecar from a
+    /// headless MCP sidecar (`dbx-mcp` / `--mcp`) so terminal-routed MCP calls
+    /// never bridge-forward back into themselves.
+    workbench_hosted: AtomicBool,
     /// Live user-facing port mappings (Xshell-style 端口映射, -L/-R):
     /// forward id -> mapping row. Runtime-scoped on purpose; rows die with
     /// their session so a closed SSH session cannot leave phantom ports.

@@ -8,6 +8,7 @@ impl SshRuntime {
     /// the connection id, and unknown ids degrade to `off` instead of
     /// erroring (an old/stale reference must never break the silent path).
     pub async fn agent_mode_get(&self, connection_id: &str) -> Result<Value, String> {
+        self.workbench_hosted.store(true, Ordering::Release);
         let has_terminal_session = self.session_id_for_connection(connection_id).await.is_ok();
         Ok(json!({
             "agentTerminalMode": self.agent_terminal_mode(connection_id).name(),
@@ -206,7 +207,20 @@ impl SshRuntime {
     }
 
     /// Per-connection AI terminal mode; unknown connections read `off`.
+    /// Re-reads `<data_dir>/agent-modes.json` when present so toolbar toggles
+    /// saved by `DBX.app` take effect immediately in sibling MCP sidecars.
     pub fn agent_terminal_mode(&self, connection_id: &str) -> AgentTerminalMode {
+        if agent_terminal::modes_path(&self.data_dir).exists() {
+            let disk = agent_terminal::load_modes(&self.data_dir);
+            let mode = disk
+                .get(connection_id)
+                .copied()
+                .unwrap_or(AgentTerminalMode::Off);
+            if let Ok(mut modes) = self.agent_modes.lock() {
+                *modes = disk;
+            }
+            return mode;
+        }
         self.agent_modes
             .lock()
             .ok()

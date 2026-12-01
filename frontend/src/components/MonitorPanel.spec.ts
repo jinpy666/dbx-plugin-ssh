@@ -11,6 +11,12 @@ import {
 } from "../composables/useMonitorPanel";
 import type { MonitorHistoryEntry, MonitorSample, MonitorSnapshot } from "../lib/monitorProtocol";
 import { pluginStore } from "../lib/pluginStore";
+import {
+  persistTerminalFontFamily,
+  persistTerminalFontSize,
+  TERMINAL_FONT_FAMILY_KEY,
+  TERMINAL_FONT_SIZE_KEY,
+} from "../lib/terminalFont";
 
 // 监控面板组件单测（计划 §4-B5）：假 api（stub window.dbxPlugin）+ 真
 // pluginStore（happy-dom 下走 guarded localStorage）。编排逻辑本身已在
@@ -77,6 +83,8 @@ afterEach(() => {
   pluginStore.removeItem(MONITOR_PRIVACY_KEY);
   pluginStore.removeItem(MONITOR_GROUPS_KEY);
   pluginStore.removeItem("ssh-monitor-thresholds");
+  pluginStore.removeItem(TERMINAL_FONT_FAMILY_KEY);
+  pluginStore.removeItem(TERMINAL_FONT_SIZE_KEY);
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
 });
@@ -443,5 +451,21 @@ describe("MonitorPanel 卡片检索", () => {
     // 浮层打开 → 编辑目标自动切到首个自建组（成员区依赖它）。
     expect(mounted.wrapper.find(".monitor-tab.is-active").text()).toContain("Prod");
     mounted.wrapper.unmount();
+  });
+
+  it("raises default root font-size to 16px and follows plugin font family/size settings live", async () => {
+    const mounted = await mountPanel({ rows: [connectionRow("c1")] });
+    expect(document.documentElement.style.fontSize).toBe("16px");
+
+    persistTerminalFontSize(16);
+    persistTerminalFontFamily("'JetBrains Mono', monospace");
+    await flushPromises();
+
+    expect(document.documentElement.style.fontSize).toBe("19.69px");
+    expect(document.documentElement.style.getPropertyValue("--ui-font-family")).toContain("JetBrains Mono");
+    expect(document.documentElement.style.getPropertyValue("--terminal-font-family")).toBe("'JetBrains Mono', monospace");
+
+    mounted.wrapper.unmount();
+    expect(document.documentElement.style.fontSize).toBe("");
   });
 });

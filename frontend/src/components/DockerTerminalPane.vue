@@ -13,7 +13,12 @@ import { useDockerTerminal } from "../composables/useDockerTerminal";
 import { writeDockerTerminalFrames } from "../lib/dockerTerminalFrames";
 import { createOutputGate, type OutputGate } from "../lib/terminalBackpressure";
 import { createTerminalWriteThrottle, type TerminalWriteThrottle } from "../lib/terminalWriteThrottle";
-import { currentHostTerminalOptions, currentHostTerminalTheme } from "../lib/terminalHostTheme";
+import {
+  applyHostTerminalSurfaceVars,
+  currentHostTerminalOptions,
+  currentHostTerminalTheme,
+  subscribeHostTerminalAppearance,
+} from "../lib/terminalHostTheme";
 import { handleTerminalColorQuery } from "../lib/terminalOsc";
 
 interface TerminalTarget {
@@ -39,8 +44,7 @@ let fitAddon: FitAddon | null = null;
 let throttle: TerminalWriteThrottle | null = null;
 let gate: OutputGate | null = null;
 let resizeObserver: ResizeObserver | null = null;
-let appearanceObserver: MutationObserver | null = null;
-let appearanceFrame = 0;
+let unsubscribeAppearance: (() => void) | null = null;
 let oscDisposables: Array<{ dispose(): void }> = [];
 
 const handle = useDockerTerminal({
@@ -74,10 +78,23 @@ const statusText = computed(() => {
   return "";
 });
 
-/** 外观设置变更（宿主切主题/改配色/改字号）时就地刷新，不重建终端。 */
+function hostHasLayout(): boolean {
+  const el = host.value;
+  return Boolean(el && el.clientWidth > 0 && el.clientHeight > 0);
+}
+
+function fitIfVisible(): void {
+  if (!terminal || !props.active || !hostHasLayout()) return;
+  fitAddon?.fit();
+  void handle.resize(terminal.cols, terminal.rows);
+}
+
+/** 外观设置变更（宿主切主题/插件改配色或字号）时就地刷新，不重建终端。 */
 function applyAppearanceToTerminal(): void {
+  const options = currentHostTerminalOptions();
+  applyHostTerminalSurfaceVars(host.value, options);
   if (!terminal) return;
-  const { patch, behavior, font, theme } = currentHostTerminalOptions();
+  const { patch, behavior, font, theme } = options;
   terminal.options.theme = theme;
   terminal.options.fontFamily = font.fontFamily;
   terminal.options.fontSize = font.fontSize;
@@ -95,14 +112,15 @@ function applyAppearanceToTerminal(): void {
   terminal.options.wordSeparator = behavior.wordSeparator;
   terminal.options.ignoreBracketedPasteMode = behavior.ignoreBracketedPasteMode;
   terminal.options.macOptionIsMeta = behavior.macOptionIsMeta;
-  fitAddon?.fit();
-  void handle.resize(terminal.cols, terminal.rows);
+  fitIfVisible();
 }
 
 function ensureTerminal(): boolean {
   if (terminal) return true;
   if (!host.value) return false;
-  const { patch, behavior, font, theme } = currentHostTerminalOptions();
+  const options = currentHostTerminalOptions();
+  applyHostTerminalSurfaceVars(host.value, options);
+  const { patch, behavior, font, theme } = options;
   terminal = new Terminal({
     convertEol: false,
     cursorBlink: patch.cursorBlink,
@@ -152,7 +170,7 @@ function ensureTerminal(): boolean {
     },
   });
   gate = createOutputGate();
-  fitAddon.fit();
+  if (hostHasLayout()) fitAddon.fit();
   return true;
 }
 
@@ -173,8 +191,8 @@ async function begin(): Promise<void> {
   endedReason.value = "";
   exitCode.value = null;
   await nextTick();
-  if (!ensureTerminal()) return;
-  fitAddon?.fit();
+  if (!props.active || !ensureTerminal()) return;
+  applyAppearanceToTerminal();
   const size = terminal;
   // 每次打开都是新 PTY：清掉上一段会话的横幅/提示，避免切页签回来看到两份
   // 起始输出（关闭时只停流，xterm 缓冲仍在）。
@@ -218,40 +236,19 @@ watch(
 
 onMounted(() => {
   if (host.value && typeof ResizeObserver === "function") {
-    resizeObserver = new ResizeObserver(() => {
-      fitAddon?.fit();
-      if (terminal) void handle.resize(terminal.cols, terminal.rows);
-    });
+    resizeObserver = new ResizeObserver(() => fitIfVisible());
     resizeObserver.observe(host.value);
   }
-  // 宿主外观（主题/配色方案/字体）经 documentElement 的 class/style 下发；
-  // 与工作台终端一样就地跟随，容器终端不必重开就能换主题。
-  if (typeof MutationObserver === "function") {
-    appearanceObserver = new MutationObserver(() => {
-      if (appearanceFrame) return;
-      if (typeof requestAnimationFrame !== "function") {
-        applyAppearanceToTerminal();
-        return;
-      }
-      appearanceFrame = requestAnimationFrame(() => {
-        appearanceFrame = 0;
-        applyAppearanceToTerminal();
-      });
-    });
-    appearanceObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
-    });
-  }
+  unsubscribeAppearance = subscribeHostTerminalAppearance(() => {
+    applyAppearanceToTerminal();
+  });
 });
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = null;
-  appearanceObserver?.disconnect();
-  appearanceObserver = null;
-  if (appearanceFrame && typeof cancelAnimationFrame === "function") cancelAnimationFrame(appearanceFrame);
-  appearanceFrame = 0;
+  unsubscribeAppearance?.();
+  unsubscribeAppearance = null;
   void handle.close();
   disposeTerminal();
 });
@@ -277,6 +274,8 @@ onBeforeUnmount(() => {
 .docker-terminal-pane {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
   flex: 1;
   gap: 0.25rem;
@@ -284,6 +283,7 @@ onBeforeUnmount(() => {
 .docker-terminal-host {
   position: relative;
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   /* 与工作台终端同一底色变量；内边距/视口规则在 style.css 里共用。 */
@@ -291,6 +291,7 @@ onBeforeUnmount(() => {
 }
 .docker-terminal-status {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 0.5rem;
   padding: 0.25rem 0.5rem;

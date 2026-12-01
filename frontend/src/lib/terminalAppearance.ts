@@ -16,6 +16,7 @@
 
 import { TERMINAL_ANSI } from "./appearance";
 import { pluginStore } from "./pluginStore";
+import { notifyTerminalAppearanceBus } from "./terminalAppearanceBus";
 import { sanitizeTerminalBackground } from "./terminalBackground";
 import {
   builtinSchemeById,
@@ -348,6 +349,7 @@ export function persistTerminalAppearance(
   } catch {
     // 存储不可用（沙箱/隐私模式）时设置仅对当前会话生效。
   }
+  if (!storage) notifyTerminalAppearanceBus();
 }
 
 /** 方案查找：内置目录 + 用户自定义；两处都查不到返回 null（跟随宿主色板）。 */

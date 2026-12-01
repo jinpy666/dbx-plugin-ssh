@@ -28,7 +28,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
     // +1：#108 StoredConnection 新增 disable_auto_input 字段，MCP 构造字面量补 false。
-    ("mcp.rs", 8972),
+    ("mcp.rs", 8921),
     ("exec.rs", 4843),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）

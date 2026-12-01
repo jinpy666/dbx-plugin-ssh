@@ -689,9 +689,8 @@ async function syncAgentSettingsMirror() {
   const mirroredRemembered = loadConnectionEntry(SSH_AGENT_APPROVED_STORE_KEY, connectionId, sanitizeRememberedCommands);
   if (mirroredMode === null) saveConnectionEntry(SSH_AGENT_MODES_STORE_KEY, connectionId, sidecarMode);
   if (mirroredRemembered === null) saveConnectionEntry(SSH_AGENT_APPROVED_STORE_KEY, connectionId, sidecarRemembered);
-  if (mirroredMode === null || mirroredRemembered === null) return;
-  const modeDrift = !connectionEntryEquals(mirroredMode, sidecarMode);
-  const rememberedDrift = !connectionEntryEquals(mirroredRemembered, sidecarRemembered);
+  const modeDrift = mirroredMode !== null && !connectionEntryEquals(mirroredMode, sidecarMode);
+  const rememberedDrift = mirroredRemembered !== null && !connectionEntryEquals(mirroredRemembered, sidecarRemembered);
   if (!modeDrift && !rememberedDrift) return;
   if (modeDrift) settingsDraft.agentTerminalMode = mirroredMode;
   if (rememberedDrift) settingsDraft.rememberedCommands = mirroredRemembered;

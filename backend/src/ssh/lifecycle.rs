@@ -17,6 +17,7 @@ impl SshRuntime {
             transfer_history: Mutex::new(VecDeque::new()),
             transfer_metrics: Mutex::new(crate::transfer_schedule::TransferMetrics::new()),
             session_seq: AtomicU64::new(0),
+            workbench_hosted: AtomicBool::new(false),
             sudo_keepalive: Arc::new(Mutex::new(HashMap::new())),
             metrics_cache: Mutex::new(HashMap::new()),
             exec_tasks: Mutex::new(HashMap::new()),
@@ -68,7 +69,15 @@ impl SshRuntime {
             .unwrap_or_default()
     }
 
+    /// True when this runtime belongs to the DBX workbench app sidecar rather
+    /// than a standalone headless MCP process (`dbx-mcp` / `--mcp`).
+    pub fn is_workbench_hosted(&self) -> bool {
+        self.workbench_hosted.load(Ordering::Acquire)
+            || self.session_seq.load(Ordering::Acquire) > 0
+    }
+
     pub fn store_connection(&self, connection: StoredConnection) -> Result<(), String> {
+        self.workbench_hosted.store(true, Ordering::Release);
         let connection_id = connection.id.clone();
         self.connections
             .write()

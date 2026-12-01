@@ -364,6 +364,7 @@ function formatUptime(seconds: number): string {
 }
 .monitor-card-latency {
   flex: none;
+  font-size: 0.6875rem;
 }
 .monitor-card-name {
   font-size: 0.8125rem;

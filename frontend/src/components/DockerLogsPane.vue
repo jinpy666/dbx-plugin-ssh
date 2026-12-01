@@ -1,19 +1,27 @@
 <script setup lang="ts">
 // 容器日志页（自 DockerLogsDrawer 内嵌化）：快照式 docker/logs 保留为降级
 // 视图；页签激活时用只读 xterm 渲染 `docker/logs/stream/start` 的持续输出
-// （ANSI 颜色 / UTF-8 多字节 / \r 覆盖行都由 xterm 正确处理）。跟随开关只
-// 控制是否自动滚到底部；tail 选择仍走父组件的快照刷新，并重启流。
+// （ANSI 颜色 / UTF-8 多字节 / \r 覆盖行 / 非 TTY 裸 \n 都由 xterm 正确处理）。
 //
-// 与抽屉版的差异只有外壳：不再自持 Dialog/标题/关闭（由 DockerDetailPane
-// 提供页头），`active` 表示页签是否可见——不可见即停流，重回时按新快照重开。
+// 布局与切换要点：
+// - 切回页签时先把宿主容器显隐置为可见，等 DOM 落定后再挂载 xterm 并调用
+//   FitAddon.fit()，避免在 display:none (0×0) 状态下初始化导致字格测量与行布局错乱；
+// - endStream 先同步销毁当前 xterm 再异步发 stop RPC，并用代际号隔离快速来回切页签；
+// - 订阅 ResizeObserver 与终端外观总线，分栏拖拽及 DBX/插件主题切换均实时跟随。
 import { Loader2, RefreshCw } from "@lucide/vue";
-import { onBeforeUnmount, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { useDockerLogStream } from "../composables/useDockerLogStream";
 import { createOutputGate, type OutputGate } from "../lib/terminalBackpressure";
 import { createTerminalWriteThrottle, type TerminalWriteThrottle } from "../lib/terminalWriteThrottle";
-import { currentHostTerminalOptions } from "../lib/terminalHostTheme";
+import {
+  applyHostTerminalSurfaceVars,
+  currentHostTerminalOptions,
+  subscribeHostTerminalAppearance,
+} from "../lib/terminalHostTheme";
 
 interface LogsTarget {
   id: string;
@@ -51,9 +59,17 @@ const terminalHost = ref<HTMLElement | null>(null);
 const follow = ref(true);
 const streamError = ref("");
 const endedReason = ref("");
+const streamStarting = ref(false);
+let sessionRevision = 0;
 let terminal: Terminal | null = null;
+let fitAddon: FitAddon | null = null;
 let throttle: TerminalWriteThrottle | null = null;
 let gate: OutputGate | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let unsubscribeAppearance: (() => void) | null = null;
+let fitFrame = 0;
+
+const showTerminal = computed(() => streamActive.value || streamStarting.value);
 
 const { active: streamActive, start, stop } = useDockerLogStream({
   onData(data) {
@@ -69,15 +85,75 @@ const { active: streamActive, start, stop } = useDockerLogStream({
   },
 });
 
+function hostHasLayout(): boolean {
+  const el = terminalHost.value;
+  return Boolean(el && el.clientWidth > 0 && el.clientHeight > 0);
+}
+
+function fitIfVisible(): void {
+  if (!terminal || !props.active || !showTerminal.value || !hostHasLayout()) return;
+  fitAddon?.fit();
+  if (follow.value) terminal.scrollToBottom();
+}
+
+function schedulePostPaintFit(revision: number): void {
+  if (fitFrame && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(fitFrame);
+    fitFrame = 0;
+  }
+  if (typeof requestAnimationFrame !== "function") {
+    fitIfVisible();
+    return;
+  }
+  fitFrame = requestAnimationFrame(() => {
+    fitFrame = 0;
+    if (revision === sessionRevision) fitIfVisible();
+  });
+}
+
+function applyAppearanceToTerminal(): void {
+  const options = currentHostTerminalOptions();
+  applyHostTerminalSurfaceVars(terminalHost.value, options);
+  if (!terminal) return;
+  const { patch, behavior, font, theme } = options;
+  terminal.options.theme = theme;
+  terminal.options.fontFamily = font.fontFamily;
+  terminal.options.fontSize = font.fontSize;
+  terminal.options.fontWeight = patch.fontWeight;
+  terminal.options.fontWeightBold = patch.fontWeightBold;
+  terminal.options.lineHeight = patch.lineHeight;
+  terminal.options.letterSpacing = patch.letterSpacing;
+  terminal.options.drawBoldTextInBrightColors = patch.drawBoldTextInBrightColors;
+  terminal.options.minimumContrastRatio = patch.minimumContrastRatio;
+  terminal.options.scrollback = behavior.scrollback;
+  terminal.options.wordSeparator = behavior.wordSeparator;
+  fitIfVisible();
+}
+
+function resetStreamPipeline(): void {
+  throttle?.dispose();
+  throttle = createTerminalWriteThrottle({
+    sink(data) {
+      terminal?.write(data);
+      if (follow.value) terminal?.scrollToBottom();
+    },
+  });
+  gate = createOutputGate();
+}
+
 function ensureTerminal(): boolean {
   if (terminal) return true;
   const host = terminalHost.value;
   if (!host) return false;
-  // 只读日志视图也走工作台终端的主题/字体合成，和容器 PTY 保持一致。
-  const { patch, behavior, font, theme } = currentHostTerminalOptions();
+  const options = currentHostTerminalOptions();
+  applyHostTerminalSurfaceVars(host, options);
+  const { patch, behavior, font, theme } = options;
   terminal = new Terminal({
     disableStdin: true,
-    convertEol: false,
+    // docker logs 走非 PTY 管道，大多数容器日志行尾为裸 \n：开启 convertEol
+    // 防止换行后列不归零形成阶梯错位，同时保留 \r 进度覆盖语义。
+    convertEol: true,
+    allowProposedApi: true,
     fontFamily: font.fontFamily,
     fontSize: font.fontSize,
     fontWeight: patch.fontWeight,
@@ -90,44 +166,70 @@ function ensureTerminal(): boolean {
     wordSeparator: behavior.wordSeparator,
     theme,
   });
+  fitAddon = new FitAddon();
+  terminal.loadAddon(fitAddon);
   terminal.open(host);
-  throttle = createTerminalWriteThrottle({
-    sink(data) {
-      terminal?.write(data);
-      if (follow.value) terminal?.scrollToBottom();
-    },
-  });
-  gate = createOutputGate();
+  terminal.loadAddon(new Unicode11Addon());
+  terminal.unicode.activeVersion = "11";
+  resetStreamPipeline();
+  if (hostHasLayout()) fitAddon.fit();
   return true;
 }
 
 function disposeTerminal(): void {
-  throttle?.flush();
+  if (fitFrame && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(fitFrame);
+    fitFrame = 0;
+  }
+  throttle?.dispose();
   throttle = null;
   gate = null;
   terminal?.dispose();
   terminal = null;
+  fitAddon = null;
 }
 
 async function beginStream(): Promise<void> {
+  if (!props.active) return;
+  const revision = ++sessionRevision;
   streamError.value = "";
   endedReason.value = "";
+  // 先让宿主容器脱离 v-show 隐藏态，nextTick 后 xterm.open 才能量到真实尺寸。
+  streamStarting.value = true;
   await nextTick();
-  if (!ensureTerminal()) return;
+  if (revision !== sessionRevision || !props.active) return;
+  const reusing = terminal !== null;
+  if (!ensureTerminal()) {
+    streamStarting.value = false;
+    return;
+  }
+  if (reusing) {
+    resetStreamPipeline();
+    terminal?.reset();
+  }
+  applyAppearanceToTerminal();
+  schedulePostPaintFit(revision);
   const started = await start({
     ...(props.streamBase ?? {}),
     containerId: props.target.id,
     tail: Number(props.tail) || 200,
     timestamps: false,
   });
+  if (revision !== sessionRevision) return;
+  streamStarting.value = false;
   if (!started && !streamError.value) {
     streamError.value = props.t("docker.logsStreamUnavailable");
+  } else if (started) {
+    schedulePostPaintFit(revision);
   }
 }
 
 async function endStream(): Promise<void> {
-  await stop();
+  sessionRevision += 1;
+  streamStarting.value = false;
+  // 先同步销毁 xterm 再等待 stop RPC：防止快速切回日志页签时旧 stop 完成后误拆新终端。
   disposeTerminal();
+  await stop();
 }
 
 function toggleFollow(): void {
@@ -158,9 +260,25 @@ watch(
   },
 );
 
+onMounted(() => {
+  if (terminalHost.value && typeof ResizeObserver === "function") {
+    resizeObserver = new ResizeObserver(() => fitIfVisible());
+    resizeObserver.observe(terminalHost.value);
+  }
+  unsubscribeAppearance = subscribeHostTerminalAppearance(() => {
+    applyAppearanceToTerminal();
+  });
+});
+
 onBeforeUnmount(() => {
-  void stop({ notify: true });
+  sessionRevision += 1;
+  streamStarting.value = false;
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  unsubscribeAppearance?.();
+  unsubscribeAppearance = null;
   disposeTerminal();
+  void stop({ notify: true });
 });
 </script>
 
@@ -195,23 +313,26 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="props.error" class="docker-hint docker-hint-error">{{ props.t("docker.logsLoadFailed", { error: props.error }) }}</p>
     <p v-if="streamError" class="docker-hint docker-hint-error">{{ props.t("docker.logsStreamError", { error: streamError }) }}</p>
-    <p v-else-if="endedReason && !streamActive" class="docker-hint">{{ props.t("docker.logsStreamEnded", { reason: endedReason }) }}</p>
+    <p v-else-if="endedReason && !showTerminal" class="docker-hint">{{ props.t("docker.logsStreamEnded", { reason: endedReason }) }}</p>
     <div v-if="props.meta" class="docker-logs-meta mono">
       {{ props.meta.image }} · {{ props.meta.status }}<template v-if="props.meta.health"> · {{ props.meta.health }}</template>
     </div>
-    <div ref="terminalHost" v-show="streamActive" class="docker-logs-term"></div>
-    <pre v-if="!streamActive && props.text" class="docker-logs-pre mono">{{ props.text }}</pre>
-    <p v-else-if="!streamActive && !props.busy && !props.error" class="docker-empty">{{ props.t("docker.logsEmpty") }}</p>
+    <div ref="terminalHost" v-show="showTerminal" class="docker-logs-term"></div>
+    <pre v-if="!showTerminal && props.text" class="docker-logs-pre mono">{{ props.text }}</pre>
+    <p v-else-if="!showTerminal && !props.busy && !props.error" class="docker-empty">{{ props.t("docker.logsEmpty") }}</p>
   </div>
 </template>
 
 <style scoped>
 .docker-logs-pane {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
+  min-width: 0;
   min-height: 0;
-  height: 100%;
+  overflow: hidden;
   padding: 8px 10px 10px;
 }
 
@@ -222,6 +343,8 @@ onBeforeUnmount(() => {
 }
 
 .docker-hint {
+  flex: 0 0 auto;
+  margin: 0;
   font-size: 11px;
   opacity: 0.7;
 }
@@ -236,6 +359,8 @@ onBeforeUnmount(() => {
 
 .docker-logs-bar {
   display: flex;
+  flex: 0 0 auto;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -266,12 +391,19 @@ onBeforeUnmount(() => {
 }
 
 .docker-logs-meta {
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   opacity: 0.65;
 }
 
 .docker-logs-term {
+  position: relative;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 160px;
   border-radius: 6px;
   overflow: hidden;
@@ -281,6 +413,7 @@ onBeforeUnmount(() => {
 
 .docker-logs-pre {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   margin: 0;
   padding: 8px;
