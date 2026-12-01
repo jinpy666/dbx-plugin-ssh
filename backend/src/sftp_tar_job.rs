@@ -32,6 +32,9 @@ use crate::exec::shell_quote;
 
 /// 公共前导：临时目录、陷阱、心跳与监工。调用方已设置 `A D Z I`。
 ///
+/// `nap` 的单位是 1/100 s：起步 8 次 20 ms 短睡（几十毫秒内跑完的小归档不为
+/// 轮询粒度多付 100 ms+），之后 100 ms；不支持小数 sleep 的系统退化为整秒。
+///
 /// 等 tar 退出看的是 tar 进程本身（`kill -0`），**不是** `$T/code`：写 code 的监工
 /// 子 shell 可能先于 tar 被信号带走（macOS sshd 在客户端断开时会把 HUP 发给整个
 /// 会话进程组，子 shell 默认处置即死，永远不会写 code——旧写法会白等满 10 s 才走
@@ -44,9 +47,12 @@ use crate::exec::shell_quote;
 const PRELUDE: &str = r#"
 T=$(mktemp -d "${TMPDIR:-/tmp}/dbx-tar.XXXXXX" 2>/dev/null);
 if [ -z "$T" ]; then echo "X 70 cannot create a temporary directory"; exit 0; fi;
-M=direct; X=$D; PD=;
+M=direct; X=$D; PD=; NN=0;
 nap() {
-if sleep 0.1 2>/dev/null; then U=1; else sleep 1; U=10; fi;
+NN=$((NN+1));
+if [ "$NN" -le 8 ]; then
+if sleep 0.02 2>/dev/null; then U=2; else sleep 1; U=100; fi;
+elif sleep 0.1 2>/dev/null; then U=10; else sleep 1; U=100; fi;
 };
 cleanup() {
 if [ "$M" = stage ] && [ -d "$X" ]; then chmod -R u+rwX "$X" 2>/dev/null; rm -rf "$X"; fi;
@@ -55,7 +61,7 @@ rm -rf "$T";
 stop() {
 if [ -s "$T/pid" ]; then read -r PD <"$T/pid"; kill "$PD" 2>/dev/null; kill -CONT "$PD" 2>/dev/null; fi;
 W=0;
-while [ -n "$PD" ] && kill -0 "$PD" 2>/dev/null && [ "$W" -lt 100 ]; do nap; W=$((W+U)); done;
+while [ -n "$PD" ] && kill -0 "$PD" 2>/dev/null && [ "$W" -lt 1000 ]; do nap; W=$((W+U)); done;
 if [ -n "$PD" ] && kill -0 "$PD" 2>/dev/null; then kill -9 "$PD" 2>/dev/null; sleep 1; fi;
 };
 abort() {
@@ -77,7 +83,7 @@ run() {
 R=0;
 while [ ! -f "$T/code" ]; do
 nap; R=$((R+U));
-if [ "$R" -ge 20 ]; then R=0; beat; fi;
+if [ "$R" -ge 200 ]; then R=0; beat; fi;
 done;
 read -r C <"$T/code";
 };

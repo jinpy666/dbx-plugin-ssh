@@ -28,7 +28,10 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
     ("mcp.rs", 8971),
-    ("exec.rs", 4777),
+    // +66：ExecWatch（流式 stdout + 空闲超时）——run_to_completion 的可选观察器与
+    // exec_plain_watched / exec_with_sudo_watched 两个薄入口，整包解包监工作业
+    // （sftp_extract.rs）用；原有 *_cancellable 入口签名不变。
+    ("exec.rs", 4843),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -44,12 +47,15 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
-    ("main.rs", 3387),
+    // +28：sftp/extract 分派臂多传 execId/archiveSize/stallTimeoutSecs 与 emitter，
+    // 新增 sftp/extract/probe 一条臂（逻辑都在 sftp_extract.rs）。
+    ("main.rs", 3415),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
-    ("sftp_ext.rs", 2050),
+    // -160：extract 及其 tar 命令构造/测试搬到 sftp_extract.rs + sftp_tar_job.rs。
+    ("sftp_ext.rs", 1890),
     ("telnet_session.rs", 1839),
     ("preferences.rs", 1651),
     ("sftp_raw.rs", 1648),
