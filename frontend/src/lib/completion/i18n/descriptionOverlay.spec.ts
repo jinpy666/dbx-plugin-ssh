@@ -5,7 +5,9 @@
 // 以及对 item 其他字段的不变性。
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import snapshot from "../../../../vendor/fig-specs/snapshot.json";
 import {
+  TABLE_ALIASES,
   applyOverlay,
   compileTable,
   expandKey,
@@ -217,5 +219,17 @@ describe("loadTable（真实 zh-CN 译表冒烟）", () => {
     expect(table).toBeInstanceOf(Map);
     expect(table?.get("-l")).toBeTruthy();
     await expect(loadTable("zh-CN", "definitely-not-a-spec")).resolves.toBeNull();
+  });
+});
+
+describe("TABLE_ALIASES（别名命令复用译表）", () => {
+  it("与 vendored 语料的 alias 包装模块（snapshot.aliasWrappers）一致，防漂移", () => {
+    expect(TABLE_ALIASES).toEqual((snapshot as { aliasWrappers?: Record<string, string> }).aliasWrappers ?? {});
+  });
+  it("别名命令命中目标命令的译表", async () => {
+    expect(hasTable("zh-CN", "pip3")).toBe(true);
+    const viaAlias = await loadTable("zh-CN", "pip3");
+    const direct = await loadTable("zh-CN", "pip");
+    expect(viaAlias).toBe(direct);
   });
 });

@@ -41,6 +41,14 @@ function indexLoaders(glob: Record<string, TableLoader>): Record<string, TableLo
   return out;
 }
 
+/**
+ * 译表别名：别名命令复用目标命令的译表（与 vendored 语料的 alias 包装模块一一对应，
+ * 见 snapshot.json aliasWrappers；descriptionOverlay.spec 校验二者一致）。
+ * pip3 上游就是 `{ ...pip, name: "pip3" }`，描述完全相同，不重复维护译表。
+ */
+export const TABLE_ALIASES: Readonly<Record<string, string>> = { pip3: "pip" };
+const tableNameOf = (command: string): string => TABLE_ALIASES[command] ?? command;
+
 /** 键别名展开："-m|--message" → 两条；多段取笛卡尔积（段数/别名数都很小）。 */
 export function expandKey(key: string): string[] {
   let acc: string[][] = [[]];
@@ -62,11 +70,11 @@ export function compileTable(raw: RawTable): Map<string, string> {
 
 const tableCache = new Map<string, Map<string, string> | null>();
 const tablePending = new Map<string, Promise<Map<string, string> | null>>();
-const cacheKey = (locale: OverlayLocale, command: string) => `${locale}:${command}`;
+const cacheKey = (locale: OverlayLocale, command: string) => `${locale}:${tableNameOf(command)}`;
 
 /** 该命令是否有译表（同步，glob 索引）。 */
 export function hasTable(locale: OverlayLocale, command: string): boolean {
-  return Object.prototype.hasOwnProperty.call(loaders[locale], command);
+  return Object.prototype.hasOwnProperty.call(loaders[locale], tableNameOf(command));
 }
 
 /** 已加载的译表（未加载返回 undefined；无译表/加载失败返回 null）。 */
@@ -82,7 +90,7 @@ export function loadTable(locale: OverlayLocale, command: string): Promise<Map<s
   if (!hasTable(locale, command)) return Promise.resolve(null);
   let pending = tablePending.get(key);
   if (!pending) {
-    pending = loaders[locale][command]()
+    pending = loaders[locale][tableNameOf(command)]()
       .then((mod) => compileTable(mod.default))
       .catch(() => null) // 译表加载失败 → 回退英文，不影响补全
       .then((table) => {
