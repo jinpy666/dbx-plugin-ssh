@@ -1,0 +1,431 @@
+//! 认证顺序/结果的特征化回归（会话建立提速的安全网，#326 后续）。
+//!
+//! 用一个会逐条记录「服务端看到的认证请求」的 russh 服务端，固定住各认证配置
+//! （仅密钥 / 仅密码 / 密钥+密码 / Auto / none）在线路上的**请求顺序**与**最终
+//! 结果**。这些断言在改动前的代码上就成立；任何让认证多试、少试、换序、绕过广告
+//! 门槛的改动（例如省掉 `none` 探测）都会在这里变红。
+//!
+//! 记录格式：`none`、`password:<值>`、`pk-offer:<key标签>`（公钥查询/探测）、
+//! `pk-sign:<key标签>`（带签名的真正认证）、`kbd`。密钥由固定种子展开，口令是测试
+//! 常量，不涉及任何真实凭据。
+
+use super::*;
+use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey};
+use russh::keys::ssh_key::LineEnding;
+use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
+use russh::{Channel, MethodKind, MethodSet};
+
+const TEST_PASSWORD: &str = "order-test-secret";
+
+fn seeded_key(seed: u8) -> russh::keys::PrivateKey {
+    russh::keys::PrivateKey::from(Ed25519Keypair::from_seed(
+        &[seed; Ed25519PrivateKey::BYTE_SIZE],
+    ))
+}
+
+fn key_text(seed: u8) -> String {
+    seeded_key(seed)
+        .to_openssh(LineEnding::LF)
+        .expect("encode test key")
+        .to_string()
+}
+
+/// 服务端策略：广告哪些方法、哪些凭据会被接受。
+#[derive(Clone)]
+struct Policy {
+    methods: Vec<MethodKind>,
+    accept_none: bool,
+    accept_password: bool,
+    /// 被接受的密钥种子；其它密钥在探测（`pk-offer`）阶段就被拒。
+    accepted_key_seeds: Vec<u8>,
+}
+
+impl Policy {
+    fn new(methods: &[MethodKind]) -> Self {
+        Self {
+            methods: methods.to_vec(),
+            accept_none: false,
+            accept_password: false,
+            accepted_key_seeds: Vec::new(),
+        }
+    }
+    fn accepting_password(mut self) -> Self {
+        self.accept_password = true;
+        self
+    }
+    fn accepting_keys(mut self, seeds: &[u8]) -> Self {
+        self.accepted_key_seeds = seeds.to_vec();
+        self
+    }
+    fn accepting_none(mut self) -> Self {
+        self.accept_none = true;
+        self
+    }
+}
+
+#[derive(Clone)]
+struct RecordingServer {
+    policy: Policy,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+fn key_tag(key: &russh::keys::ssh_key::PublicKey) -> (String, Option<u8>) {
+    for seed in 1..=9u8 {
+        if seeded_key(seed).public_key() == key {
+            return (format!("key{seed}"), Some(seed));
+        }
+    }
+    ("unknown-key".to_string(), None)
+}
+
+impl RecordingServer {
+    fn record(&self, entry: impl Into<String>) {
+        self.log.lock().unwrap().push(entry.into());
+    }
+    fn key_gate(&self, key: &russh::keys::ssh_key::PublicKey, stage: &str) -> Auth {
+        let (tag, seed) = key_tag(key);
+        self.record(format!("{stage}:{tag}"));
+        match seed {
+            Some(seed) if self.policy.accepted_key_seeds.contains(&seed) => Auth::Accept,
+            _ => Auth::reject(),
+        }
+    }
+}
+
+impl russh::server::Server for RecordingServer {
+    type Handler = Self;
+    fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> Self {
+        self.clone()
+    }
+}
+
+impl russh::server::Handler for RecordingServer {
+    type Error = russh::Error;
+
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        self.record("none");
+        Ok(if self.policy.accept_none {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
+    }
+
+    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.record(format!("password:{password}"));
+        Ok(
+            if self.policy.accept_password && password == TEST_PASSWORD {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
+    }
+
+    async fn auth_publickey_offered(
+        &mut self,
+        _user: &str,
+        key: &russh::keys::ssh_key::PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        Ok(self.key_gate(key, "pk-offer"))
+    }
+
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        key: &russh::keys::ssh_key::PublicKey,
+    ) -> Result<Auth, Self::Error> {
+        Ok(self.key_gate(key, "pk-sign"))
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        _response: Option<russh::server::Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        self.record("kbd");
+        Ok(Auth::reject())
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+}
+
+async fn spawn_server(
+    policy: Policy,
+) -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("bind recording server");
+    let port = listener.local_addr().expect("addr").port();
+    let mut methods = MethodSet::empty();
+    for method in &policy.methods {
+        methods.push(*method);
+    }
+    let config = Arc::new(russh::server::Config {
+        methods,
+        keys: vec![seeded_key(200)],
+        auth_rejection_time: Duration::from_millis(5),
+        auth_rejection_time_initial: Some(Duration::from_millis(5)),
+        ..Default::default()
+    });
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut server = RecordingServer {
+        policy,
+        log: log.clone(),
+    };
+    let task = tokio::spawn(async move {
+        let _ = server.run_on_socket(config, &listener).await;
+    });
+    (port, log, task)
+}
+
+/// 构造连接：`authentication` 取 `external_config.authentication` 的拼写；`key_seed`
+/// 给出则把该种子密钥作为私钥文本放进连接密钥，`password` 为真则配置测试口令。
+fn connection(
+    port: u16,
+    authentication: &str,
+    key_text_value: Option<String>,
+    password: bool,
+) -> StoredConnection {
+    let secrets = match key_text_value {
+        Some(text) => json!({ "private_key": text }),
+        None => json!({}),
+    };
+    let mut params = json!({
+        "connection": {
+            "id": "auth-order",
+            "name": "auth-order",
+            "db_type": "ssh",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "orderuser",
+            "connection_secrets": secrets,
+            "external_config": { "authentication": authentication },
+        }
+    });
+    if password {
+        params["connection"]["password"] = json!(TEST_PASSWORD);
+    }
+    StoredConnection::from_lifecycle_params(&params).expect("connection")
+}
+
+fn runtime() -> Arc<SshRuntime> {
+    let data_dir = std::env::temp_dir().join(format!("dbx-auth-order-{}", Uuid::new_v4()));
+    Arc::new(SshRuntime::new(data_dir).with_auto_trust_keys())
+}
+
+async fn authenticate(
+    policy: Policy,
+    build: impl FnOnce(u16) -> StoredConnection,
+) -> (Result<(), String>, Vec<String>) {
+    let (port, log, server) = spawn_server(policy).await;
+    let result = runtime().connect_headless(&build(port)).await.map(|_| ());
+    server.abort();
+    let seen = log.lock().unwrap().clone();
+    (result, seen)
+}
+
+fn as_strs(log: &[String]) -> Vec<&str> {
+    log.iter().map(String::as_str).collect()
+}
+
+fn password_entry() -> String {
+    format!("password:{TEST_PASSWORD}")
+}
+
+// ---- 仅密钥 -------------------------------------------------------------
+
+#[tokio::test]
+async fn private_key_only_probes_none_then_offers_then_signs() {
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "private-key", Some(key_text(1)), false)
+    })
+    .await;
+    result.expect("accepted key must log in");
+    assert_eq!(as_strs(&log), ["none", "pk-offer:key1", "pk-sign:key1"]);
+}
+
+#[tokio::test]
+async fn private_key_only_rejection_never_falls_back_to_password() {
+    // 服务端同时开放 password 且口令可用——但用户选的是「仅密钥」，被拒后必须
+    // 直接报密钥认证失败，绝不静默改用密码。
+    let policy = Policy::new(&[MethodKind::PublicKey, MethodKind::Password])
+        .accepting_password()
+        .accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "private-key", Some(key_text(2)), true)
+    })
+    .await;
+    assert_eq!(
+        result.expect_err("rejected key"),
+        "SSH private-key authentication was rejected"
+    );
+    assert_eq!(as_strs(&log), ["none", "pk-offer:key2"]);
+}
+
+// ---- 仅口令 --------------------------------------------------
+
+#[tokio::test]
+async fn password_only_sends_password_after_none_probe() {
+    let policy = Policy::new(&[MethodKind::Password]).accepting_password();
+    let (result, log) = authenticate(policy, |port| connection(port, "password", None, true)).await;
+    result.expect("password accepted");
+    assert_eq!(as_strs(&log), ["none".to_string(), password_entry()]);
+}
+
+#[tokio::test]
+async fn password_only_refuses_to_send_password_when_not_advertised() {
+    // 公钥专用主机：none 探测的广告里没有 password / keyboard-interactive，
+    // 口令一个字节都不能发出去，错误文案带上服务端实际广告的方法。
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| connection(port, "password", None, true)).await;
+    let error = result.expect_err("must refuse");
+    assert!(
+        error.contains("did not advertise password or keyboard-interactive authentication"),
+        "{error}"
+    );
+    assert!(error.contains("server advertises: publickey"), "{error}");
+    assert_eq!(as_strs(&log), ["none"], "the password must never be sent");
+}
+
+#[tokio::test]
+async fn password_only_wrong_password_is_reported_after_a_single_attempt() {
+    let policy = Policy::new(&[MethodKind::Password]); // 不接受任何口令
+    let (result, log) = authenticate(policy, |port| connection(port, "password", None, true)).await;
+    let error = result.expect_err("rejected password");
+    assert!(error.to_lowercase().contains("reject"), "{error}");
+    assert_eq!(
+        as_strs(&log),
+        ["none".to_string(), password_entry()],
+        "exactly one password attempt"
+    );
+}
+
+// ---- 密钥 + 口令 -----------------------------------------------
+
+#[tokio::test]
+async fn private_key_then_password_uses_password_only_after_key_is_rejected() {
+    let policy = Policy::new(&[MethodKind::PublicKey, MethodKind::Password])
+        .accepting_password()
+        .accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "private-key-password", Some(key_text(2)), true)
+    })
+    .await;
+    result.expect("password after rejected key");
+    assert_eq!(
+        as_strs(&log),
+        [
+            "none".to_string(),
+            "pk-offer:key2".to_string(),
+            password_entry()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn private_key_then_password_does_not_send_password_when_key_is_accepted() {
+    let policy = Policy::new(&[MethodKind::PublicKey, MethodKind::Password])
+        .accepting_password()
+        .accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "private-key-password", Some(key_text(1)), true)
+    })
+    .await;
+    result.expect("key accepted");
+    assert_eq!(as_strs(&log), ["none", "pk-offer:key1", "pk-sign:key1"]);
+}
+
+// ---- Auto（password → key → keyboard-interactive → agent）-----------------
+
+#[tokio::test]
+async fn auto_tries_password_first_and_stops_on_success() {
+    let policy = Policy::new(&[MethodKind::Password, MethodKind::PublicKey])
+        .accepting_password()
+        .accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "auto", Some(key_text(1)), true)
+    })
+    .await;
+    result.expect("auto password stage");
+    assert_eq!(as_strs(&log), ["none".to_string(), password_entry()]);
+}
+
+#[tokio::test]
+async fn auto_falls_through_from_rejected_password_to_key() {
+    let policy = Policy::new(&[MethodKind::Password, MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "auto", Some(key_text(1)), true)
+    })
+    .await;
+    result.expect("auto key stage");
+    assert_eq!(
+        as_strs(&log),
+        [
+            "none".to_string(),
+            password_entry(),
+            "pk-offer:key1".to_string(),
+            "pk-sign:key1".to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auto_skips_password_stage_when_server_does_not_advertise_it() {
+    // none 探测的广告驱动 Auto 的口令阶段门：公钥专用主机上口令阶段被跳过、
+    // 一个字节都不发，直接走密钥。
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection(port, "auto", Some(key_text(1)), true)
+    })
+    .await;
+    result.expect("auto key stage");
+    assert_eq!(as_strs(&log), ["none", "pk-offer:key1", "pk-sign:key1"]);
+}
+
+// ---- none 相关语义 --------------------------------------------------------
+
+#[tokio::test]
+async fn server_accepting_none_logs_in_before_any_credential_is_touched() {
+    // 开放（none 即放行）的服务端：旧行为是 none 一过就登录成功，私钥文本
+    // 根本不会被读取/解码，口令也不会被发送。省掉 none 探测的改动会让这里变红。
+    for (authentication, secret, password) in [
+        ("private-key", Some("not a private key".to_string()), false),
+        ("password", None, true),
+        (
+            "private-key-password",
+            Some("not a private key".to_string()),
+            true,
+        ),
+        ("auto", Some("not a private key".to_string()), true),
+    ] {
+        let policy = Policy::new(&[MethodKind::PublicKey]).accepting_none();
+        let (result, log) = authenticate(policy, |port| {
+            connection(port, authentication, secret.clone(), password)
+        })
+        .await;
+        result.unwrap_or_else(|error| panic!("{authentication}: {error}"));
+        assert_eq!(as_strs(&log), ["none"], "{authentication}");
+    }
+}
+
+#[tokio::test]
+async fn explicit_none_authentication_reports_rejection_after_one_probe() {
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| connection(port, "none", None, false)).await;
+    assert_eq!(
+        result.expect_err("none rejected"),
+        "SSH server rejected unauthenticated access"
+    );
+    assert_eq!(as_strs(&log), ["none"]);
+}

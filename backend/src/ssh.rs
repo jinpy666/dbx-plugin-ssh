@@ -264,6 +264,8 @@ impl SshRuntime {
 }
 
 #[cfg(test)]
+mod auth_order_tests;
+#[cfg(test)]
 mod channel_error_tests;
 #[cfg(test)]
 mod connect_perf_tests;
