@@ -533,103 +533,6 @@ pub async fn archive(
     Ok(json!({ "path": target, "size": size }))
 }
 
-/// `sftp/extract` — unpacks a remote `.tar.gz`/`.tgz`/`.tar` archive into
-/// `destination_path` after `mkdir -p`. With `overwrite` disabled the member
-/// listing is compared against the destination first and any name collision
-/// aborts before anything is written. `.zip` is unsupported.
-///
-/// `sudo`（文件夹整包上传车道配套）：列档与解包都经 sudo 编排（root 读归档、
-/// 写登录用户不可写的目标目录）；撞名预检跳过——整包车道的语义就是解包覆盖，
-/// 逐文件的 rename/ask 策略作用于归档文件名本身。
-pub async fn extract(
-    runtime: &SshRuntime,
-    session_id: &str,
-    archive_path: &str,
-    destination_path: &str,
-    overwrite: bool,
-    sudo: bool,
-) -> Result<(), String> {
-    runtime.ensure_writable(session_id).await?;
-    let archive = normalize_remote_path(archive_path)?;
-    let destination = normalize_remote_path(destination_path)?;
-    let compressed = tar_z_flag(&archive)?;
-    if sudo {
-        // 列档先行仍是归档校验（坏档/空档在 sudo tar -t 的非零退出或空输出
-        // 上暴露），再解包。
-        let listing = crate::sudo_fs::sudo_exec(
-            runtime,
-            session_id,
-            &build_tar_list_command(&archive, compressed),
-            REMOTE_TAR_TIMEOUT_SECS,
-        )
-        .await?;
-        if listing.trim().is_empty() {
-            return Err("Archive is empty or could not be listed".to_string());
-        }
-        if contains_unsafe_members(&listing) {
-            return Err(
-                "Archive contains absolute or '..' members that would escape the destination"
-                    .to_string(),
-            );
-        }
-        crate::sudo_fs::sudo_exec(
-            runtime,
-            session_id,
-            &build_extract_command(&archive, &destination, compressed),
-            REMOTE_TAR_TIMEOUT_SECS,
-        )
-        .await?;
-        return Ok(());
-    }
-    // Listing first validates the archive and yields its top-level entries.
-    let listing = runtime
-        .exec(
-            session_id,
-            None,
-            &build_tar_list_command(&archive, compressed),
-            false,
-            Some(REMOTE_TAR_TIMEOUT_SECS),
-        )
-        .await?;
-    check_exec_success(&listing, "archive listing")?;
-    let members = listing
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if contains_unsafe_members(members) {
-        return Err(
-            "Archive contains absolute or '..' members that would escape the destination"
-                .to_string(),
-        );
-    }
-    let top_entries = unique_top_level_entries(members);
-    if top_entries.is_empty() {
-        return Err("Archive is empty or could not be listed".to_string());
-    }
-    if !overwrite {
-        let sftp = runtime.sftp(session_id).await?;
-        let session = sftp.lock().await;
-        for entry in &top_entries {
-            let candidate = format!("{}/{}", destination.trim_end_matches('/'), entry);
-            if session.symlink_metadata(candidate).await.is_ok() {
-                return Err(format!(
-                    "Destination already contains '{entry}'; pass overwrite to replace it"
-                ));
-            }
-        }
-    }
-    let outcome = runtime
-        .exec(
-            session_id,
-            None,
-            &build_extract_command(&archive, &destination, compressed),
-            false,
-            Some(REMOTE_TAR_TIMEOUT_SECS),
-        )
-        .await?;
-    check_exec_success(&outcome, "extract")
-}
-
 // ---------------------------------------------------------------------------
 // Symlinks
 // ---------------------------------------------------------------------------
@@ -1186,27 +1089,9 @@ fn build_archive_command(temporary: &str, parent: &str, relatives: &[String]) ->
     )
 }
 
-/// `tar -t[z]f <archive>` — member listing used by the overwrite pre-check.
-fn build_tar_list_command(archive: &str, compressed: bool) -> String {
-    let z_flag = if compressed { "z" } else { "" };
-    format!("tar -t{z_flag}f {}", shell_quote(archive))
-}
-
-/// `mkdir -p <dest> && tar -x[z]f <archive> -C <dest> --`. The trailing `--`
-/// keeps archive-internal member names from being parsed as tar options.
-fn build_extract_command(archive: &str, destination: &str, compressed: bool) -> String {
-    let z_flag = if compressed { "z" } else { "" };
-    format!(
-        "mkdir -p {} && tar -x{z_flag}f {} -C {} --",
-        shell_quote(destination),
-        shell_quote(archive),
-        shell_quote(destination)
-    )
-}
-
 /// Whether the archive name calls for the gzip `z` flag; `.zip` and anything
 /// else are rejected, matching tiny-rdm's tar-only support.
-fn tar_z_flag(archive: &str) -> Result<bool, String> {
+pub(crate) fn tar_z_flag(archive: &str) -> Result<bool, String> {
     let name = archive.to_ascii_lowercase();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Ok(true)
@@ -1227,7 +1112,7 @@ fn tar_z_flag(archive: &str) -> Result<bool, String> {
 /// Distinct top-level entry names from a `tar -t` listing. `./dir/file`,
 /// `dir/` and `name` all reduce to their first component; `..` members and
 /// blank lines are ignored.
-fn unique_top_level_entries(listing: &str) -> Vec<String> {
+pub(crate) fn unique_top_level_entries(listing: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
     for line in listing.lines() {
@@ -1248,7 +1133,7 @@ fn unique_top_level_entries(listing: &str) -> Vec<String> {
 /// but does not neutralize `..`, so an archive containing either must be
 /// refused instead of unpacked (catastrophic under the sudo lane, where the
 /// extraction runs as root).
-fn contains_unsafe_members(listing: &str) -> bool {
+pub(crate) fn contains_unsafe_members(listing: &str) -> bool {
     listing.lines().any(|line| {
         let trimmed = line.trim().trim_start_matches("./");
         trimmed.starts_with('/') || trimmed.split('/').any(|segment| segment == "..")
@@ -1594,51 +1479,6 @@ mod tests {
         // 正常成员、嵌套路径、空行放行。
         assert!(!contains_unsafe_members("good.txt\ndir/nested.txt\n"));
         assert!(!contains_unsafe_members("./root/sub/file.log"));
-    }
-
-    #[test]
-    fn tar_commands_carry_the_z_flag_and_destination() {
-        assert_eq!(
-            build_tar_list_command("/tmp/a.tgz", true),
-            "tar -tzf '/tmp/a.tgz'"
-        );
-        assert_eq!(
-            build_extract_command("/tmp/a.tar", "/opt/app", false),
-            "mkdir -p '/opt/app' && tar -xf '/tmp/a.tar' -C '/opt/app' --"
-        );
-        assert_eq!(
-            build_extract_command("/tmp/a.tgz", "/opt/app", true),
-            "mkdir -p '/opt/app' && tar -xzf '/tmp/a.tgz' -C '/opt/app' --"
-        );
-    }
-
-    /// 引号包裹补充：归档名/目标目录含空格或单引号（远端用户目录常态）
-    /// 时，listing/extract 命令的每个参数都必须被 shell_quote 包裹并转义，
-    /// 否则嵌入的 `;`/反引号会被远端 shell 当作新命令执行（对标 Tabby
-    /// "用户路径永不进入 shell 语法位"的约定）。
-    #[test]
-    fn tar_commands_quote_names_with_spaces_and_quotes() {
-        // 未压缩 .tar 的 listing 走无 z 形态。
-        assert_eq!(
-            build_tar_list_command("/tmp/my archive.tar", false),
-            "tar -tf '/tmp/my archive.tar'"
-        );
-        // 单引号名：'\'' 转义后整条命令仍是单参数语义。
-        assert_eq!(
-            build_tar_list_command("/tmp/it's.tar.gz", true),
-            r"tar -tzf '/tmp/it'\''s.tar.gz'"
-        );
-        assert_eq!(
-            build_extract_command("/tmp/my archive.tar.gz", "/opt/my app", true),
-            "mkdir -p '/opt/my app' && tar -xzf '/tmp/my archive.tar.gz' -C '/opt/my app' --"
-        );
-        // 恶意注入段不得逃出引号位。
-        let hostile = build_extract_command("/tmp/evil'; rm -rf / #.tar.gz", "/opt/app", true);
-        assert!(
-            hostile.contains(r"'/tmp/evil'\''; rm -rf / #.tar.gz'"),
-            "{hostile}"
-        );
-        assert!(hostile.starts_with("mkdir -p '/opt/app' && tar -xzf '"));
     }
 
     #[test]

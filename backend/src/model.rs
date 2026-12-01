@@ -210,6 +210,13 @@ pub struct StoredConnection {
     /// (TMOUT, bastion keystroke audits) never fire. 0 = off; the parser
     /// clamps enabled values into 5..=3600.
     pub terminal_keepalive_secs: u64,
+    /// #108 bastion compatibility: when true the sidecar never types anything
+    /// into this connection's PTY on its own — no session-open prompt hook
+    /// (directory tracking / prompt-newline fix), no startup commands, no
+    /// activity keepalive, no in-terminal auto-sudo and no expect triggers.
+    /// Only the user's own keystrokes reach the remote. Login-time
+    /// authentication (including keyboard-interactive MFA) is unaffected.
+    pub disable_auto_input: bool,
     pub read_only: bool,
     /// Quick Sudo orchestration: sudo password override, TOTP secret, and
     /// prompt hints. Secrets come from `connection_secrets`, tuning from
@@ -388,6 +395,7 @@ impl JumpHost {
             // Jump hops carry no interactive terminal, so no activity
             // keepalive either.
             terminal_keepalive_secs: 0,
+            disable_auto_input: false,
             read_only: false,
             sudo_password: String::new(),
             totp_secret: self.totp_secret.clone(),
@@ -674,6 +682,10 @@ impl StoredConnection {
             terminal_keepalive_secs: clamp_terminal_keepalive(
                 config_u64(external_config, connection, "terminal_keepalive_secs").unwrap_or(0),
             ),
+            disable_auto_input: external_config
+                .and_then(|config| config.get("disable_auto_input"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             // 只读门禁收敛：连接表单 read_only（插件特定配置项）∥ 宿主标准
             // read_only（ConnectionConfig 通用设置）。
             read_only: external_config
@@ -956,7 +968,7 @@ pub struct SftpEntry {
     pub lossy: bool,
     /// 符号链接指向的目标类型（issue #330），取值 `directory`/`file`/
     /// `other`（指向链接或无法判定）。仅 `kind == "symlink"` 的条目做一次
-    /// 跟随探测，探测失败或非链接条目字段省略。**只用于渲染与导航**：
+    /// 跟随探测（sudo 车道见 `sudo_fs/link_probe.rs`），失败/非链接省略。**只用于渲染与导航**：
     /// delete/rename/递归判型永远按链接自身处理，绝不因本字段变成递归
     /// 删除（见前端 `useSftpDelete`）。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1307,6 +1319,7 @@ mod tests {
             "connect_timeout_secs",
             "keepalive_interval_secs",
             "terminal_keepalive_secs",
+            "disable_auto_input",
             "set_env",
             "triggers_enabled",
             "triggers",
@@ -3223,6 +3236,7 @@ mod manifest_contract_tests {
             "connect_timeout_secs",
             "keepalive_interval_secs",
             "terminal_keepalive_secs",
+            "disable_auto_input",
             "set_env",
             "triggers_enabled",
             "triggers",
@@ -3377,6 +3391,7 @@ mod manifest_contract_tests {
             ("connect_timeout_secs", Value::from(30)),
             ("keepalive_interval_secs", Value::from(30)),
             ("terminal_keepalive_secs", Value::from(0)),
+            ("disable_auto_input", Value::from(false)),
             ("triggers_enabled", Value::from(false)),
             ("sudo_source", Value::from("custom")),
             ("sudo_use_pty", Value::from(false)),

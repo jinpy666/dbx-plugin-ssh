@@ -121,3 +121,34 @@ redis-cli / ss / ip / netstat 上游无 spec，无法纳入。
 表现为 aws/acm* 等偶发 ENOENT、snapshot.sizes/skipped 抖动）已按「/ → __」展平 outDir 根治，并保留 ≤2 次重试兜底。
 实测：默认 TMPDIR 连续多次运行、三个不同 TMPDIR 冷启动运行，vendor 目录 diff 均为空。
 
+
+## 单文件 UI 体积瘦身（issue #326，`ui/index.html`）
+
+基线 raw 26.87MB / gzip 7.24MB（gzip -6）→ 现 raw 20.93MB（-22.1%）/ gzip 5.96MB（-17.8%）。
+`ui/index.html` 的体积直接决定宿主 `srcdoc` 载入时的解析成本：本地 Chrome 实测 DOMContentLoaded
+780ms → 675ms；去掉整份语料的对照实验为 540ms，说明**解析/编译成本与脚本字节数成正比**（延迟求值
+省不下这部分，只有减字节才行）。四项改动：
+
+1. **语料只内联一份**（-4.4MB raw / -0.93MB gzip）。此前主 bundle 与 inline worker 各打包一份语料。
+   现 worker 只含引擎（`fig/figSourceEngine.ts`，不 import 语料），握手后按名向主线程取 spec
+   （`fig/specTransfer.ts`；协议见 `worker/engineRunner.ts` 的 `EngineWorkerInit / SpecRequest / SpecReply`）。
+   首次使用某命令多一次往返（实测 +~4ms），之后与原来同速。序列化保真函数占位、`undefined`、稀疏数组
+   空洞（next 的 `--hostname` 别名数组含空洞）。**sync_fig_specs 更新语料后必须跑**
+   `FIG_DIFF_EXHAUSTIVE=1 pnpm --dir frontend exec vitest run src/lib/completion/fig/specTransfer.spec.ts`
+   （8.6 万行输出逐字节对比；默认 CI 档 2.6 万行 + 全 spec 结构同构断言）。
+2. **构建护栏**：`build.mjs` 断言语料金丝雀文本在产物中恰好出现 1 次（`buildPlugins/corpusCanary.mjs`），
+   防止 worker 再次重复内联。
+3. **重复长字面量提取**（-1.3MB raw / -0.28MB gzip，`buildPlugins/internDuplicateLiterals.mjs`）。
+   依赖里逐字相同、相距很远的长字符串（rtf.js 各码页行表、@file-viewer 各 renderer 重复文案、语料里
+   相同描述）gzip 32KB 窗口压不掉。renderChunk 阶段按运行时字符串值归并为 chunk 顶层 `var`，不动属性键 /
+   类成员键 / 指令 / import-export / 标签模板，改写后重新 parse 校验（失败则放弃改写）。
+4. **文本 base64 data URL 明文化**（-0.2MB raw / -82KB gzip，`buildPlugins/decodeTextDataUrls.mjs`）。
+   Vite 内联资源一律 `data:<mime>;base64,`，对 JS/CSS 是纯损失（+33% 且几乎不可压缩）。pptx worker 与
+   file-viewer 样式表改为 `charset=utf-8,` + `Reflect.apply(encodeURIComponent, …)`（用 `Reflect.apply`
+   是因为压缩器会把 `encodeURIComponent(常量)` 折叠成更大的百分号字面量）。方案/MIME 不变。
+
+**未做（需产品/集成裁决）**：七语文案按需拆分——`codeSplitting:false` 下动态 import 被内联为"首次调用才
+求值"的 `__esm` 包装，只省求值不省下载/扫描，七语合计约 0.7MB 且仅 ~2.5KB/语言与英文相同，收益可忽略；
+i18n 改列式布局（每个 key 只存一份，实测 raw -266KB / gzip -68KB）需重排 7 语 × 1856 key 的源数据；
+main 线程语料改为纯文本懒求值（预估 DOMContentLoaded 再 -130ms）需 `collectGenerators`/postProcess
+经 worker 异步化，且 fallback 依赖 eval/CSP，属命令执行链路改动，需人工评审。

@@ -755,6 +755,30 @@
           }
         },
         {
+          "key": "disable_auto_input",
+          "label": "Disable auto-input",
+          "type": "boolean",
+          "binding": "config",
+          "default": false,
+          "description": "Never type into the terminal automatically: no prompt hook (directory follow), startup commands, keepalive keystrokes, auto-sudo or auto-reply rules. Turn on for bastion hosts with interactive menus. Login authentication is unaffected.",
+          "visible_when": {
+            "all_of": [
+              {
+                "field": "protocol",
+                "one_of": [
+                  "ssh"
+                ]
+              },
+              {
+                "field": "advanced_options",
+                "one_of": [
+                  "true"
+                ]
+              }
+            ]
+          }
+        },
+        {
           "key": "set_env",
           "label": "Environment (SetEnv)",
           "type": "textarea",
@@ -1937,6 +1961,10 @@
               "label": "Keepalive SSH (s)",
               "description": "Intervalo de keepalive SSH; 0 lo desactiva."
             },
+            "disable_auto_input": {
+              "label": "Desactivar entrada automática",
+              "description": "No escribe nada en el terminal por su cuenta: sin hook de prompt (seguimiento de directorio), comandos de inicio, pulsaciones de keepalive, sudo automático ni reglas de respuesta. Actívelo para bastiones con menús interactivos. No afecta a la autenticación de inicio de sesión."
+            },
             "terminal_keepalive_secs": {
               "label": "Keepalive del terminal (s)",
               "description": "Keepalive de inactividad del terminal; 0 lo desactiva."
@@ -2386,6 +2414,10 @@
               "label": "Keepalive SSH (secondi)",
               "description": "Intervallo keepalive SSH; 0 lo disattiva."
             },
+            "disable_auto_input": {
+              "label": "Disattiva input automatico",
+              "description": "Non digita nulla nel terminale da solo: niente hook del prompt (seguimento directory), comandi di avvio, tasti di keepalive, sudo automatico né regole di risposta. Utile per bastion host con menu interattivi. Non influisce sull'autenticazione di accesso."
+            },
             "terminal_keepalive_secs": {
               "label": "Keepalive terminale (secondi)",
               "description": "Keepalive di inattività del terminale; 0 lo disattiva."
@@ -2662,6 +2694,10 @@
             "keepalive_interval_secs": {
               "label": "SSH キープアライブ（秒）",
               "description": "SSH キープアライブ間隔。0 で無効。"
+            },
+            "disable_auto_input": {
+              "label": "自動入力を無効化",
+              "description": "ターミナルへ自動では何も入力しません（プロンプト hook＝ディレクトリ追従、起動コマンド、キープアライブのキー入力、自動 sudo、自動応答ルールを停止）。対話メニュー付きの踏み台（バスチョン）ホスト向け。ログイン認証には影響しません。"
             },
             "terminal_keepalive_secs": {
               "label": "ターミナル キープアライブ（秒）",
@@ -3112,6 +3148,10 @@
               "label": "Keepalive SSH (segundos)",
               "description": "Intervalo do keepalive SSH; 0 desativa."
             },
+            "disable_auto_input": {
+              "label": "Desativar entrada automática",
+              "description": "Não digita nada no terminal por conta própria: sem hook de prompt (acompanhamento de diretório), comandos de inicialização, teclas de keepalive, sudo automático nem regras de resposta. Ative para bastiões com menus interativos. Não afeta a autenticação de login."
+            },
             "terminal_keepalive_secs": {
               "label": "Keepalive do terminal (segundos)",
               "description": "Keepalive de ociosidade do terminal; 0 desativa."
@@ -3388,6 +3428,10 @@
             "keepalive_interval_secs": {
               "label": "SSH 保活（秒）",
               "description": "SSH 保活探测间隔；0 关闭。"
+            },
+            "disable_auto_input": {
+              "label": "禁用自动键入",
+              "description": "不自动向终端键入任何内容：不安装提示符 hook（目录跟随）、不执行启动命令、不发保活击键、不自动应答 sudo/触发器。堡垒机（带交互菜单）建议开启；不影响登录认证。"
             },
             "terminal_keepalive_secs": {
               "label": "终端保活（秒）",
@@ -3751,6 +3795,10 @@
             "keepalive_interval_secs": {
               "label": "SSH 保活（秒）",
               "description": "SSH 保活探測間隔；0 表示關閉。"
+            },
+            "disable_auto_input": {
+              "label": "停用自動鍵入",
+              "description": "不會自動向終端鍵入任何內容：不安裝提示符 hook（目錄跟隨）、不執行啟動命令、不送保活按鍵、不自動回應 sudo／觸發器。堡壘機（含互動選單）建議開啟；不影響登入認證。"
             },
             "terminal_keepalive_secs": {
               "label": "終端保活（秒）",

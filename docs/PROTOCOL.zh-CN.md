@@ -20,8 +20,9 @@ Telnet/VNC/Serial/RDP 的 saved connection 生命周期也走同一入口，但�
 
 每个**交互 shell 会话**打开时，sidecar 在读循环外异步探测远端 shell（`printf '%s' "$SHELL"`，5s 超时判 Other），bash/zsh 会话即向 channel 键入一次 hook 安装行（与启动命令共用命令 FIFO，`interactive_shell_session` 门控——`spawnCommand`/`remote_command` 替代了 shell，绝不向其 stdin 键入 shell 语法）：
 
-- bash 在 `PROMPT_COMMAND` 前置 `__dbx_emit_cwd`，zsh 向 `precmd_functions` 前插同名函数，二者均在**每次提示符绘制前**发一帧 `ESC]7;file://<host><pwd>BEL`（与 SFTP 目录跟随共用同一信号源）；安装行带 `__DBX_CWD_ACTIVE` 幂等守卫与会话本地回滚保护，重复武装为远端 no-op。探测通常晚于首个 Prompt，sidecar 在探测期间短暂缓冲启动输出并扣住其中的首个 Prompt，只发布安装后的 Prompt，避免「先显示再清屏」造成首屏闪烁；探测失败或超时（探测预算 +1s）则原样放行。
+- bash 在 `PROMPT_COMMAND` 前置 `__dbx_emit_cwd`，zsh 向 `precmd_functions` 前插同名函数，二者均在**每次提示符绘制前**发一帧 `ESC]7;file://<host><pwd>BEL`（与 SFTP 目录跟随共用同一信号源）；安装行带 `__DBX_CWD_ACTIVE` 幂等守卫与会话本地回滚保护，重复武装为远端 no-op。探测与终端 channel **并发打开**（#326：终端 `CHANNEL_OPEN` 先入队、探测 channel 紧随其后，两者确认后分别发 PTY/shell 请求与探测 exec，探测结果与首个 Prompt 在同一个 RTT 窗口内到达；旧流程在终端就绪后才起探测，结果总晚约 1 个 RTT；服务端只放行一个 session channel 时被拒的是探测——降级为不装 hook，终端照常打开），探测结果仍可能略晚于首个 Prompt，sidecar 在探测期间短暂缓冲启动输出并扣住其中的首个 Prompt，只发布安装后的 Prompt，避免「先显示再清屏」造成首屏闪烁；探测失败或超时（探测预算 +1s）则原样放行。
 - 武装对会话全生命周期生效：SFTP「跟随目录」开关关闭只停前端导航，**不再拆除钩子**（`ssh/terminal/directoryTracking {enabled:false}` 现为纯前端语义）；开关开启遇已武装则跳过重复安装。
+- **正向证据门与 `disable_auto_input`（issue #108 堡垒机兼容，`docs/BASTION_COMPAT.zh-CN.md`）**：hook 安装行是向 PTY 键入的字节，在堡垒机主机菜单/二次输入提示上会被当成「选择」。因此 hook 的**隐式安装**（探测完成、提示符静默、兜底超时、用户先于提示符输入四条路径）一律先对被扣住的启动输出判定（`ssh/hook_gate.rs`）：判为 shell 提示符（`$ # % > ❯` 尾巴、powerline/箭头字形，或带标题/cwd/OSC 133/`ESC[?2004h` 等 shell 才发的序列）才装；出现菜单特征（编号选项列表、`请输入/请选择/Opt>`、以冒号收尾的输入提示）或两者皆无（Unknown）则**不装**，被扣住的启动输出原样放行（含末尾提示符）。显式 `ssh/terminal/directoryTracking {enabled:true}`（含前端按持久化偏好在会话打开后立刻发来的那一次）在启动窗口内不再立刻键入，改走同一道门；被拒（判为菜单，或连接开启了 `disable_auto_input`）时回报流 2 状态帧 `directory-tracking-unavailable`，前端据此关掉跟随开关并提示，终端保持可用。连接字段 `disable_auto_input`（boolean，默认 false，高级选项）为每连接总开关：开启后不探测 shell、不装 hook、不执行启动命令、不发终端保活击键、不挂终端 auto-sudo 与触发器；登录期认证（含 keyboard-interactive MFA）不受影响，用户自己的按键照常透传。用户显式配置的启动命令（Tabby login-script 语义）不受证据门约束——它们本就是用户为菜单写的自动化。
 - **前端提示符换行**（FinalShell/WindTerm 行为）：`lib/terminalPromptNewline.ts` 字节级变换器把 OSC 7 帧当"提示符即将绘制"信号——可见输出不在行首就在帧前补一帧 CRLF，命令无结尾换行的输出不再与下一个提示符粘连。变换器除插入外逐字节透传（不解码 UTF-8，zmodem 显示流/trzsz 嗅探不受影响）；备用屏（vim/top）与 zmodem/trzsz 传输期间只跟踪不插入；无钩子流（fish/nushell、命令会话、安装失败）恒等直通。会话切换/断开时随命令标记一并复位。
 
 
@@ -93,7 +94,8 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `sftp/download/tree/start` | 递归目录下载启动：远端 `read_dir` 走树扫描（有界），本地镜像目录布局后复用 `sftp/download/next`/`finish`/`sftp/transfer/cancel` 分块管线（见「递归目录下载」节）。`remotePath` 路径形态契约同 `sftp/download/start`（M27-A：列表回传的 wire 形式）。响应附 `compression`（M33：满足压缩条件时改走「远端 tar.gz 单流 → 本地解包 staging 树」通道，见「压缩传输（gzip 混合方案）」节） |
 | `sftp/stat`、`sftp/exists`、`sftp/touch`、`sftp/write` | 扩展文件操作：元信息单查、存在性检查、空文件创建、小文件直写；latin-1 下 `sftp/stat` 整条 wire 还原走裸包 LSTAT，`sftp/exists` 按 `form` 参数分工还原（缺省「wire 前缀 + 显示末段」、`form: "wire"` 整条），均走裸包 LSTAT（M17，见 `sftp/exists` 节） |
 | `sftp/symlink-create`、`sftp/symlink-read`、`sftp/symlink-update` | 符号链接三命令（路径来源分工详见 `sftp/list` 节 M16 段）：`create {target, linkPath}` 与 `update {linkPath, target}` 过 `ensure_writable` 只读门禁，`target` 允许相对路径（symlink 语义，仅清洗不归一）；SFTPv3 无 re-link 原语，update 为「读现指向比对——一致即 no-op，否则先删旧链再重建」；`read {linkPath}` → `{linkPath, target}`。latin-1 车道：linkPath 整条 wire 还原、target/指向文本按显示编码回字节，读↔写闭环（裸包建立失败回退高层，读侧任何失败即回退） |
-| `sftp/archive`、`sftp/extract` | 远端 tar.gz 打包与解压；extract 可选 `sudo: true`（文件夹整包上传车道：列档/解包经 sudo 编排、跳过撞名预检恒覆盖），见「文件夹整包上传（folderArchive）」节 |
+| `sftp/archive`、`sftp/extract` | 远端 tar.gz 打包与解压；extract 可选 `sudo: true`（文件夹整包上传车道：列档/解包经 sudo 编排、跳过撞名预检恒覆盖）。**extract 是带心跳的远端监工作业**：可选 `execId`（`ssh/exec/cancel` 取消句柄）、`archiveSize`（进度分母/无 /proc 预算提示）、`stallTimeoutSecs`（无进展判停，缺省 120，范围 5–3600）；返回 `{success, mode: "staged"\|"direct", entries, elapsedMs}`；解包期间发 `sftp/extract/progress` 事件。见「文件夹整包上传（folderArchive）」节「远端解包作业」 |
+| `sftp/extract/probe` | 整包车道上传**之前**的服务器能力探测：`{sessionId, destinationPath, archiveSize?, sudo?}` → `{supported, tar, selfTest, flavor: "gnu"\|"bsd"\|"busybox"\|"unknown", version, gzip, progress, freeBytes?, requiredBytes?, enoughSpace?, reason?}`。`selfTest` = 远端用与真实作业相同的 `-f - -C --` 形态完整走一遍建档/列档/解包；`enoughSpace` = 目标文件系统剩余 ≥ 2×归档 + 32 MiB。`supported=false`（无 tar、自检失败或空间不足）时前端无声回退逐文件车道；探测 exec 本身失败返回 `{supported: false, reason}` 而非报错 |
 | `sftp/copy`、`sftp/move` | 服务器内复制 / 剪切（逐项执行，目标存在需 `overwrite`）；latin-1 下覆盖预检与同目录 move rename 快路径走裸包字节保真（M17，shell 执行层边界见 `sftp/list` 节） |
 | `sftp/relay/start`、`sftp/relay/cancel`、`sftp/relay/list`、`sftp/relay/history` | **跨主机** SFTP 直传（监控面板「互传」）：双端会话在 sidecar 内流式泵送，字节不经 webview；支持单文件/整目录、进度事件、取消、持久化历史，见「sftp/relay/*」节 |
 | `filesystem/list`、`filesystem/read`、`filesystem/write`、`filesystem/delete`、`filesystem/rename`、`filesystem/createDirectory` | 宿主 filesystem-provider 面（manifest 贡献点）：会话归属 `sessionId` 可省、改传 `connectionId` 自动解析到该连接的存活会话；路径参数统一为 `uri`（`sftp:` scheme，归一化剥 `.`/`..`，**无 `..` 逃逸**）。`list {uri}` → `{entries}`（同 `sftp/list` 形状，固定 auto 编码、不支持 `includeOwner`）；`read {uri, offset?, maxBytes?（缺省 256KiB，钳 1–1MiB）}` → `{dataBase64, contentType, truncated}`；`write {uri, dataBase64, create?=false, overwrite?=false}` 过 `ensure_writable` 只读门禁、≤1 MiB（超限提示改走传输槽）、`.dbx-part` 暂存原子落位；`delete {uri, recursive?=false}`；`rename {sourceUri, targetUri}`。宿主面固定 auto：latin-1 裸包车道不适用（编码容错只面向 SFTP 面板） |
@@ -435,6 +437,18 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 
 返回 `{ path, entries }`，`entries` 为 `SftpEntry` 数组，结构与 `sftp/list` 完全一致（含 `lossy` 标记）（`name`、`uri`、`kind`、`size`、`modifiedAt`、`permissions`、`contentType`，可选字段缺省时省略），并恒定附带 `owner`/`group` 属主与属组名字（来自 `ls -la` 解析，无额外往返；解析不到时省略）。错误：路径不存在或不是目录；sudo 不可用。
 
+**符号链接目标类型（issue #330，不新增协议字段）**：`kind == "symlink"` 的条目携带与 `sftp/list` 相同的可选字段 `targetKind`（`directory`/`file`，同口径：设备/套接字/管道等非目录目标按 sftp 车道的 `FileType::Other => "file"` 归为 `file`），前端 `sftpEntryIsDirectoryLike` 不区分车道。**探测与列目录在同一条远端命令里完成**（一次 exec、一次 sudo 认证，不是每个链接一次 exec）：
+
+```text
+ls -laH [--time-style=+%s] -- '<dir>' && { [timeout 10] sh -c '<常量探测脚本>' sh '<dir>' '<nonce>' 1000; : ; }
+```
+
+- 探测脚本是**常量**，只用 POSIX 内建（`[ -L ]`/`[ -d ]`/`[ -e ]`、`printf`、`for` 通配 `.[!.]* ..?* *`），不为条目 fork 子进程；目录、记录前缀 nonce、数量上限只经位置参数 `$1/$2/$3` 传入，目录路径一律单引号转义（`'` → `'\''`），文件名只作为 `"$f"` 数据出现、永远不被解析为代码。输出记录为 `<nonce><d|f><name>\n`，nonce 每次列目录随机（`uuid v4`），名字中的换行/任意字符不会与记录边界混淆，也无法伪造记录。
+- **降级（旧行为 = 当普通链接显示）**：悬空链接、环路链接（内核 `ELOOP`）、权限/超时导致探测失败、超出单目录 **1000** 个链接的上限、探测段无输出（远端没有可用 `sh -c`、`timeout` 异常等）时，该条目 `targetKind` 缺省且**不报错、不阻塞列表**；探测段以 `&&` 挂在 `ls` 之后并以 `:` 收尾，`ls` 失败时探测不运行，退出码与错误语义、GNU→BusyBox/BSD 的 `--time-style` 回退判定保持原样（回退重跑的是同一条合并命令）。
+- **墙钟上限**：远端有 `timeout`（GNU coreutils/BusyBox）时探测段最多 10 s，被杀后已输出的记录仍保留；stock macOS 无 `timeout`，指向失联网络挂载（stale NFS）的链接可能让探测段停到 `sudo/listDir` 自身的 60 s 超时（登记的残余风险）。
+- **`ls -H`**：`ls -l <指向目录的软链>` 默认只显示链接本身（GNU/BusyBox/BSD 一致），双击进入目录软链得到的是一行 `l` 条目而不是目录内容；`-H` 只对命令行参数跟随链接，目录内条目仍按 lstat 显示。路径语义对齐 `sftp/list`：列表路径是被点击的链接路径本身，子条目 URI 以它为前缀，"上一级"是文本父目录，不做 `realpath`。
+- `kind` 仍是链接自身，delete/rename/递归判型绝不因 `targetKind` 改变。
+
 ### sudo/readFile
 
 按偏移分片读取文件内容。
@@ -518,7 +532,7 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 
 返回 `{ entries: SftpEntry[] }`。`SftpEntry` 基础字段：`name`、`uri`、`kind`（`file`/`directory`/`symlink`/`other`）、`size`、`modifiedAt`、`permissions`、`contentType`（可选字段缺省时省略）、`lossy`（布尔，文件名含 U+FFFD 替换字符时为 `true`，false 时字段省略——上游 lossy 解码后原始字节已不可恢复，UI 据此显示警示标记；语义详见下方 M14-B 文件名编码段）、`targetKind`（可选，`directory`/`file`/`other`；issue #330）。
 
-**符号链接目标类型（issue #330）**：`kind == "symlink"` 的条目额外做一次跟随探测（高层车道 `metadata`/STAT，latin-1 裸包车道 `stat`/FXP_STAT，均由服务器跟随链接），结果写入可选字段 `targetKind`：目标普通目录为 `directory`、普通文件为 `file`、其他/服务器未跟随（仍报链接）为 `other`。**只有 symlink 条目产生探测往返，普通文件/目录零额外 RTT；探测失败（断链、权限、服务器不支持 STAT）时字段省略**，前端保持旧行为（链接文档图标、双击不进入）。该字段只用于渲染与导航：`kind` 仍是链接自身，`sftp/delete`/`sftp/rename`/递归删除/覆盖判型一律按链接处理，**绝不因 `targetKind` 变成递归跟随**。目录符号链接在 UI 中显示文件夹图标，双击进入目标目录（地址栏保留链接路径）。 高层车道的探测**成批并发发出**（每批 64 个 STAT，一次持有 SFTP 会话锁），而不是逐个等待——逐个等待让每个链接多付一个 RTT，实测 150 个链接的目录在 RTT 50 ms 下 8.5 s→0.64 s（200 个链接、RTT 100 ms：21.4 s→1.04 s）；latin-1 裸包车道同样成批：`RawSftp::stat_many` 一次发出一批 STAT、按 request id 对号收齐（不依赖服务器应答保序，失步/超时同样 poisoned），150 个链接 @50 ms RTT 实测 586 ms。
+**符号链接目标类型（issue #330）**：`kind == "symlink"` 的条目额外做一次跟随探测（高层车道 `metadata`/STAT，latin-1 裸包车道 `stat`/FXP_STAT，均由服务器跟随链接），结果写入可选字段 `targetKind`：目标普通目录为 `directory`、普通文件为 `file`、其他/服务器未跟随（仍报链接）为 `other`。**只有 symlink 条目产生探测往返，普通文件/目录零额外 RTT；探测失败（断链、权限、服务器不支持 STAT）时字段省略**，前端保持旧行为（链接文档图标、双击不进入）。该字段只用于渲染与导航：`kind` 仍是链接自身，`sftp/delete`/`sftp/rename`/递归删除/覆盖判型一律按链接处理，**绝不因 `targetKind` 变成递归跟随**。目录符号链接在 UI 中显示文件夹图标，双击进入目标目录（地址栏保留链接路径）。 高层车道的探测**成批并发发出**（每批 64 个 STAT，一次持有 SFTP 会话锁），而不是逐个等待——逐个等待让每个链接多付一个 RTT，实测 150 个链接的目录在 RTT 50 ms 下 8.5 s→0.64 s（200 个链接、RTT 100 ms：21.4 s→1.04 s）；latin-1 裸包车道同样成批：`RawSftp::stat_many` 一次发出一批 STAT、按 request id 对号收齐（不依赖服务器应答保序，失步/超时同样 poisoned），150 个链接 @50 ms RTT 实测 586 ms。 **sudo 车道同口径**：`sudo/listDir` 条目同样携带 `targetKind`，探测方式见 `sudo/listDir` 节（同一次 exec 内完成，不增加往返）。
 
 
 **文件名编码（M14-B / M15-B）**：偏好 `sftp_name_encoding`（`auto`/`latin-1`，默认 `auto`）控制列表文件名的显示解码。`auto` 走高层客户端（合法 UTF-8 服务器字节往返无损），wire 名含 U+FFFD（上游 lossy 解码已替换非法字节）时条目附带 `lossy: true`（false 时字段省略）。`latin-1` 改走独立裸包客户端（SFTPv3，严格串行）拿原始文件名字节：`name` 为 latin-1 解码的显示文本，`uri` 中的文件名为 `%XX` 转义的 wire 形式——**传输路径始终用服务器原始字节/转义形式，显示层解码绝不回灌**；下载这类条目时 sidecar 自动把转义还原为原始字节走 raw OPEN/READ（每 chunk 独立 open/close；`start` 的 size 探测同样整条还原后走裸包 STAT——M21 收口）。**下载路径形态契约（M27-A 明示）**：latin-1 生效时下载族入口（`sftp/download/start`/`next`、`sftp/download/tree/start`）的 `remotePath` 必须是**本节列表回传的 wire 形式**（前端 `pathFromUri(entry.uri)`）——`escape_wire` 把字面 `%` 自转义为 `%25`，因此 wire 字符串中出现的 `%XX`（X∈hex）唯一解读就是转义还原；该入口从不接受用户字面输入的显示文本，真实文件名含字面 `%XX` 序列（如 `caf%E9.txt`）时列表回传的 wire 形式为 `caf%25E9.txt`，回传后往返无损。M15-B 段「输入中的字面 `%XX` 序列保持字面量，不再转义」限定于**写操作的末段用户新输入显示编码**（`latin1_encode_display` 分工，见下段 M16 两条分工），与下载车道的 wire 整条还原是不同分工，不构成矛盾。**回退口径按车道区分（2026-09-26 审计修正）**：列表 raw 路径失败（服务器版本协商/异常包）自动回退高层客户端（只读安全）；下载车道（size 探测与分块读取）不做回退，raw 失败原样上抛——转义名在高层客户端本就打不开，回退只会重演同一错误。**车道判定按生效编码区分（M28-B 修 D-7）**：下载 raw 车道仅在 latin-1 生效且 wire 含 `%XX` 转义时进入（`has_wire_lane` 收口判定）；auto 生效时一律走高层客户端——auto 列表 uri 字面 `%` 未经 `%25` 自转义，wire 串里的 `%XX` 是文件名字面量而非转义，不还原（auto 以字面量语义与列表一致）。**M16 连接级覆盖**：编码判定来源升级为「连接覆盖 > 全局偏好 > 缺省 auto」——覆盖存储在偏好键 `sftp_name_encoding_overrides`（语义见 `local/preferences` 行），全局偏好缺省时的行为完全不变；本节所述 raw/auto 两条路径的语义只取决于**最终生效的编码值**，与它来自连接覆盖还是全局无关。
@@ -979,7 +993,7 @@ RDP 客户端（RDP-2，nyaterm-parity P3-4）：引擎为 RDP-1 vendored IronRD
 | `host` | string | 所属连接主机名/IP（连接不在注册表时为空串）；只读展示字段 |
 | `port` | number | 所属连接端口（连接不在注册表时回退 22） |
 | `username` | string | 所属连接登录用户（连接不在注册表时为空串） |
-| `connectTimings` | array | 连接耗时分解（#326）：`[{name, tookMs, atMs}]`，按发生顺序。串行阶段 `tookMs` = 自上一个标记起的区间耗时；并行事件（`first_remote_output` / `shell_detect_done` / `first_terminal_publish`）`tookMs` 恒为 0，只看 `atMs`（相对会话打开起点的毫秒）。阶段名：`dns_resolve`、`tcp_connect`、`tcp_kex_hostkey`（SSH 版本交换+KEX+主机密钥校验）、`auth_none_probe`、`auth_key_decode`、`auth_rsa_hash_probe`（仅 RSA/证书密钥出现）、`auth`、`channel_open`、以及上述三个并行事件；经跳板时跳板各跳的阶段按序追加。只含阶段名与毫秒数，**不含主机名/用户名/凭据**；会话复用已认证 transport（复制工作台）时只有 `channel_open` 起的阶段。新增阶段名向后兼容，前端对未知名回退展示原名 |
+| `connectTimings` | array | 连接耗时分解（#326）：`[{name, tookMs, atMs}]`，按发生顺序。串行阶段 `tookMs` = 自上一个标记起的区间耗时；并行事件（`first_remote_output` / `shell_detect_done` / `first_terminal_publish`）`tookMs` 恒为 0，只看 `atMs`（相对会话打开起点的毫秒）；`shell_detect_done` 与终端 channel 并发起步，典型值 ≈ `first_remote_output`（旧流程晚约 1 个 RTT）。口令加密私钥且连接里存了口令（`private-key` / `private-key-password`）时，`auth_key_decode` 的 bcrypt 解码与拨号/KEX/none 探测并行预取，该阶段只剩「取现成结果」，通常≈0（旧流程内联解码，约 140ms CPU）；认证请求序列与错误文案不变。阶段名：`dns_resolve`、`tcp_connect`、`tcp_kex_hostkey`（SSH 版本交换+KEX+主机密钥校验）、`auth_none_probe`、`auth_key_decode`、`auth_rsa_hash_probe`（仅 RSA/证书密钥出现）、`auth`、`channel_open`、以及上述三个并行事件；经跳板时跳板各跳的阶段按序追加。只含阶段名与毫秒数，**不含主机名/用户名/凭据**；会话复用已认证 transport（复制工作台）时只有 `channel_open` 起的阶段。新增阶段名向后兼容，前端对未知名回退展示原名 |
 
 内存态清单，sidecar 重启即清零；会话关闭（`ssh/session/close`、`workbench/close`、连接断开）后不再出现。
 
@@ -1491,9 +1505,43 @@ sudo 模式下向登录用户不可写目录（如 `/root`）上传（对标 sud
 - **远端解包**：复用 `sftp/extract` 新增可选 `sudo: true`——列档（`tar -t` 校验坏档/空档）与
   解包（`mkdir -p` + `tar -x[z]f`）都经 sudo 编排；sudo 分支跳过 SFTP 撞名预检（整包语义就是
   解包覆盖，逐文件的 rename/ask 策略作用于归档文件名本身，由上传预检承担）。解包成功后前端
-  删除归档（sudo 车道 `sudo/remove`）；解包失败保留归档供手工处理。
-- **边界（登记）**：进度按归档字节（不再逐文件）；解包非原子（中途失败留部分文件，与逐文件
-  车道同类）；条目权限/属主统一（需要保留可执行位时用单文件/归档右键功能）；宿主桥拖拽清单
+  删除归档（sudo 车道 `sudo/remove`）；解包失败保留归档（报错里写明路径，可重试或右键手工解包，
+  重解幂等）；用户取消则连同归档一起删除。详见下一条「远端解包作业」。
+- **上传前探测**：前端在传归档之前调 `sftp/extract/probe`。无可用 tar（含 BusyBox 缺选项等自检失败）、
+  目标盘放不下「归档 + 解包产物」或探测本身失败，一律**无声回退逐文件车道**（只给一条提示，不报错、
+  不先传几个 GB 才发现解不了包）。
+- **远端解包作业**（`sftp/extract`，`backend/src/sftp_extract.rs` + `sftp_tar_job.rs`）：旧实现是
+  「一次 exec + 固定 120 s 总时长」，大归档/gzip/慢盘必超时，且超时只关 channel、远端 tar 仍在后台
+  继续写。现改为远端跑一个**静态** POSIX sh 监工脚本（用户可控值——路径、顶层条目名——只作为位置参数
+  经 `shell_quote` 传入，从不拼进脚本语法位；脚本折成单行，csh/tcsh 登录 shell 也可用）：
+  - 两阶段：**列档**（流式逐行校验越界成员 `/…`、`..`，失败关闭；不再受 exec 16 MiB 输出上限截断；
+    空档/坏档报错文案不变）→ **解包**。`overwrite=false`（仅非 sudo）的顶层撞名预检保持不变。
+  - **心跳与判停**：脚本每 ~2 s 输出 `P <pos>`——`pos` 是归档已读字节数（fd 3 与 tar/gzip 共享同一
+    open file description，读 `/proc/<pid>/fdinfo/3`；`.tar`/`.tar.gz` 都准）。sidecar 连续
+    `stallTimeoutSecs`（缺省 120 s）`pos` 不前进才取消作业（判据是**无进展而非总时长**，慢盘/大 gzip
+    只要在前进就不会超时）。服务器没有 /proc（macOS/BSD）时心跳里 `pos=-`，退化为随归档大小放宽的
+    总预算：`300 s + 归档字节 / 2 MiB/s`，封顶 4 h（大小未知 1 h）。心跳本身消失 60 s（链路失联）由
+    exec 空闲超时兜底。
+  - **暂存进位**：顶层条目都不存在时解到 `<dest>/.dbx-extract-<id>`，成功后 `mv` 进位（同文件系统
+    rename，O(1)）；失败/取消/判停/断管时脚本自行杀 tar（先 TERM+CONT——SIGSTOP 的进程收不到 TERM，
+    兜底 KILL）并 `rm -rf` 暂存与临时目录，目标里不会出现「半个文件夹」。已有同名顶层条目（合并覆盖
+    语义）或顶层条目超过 32 个（进位是逐条 `mv`，条目多时比解包本身还慢）无法/不值得暂存，退回直接解包（`mode: "direct"`）：中途失败残留已解出的文件，由「归档保留 +
+    幂等重解」兜底，错误文案会明说。
+  - **自我清理**：stdout 管道断开（sidecar 取消/判停/断网）→ 下一次心跳触发 SIGPIPE/HUP 陷阱，杀 tar、
+    清理后退出，≤ ~4 s；成败只认脚本自己的 `X <code>` 行（SSH 通道退出码在被信号杀死时缺失，旧实现会
+    `unwrap_or(0)` 当成功）。
+  - **事件** `sftp/extract/progress`：`{execId, sessionId, archivePath, phase: "listing"\|"extracting"\|
+    "finalizing", doneBytes?, totalBytes?, progressKnown, elapsedMs, mode}`，随心跳每 ~2 s 一条；
+    `doneBytes` 缺失 = 服务器无 /proc（只知道仍在运行）。取消用 `ssh/exec/cancel {execId}`（取消落在
+    列档与解包两段之间的毫秒空档会丢失，作业随后正常完成）。
+  - **错误类别**（文案前缀稳定）：`… cancelled`（用户取消）、`… stalled: no progress for Ns …`
+    （判停，含归档保留路径与暂存是否已清理）、`… interrupted: …`（断连/心跳失联，写明「远端在服务器察觉
+    断开后数秒内自行停止并清理，否则在后台跑完；重连后重试」）、`… exited with status N: …`。
+  - **不做**：暂停（tar 不可安全挂起）；解包中途续传（tar 无法从中间继续，重试从头解——归档已在远端，
+    只重付解包耗时，不重传）；`MAX_TRANSFER_SIZE`（16 GiB）整包上限与逐文件回退阈值不变（超时已与
+    大小解耦，不再需要「超过 X GB 回退」的时间理由）。
+- **边界（登记）**：进度按归档字节（不再逐文件）；解包在「目标无同名顶层条目」时原子（暂存进位），
+  合并覆盖时非原子（中途失败留部分文件，与逐文件车道同类）；条目权限/属主统一（需要保留可执行位时用单文件/归档右键功能）；宿主桥拖拽清单
   本身仍受宿主 2000 文件上限——整包车道只影响已交付清单的上传方式，截断提示由前端
   `hostDrop.truncated` 通知承担。
 

@@ -5,7 +5,7 @@
 // 重试按手动导航语义重载（再失败落横幅），成功即清软态。
 import { ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
-import type { SftpColumn, SftpEntryKind } from "../lib/sftpEntries";
+import { sftpEntryIsDirectoryLike, type SftpColumn, type SftpEntryKind } from "../lib/sftpEntries";
 import { useSftpNavigation } from "./useSftpNavigation";
 
 type ListingEntry = { uri: string; name: string; kind: SftpEntryKind };
@@ -287,5 +287,48 @@ describe("路径栏提交文件路径 (#268)", () => {
     expect(h.currentPath.value).toBe("/home/jinpy");
     expect(h.sftpError.value).toBe("");
     expect(h.entries.value).toEqual([{ uri: "/home/jinpy/test.json", name: "test.json", kind: "file" }]);
+  });
+});
+
+// issue #330（sudo 车道）：sudo/listDir 与 sftp/list 同一份条目契约——软链条目
+// 的 targetKind 由后端在同一次 exec 里探测，前端不区分车道：目录软链判为可进入，
+// 双击进入按软链路径（不做 realpath）再走 sudo/listDir，"上一级"是文本父目录，
+// 与 sftp 车道语义一致；悬空/环路软链没有 targetKind，保持链接图标不可进入。
+describe("sudo 车道目录软链 (#330)", () => {
+  const pathFromUri = (uri: string) => uri.replace(/^sftp:/, "") || "/";
+
+  it("targetKind 原样进入列表；进入目录软链走 sudo/listDir 软链路径，上一级回文本父目录", async () => {
+    const h = setupHarness();
+    h.sudoMode.value = true;
+    h.invoke.mockResolvedValueOnce({
+      entries: [
+        { uri: "sftp:/srv/link", name: "link", kind: "symlink", targetKind: "directory" },
+        { uri: "sftp:/srv/flink", name: "flink", kind: "symlink", targetKind: "file" },
+        { uri: "sftp:/srv/broken", name: "broken", kind: "symlink" },
+        { uri: "sftp:/srv/real", name: "real", kind: "directory" },
+      ],
+    });
+    await h.nav.loadDirectory("/srv");
+    expect(h.invoke).toHaveBeenLastCalledWith("sudo/listDir", expect.objectContaining({ path: "/srv" }));
+
+    const rows = h.entries.value as Array<ListingEntry & { targetKind?: string }>;
+    const row = (name: string) => rows.find((entry) => entry.name === name)!;
+    expect(sftpEntryIsDirectoryLike(row("link").kind, row("link").targetKind)).toBe(true);
+    expect(sftpEntryIsDirectoryLike(row("flink").kind, row("flink").targetKind)).toBe(false);
+    expect(sftpEntryIsDirectoryLike(row("broken").kind, row("broken").targetKind)).toBe(false);
+    expect(sftpEntryIsDirectoryLike(row("real").kind, row("real").targetKind)).toBe(true);
+    // 链接自身的 kind 不变：删除/重命名/递归判型仍按链接处理。
+    expect(row("link").kind).toBe("symlink");
+
+    // 双击进入（openEntry 的目录分支）= 以软链路径 loadDirectory。
+    h.invoke.mockResolvedValueOnce({ entries: [{ uri: "sftp:/srv/link/inside.txt", name: "inside.txt", kind: "file" }] });
+    await h.nav.loadDirectory(pathFromUri(row("link").uri));
+    expect(h.invoke).toHaveBeenLastCalledWith("sudo/listDir", expect.objectContaining({ path: "/srv/link" }));
+    expect(h.currentPath.value).toBe("/srv/link");
+
+    // 上一级：文本父目录 /srv（不是软链目标的父目录）。
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    h.nav.goParent();
+    expect(h.invoke).toHaveBeenLastCalledWith("sudo/listDir", expect.objectContaining({ path: "/srv" }));
   });
 });

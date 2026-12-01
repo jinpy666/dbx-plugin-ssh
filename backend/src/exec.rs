@@ -1065,6 +1065,20 @@ pub async fn exec_plain_cancellable(
     set_env: &[(String, String)],
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<ExecOutcome, String> {
+    exec_plain_watched(handle, command, timeout, set_env, cancel, None).await
+}
+
+/// [`exec_plain_cancellable`] with an optional [`ExecWatch`]: stdout/stderr
+/// chunks are streamed to the observer as they arrive and `timeout` becomes an
+/// idle limit (any chunk re-arms it) instead of a total-duration limit.
+pub async fn exec_plain_watched(
+    handle: &Handle<SshClient>,
+    command: &str,
+    timeout: Duration,
+    set_env: &[(String, String)],
+    cancel: &mut watch::Receiver<bool>,
+    watch: Option<&ExecWatch>,
+) -> Result<ExecOutcome, String> {
     // Dial: no exec issued yet, so a plain error return leaks nothing.
     let mut channel = tokio::select! {
         biased;
@@ -1089,7 +1103,7 @@ pub async fn exec_plain_cancellable(
                 .map_err(|error| format!("Failed to start command: {error}"))
         } => started?,
     }
-    match run_to_completion(&mut channel, timeout, None, cancel).await {
+    match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
         Ok(outcome) => Ok(outcome),
         Err(error) => Err(abort_exec_channel(&mut channel, error).await),
     }
@@ -1132,6 +1146,25 @@ pub async fn exec_with_sudo_cancellable(
     set_env: &[(String, String)],
     cancel: &mut watch::Receiver<bool>,
 ) -> Result<ExecOutcome, String> {
+    exec_with_sudo_watched(
+        handle, auth, command, timeout, use_pty, set_env, cancel, None,
+    )
+    .await
+}
+
+/// [`exec_with_sudo_cancellable`] with an optional [`ExecWatch`] (streamed
+/// output, idle-limit `timeout`); authentication handling is unchanged.
+#[allow(clippy::too_many_arguments)]
+pub async fn exec_with_sudo_watched(
+    handle: &Handle<SshClient>,
+    auth: &SudoAuth,
+    command: &str,
+    timeout: Duration,
+    use_pty: bool,
+    set_env: &[(String, String)],
+    cancel: &mut watch::Receiver<bool>,
+    watch: Option<&ExecWatch>,
+) -> Result<ExecOutcome, String> {
     if auth.password.is_empty() {
         let command_line = format!("sudo -n {}", sanitize_sudo_command(command));
         let mut channel = tokio::select! {
@@ -1155,7 +1188,7 @@ pub async fn exec_with_sudo_cancellable(
                     .map_err(|error| format!("Failed to start sudo command: {error}"))
             } => started?,
         }
-        let outcome = match run_to_completion(&mut channel, timeout, None, cancel).await {
+        let outcome = match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
             Ok(outcome) => outcome,
             Err(error) => return Err(abort_exec_channel(&mut channel, error).await),
         };
@@ -1242,6 +1275,7 @@ pub async fn exec_with_sudo_cancellable(
         timeout,
         Some((auth, use_pty, otp_piped)),
         cancel,
+        watch,
     )
     .await
     {
@@ -1352,6 +1386,26 @@ fn plan_otp_retry(wait: Duration, remaining: Duration) -> OtpRetryPlan {
     }
 }
 
+/// Observer for a long-running remote command (folder-archive extraction):
+/// stdout chunks are forwarded in arrival order instead of buffered in the
+/// outcome, and the exec `timeout` turns into an idle limit that every
+/// received chunk re-arms. Whether the command succeeded is the observer's
+/// call (it reads its own protocol lines), not the channel exit status.
+pub struct ExecWatch {
+    chunks: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+impl ExecWatch {
+    pub fn new(chunks: tokio::sync::mpsc::UnboundedSender<Vec<u8>>) -> Self {
+        Self { chunks }
+    }
+
+    fn forward(&self, data: &[u8]) {
+        // A dropped receiver only means nobody listens any more.
+        let _ = self.chunks.send(data.to_vec());
+    }
+}
+
 /// Per-stream output ceiling for `run_to_completion`. A hostile or merely
 /// over-productive remote (`cat /dev/urandom`) would otherwise balloon
 /// sidecar memory until the deadline; past the cap chunks are dropped while
@@ -1372,6 +1426,7 @@ async fn run_to_completion(
     timeout: Duration,
     prompt_context: Option<PromptContext<'_>>,
     cancel: &mut watch::Receiver<bool>,
+    watch: Option<&ExecWatch>,
 ) -> Result<ExecOutcome, String> {
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut stdout = Vec::new();
@@ -1454,7 +1509,14 @@ async fn run_to_completion(
         };
         match message {
             ChannelMsg::Data { ref data } => {
-                append_capped(&mut stdout, data);
+                match watch {
+                    // Streamed instead of buffered; the idle limit re-arms.
+                    Some(watched) => {
+                        watched.forward(data);
+                        deadline = tokio::time::Instant::now() + timeout;
+                    }
+                    None => append_capped(&mut stdout, data),
+                }
                 if let Some((auth, use_pty, _)) = prompt_context.as_ref() {
                     if *use_pty {
                         apply_prompt_action(
@@ -1476,6 +1538,9 @@ async fn run_to_completion(
             }
             ChannelMsg::ExtendedData { ref data, .. } => {
                 append_capped(&mut stderr, data);
+                if watch.is_some() {
+                    deadline = tokio::time::Instant::now() + timeout;
+                }
                 if let Some((auth, _, _)) = prompt_context.as_ref() {
                     apply_prompt_action(
                         maybe_answer_prompt(
@@ -1750,6 +1815,7 @@ pub async fn validate_sudo_timestamp(handle: &Handle<SshClient>) -> Result<(), S
         Duration::from_secs(15),
         None,
         &mut never_cancels(),
+        None,
     )
     .await?;
     if outcome.exit_code == 0 {

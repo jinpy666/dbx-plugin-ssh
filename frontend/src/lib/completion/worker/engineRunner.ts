@@ -17,9 +17,14 @@
 //
 // feature-detect：typeof Worker 存在且 inline worker 构造成功（try/catch——
 // CSP 拦 data-URL worker 时构造会 throw）→ worker 模式；否则主线程直跑。
+//
+// 语料不进 worker（issue #326 单文件体积）：worker 载荷只含引擎；语料在主 bundle
+// 里内联一份，spawn 后 runner 发 init（spec 名表），worker 解析中读到未装载 spec 时
+// 发 spec-request，runner 经 specProvider 序列化回传（fig/specTransfer.ts）。
 
 import type { CompletionResponse } from "../core/types";
 import type { FigCompletionSource, FigSourceRequest } from "../fig/source";
+import type { SpecProvider } from "../fig/specTransfer";
 // vite/client（tsconfig types: ["vite/client"]）已声明 `*?worker&inline`：
 // 默认导出 Worker 构造器；inline = 代码以 data-URL 内嵌进主 bundle，零额外
 // chunk。单测经 vi.mock 替换本 import 并注入 createWorker，绝不触发真实构造。
@@ -49,10 +54,41 @@ export interface EngineWorkerResponse {
   response: CompletionResponse | null;
 }
 
+// 语料按需传输（fig/specTransfer.ts）：worker 不内含语料，握手后按名向主线程取。
+
+/** 宿主 → worker：握手（spawn 后第一条消息）。names = 语料全部 spec 名。 */
+export interface EngineWorkerInit {
+  kind: "init";
+  names: readonly string[];
+}
+
+/** worker → 宿主：按名取 spec。id 用于配对回传。 */
+export interface EngineWorkerSpecRequest {
+  kind: "spec-request";
+  id: number;
+  names: readonly string[];
+}
+
+/** 宿主 → worker：spec 回传。specs[name] 为序列化 JSON；null = 该名称不可用。 */
+export interface EngineWorkerSpecReply {
+  kind: "spec-reply";
+  id: number;
+  specs: Record<string, string | null>;
+}
+
+/** worker → 宿主 的全部消息。 */
+export type EngineWorkerOutbound = EngineWorkerResponse | EngineWorkerSpecRequest;
+
+/** 单次 spec-request 允许的最大名称数（防畸形消息放大主线程序列化开销）。 */
+const MAX_SPEC_REQUEST_NAMES = 64;
+
 export interface EngineRunnerOptions {
   /** 主线程引擎工厂：fallback / 永久降级路径的唯一来源（构造时即实例化，
    * 两种模式复用同一实例，保证 id 与行为一致）。 */
   createSource: () => FigCompletionSource;
+  /** 语料供给端：worker 模式下响应 worker 的 spec-request（见 specTransfer）。
+   * 缺省 = 不握手、不供给（仅供不依赖语料的测试 Fake worker 使用）。 */
+  specProvider?: SpecProvider;
   /** 测试/宿主注入点：worker 工厂；默认走 defaultSpawn 的真实 inline worker
    * feature-detect。注入工厂只需保证可构造，不受 Worker 全局探测约束。 */
   createWorker?: () => Worker | null;
@@ -86,6 +122,7 @@ class EngineRunner {
 
   private readonly syncSource: FigCompletionSource;
   private readonly spawn: WorkerFactory;
+  private readonly specProvider: SpecProvider | null;
   private worker: Worker | null = null;
   private readonly pending = new Map<number, PendingFulfill>();
   /** 永久降级后不再触碰 worker（主线程定版）。 */
@@ -97,6 +134,7 @@ class EngineRunner {
     this.syncSource = options.createSource();
     this.id = this.syncSource.id;
     this.spawn = options.createWorker ?? defaultSpawn;
+    this.specProvider = options.specProvider ?? null;
     const worker = this.trySpawn();
     if (worker === null) {
       this.degraded = true; // 环境不支持 / 构造 throw（CSP）→ 主线程定版
@@ -145,7 +183,7 @@ class EngineRunner {
   private attach(worker: Worker): void {
     worker.onmessage = (event: MessageEvent<unknown>) => {
       if (this.worker !== worker) return;
-      this.onWorkerMessage(event.data);
+      this.onWorkerMessage(event.data, worker);
     };
     worker.onerror = () => {
       if (this.worker !== worker) return;
@@ -155,14 +193,50 @@ class EngineRunner {
       if (this.worker !== worker) return;
       this.onCrash();
     };
+    // 握手必须先于任何 resolve（postMessage 保序）：worker 不含语料，靠名称表
+    // 才能做命令名补全，并在 resolve 读到未装载 spec 时按名回取。
+    const provider = this.specProvider;
+    if (provider !== null) {
+      try {
+        const init: EngineWorkerInit = { kind: "init", names: provider.names };
+        worker.postMessage(init);
+      } catch {
+        // 通道已坏：后续 resolve 的 postMessage 会走 §44 崩溃路径
+      }
+    }
   }
 
-  private onWorkerMessage(data: unknown): void {
+  private onWorkerMessage(data: unknown, worker: Worker): void {
+    if (isEngineWorkerSpecRequest(data)) {
+      this.answerSpecRequest(data, worker);
+      return;
+    }
     if (!isEngineWorkerResponse(data)) return; // 未知消息：静默忽略（双保险）
     const fulfill = this.pending.get(data.requestId);
     if (fulfill === undefined) return; // 重复/过期回执：忽略
     this.pending.delete(data.requestId);
     fulfill(data.response ?? null);
+  }
+
+  /** 响应 worker 的 spec-request：逐名序列化（失败/未知名 → null = 不可用）。
+   * 回传失败吞掉：worker 侧有超时兜底，不会悬挂。 */
+  private answerSpecRequest(request: EngineWorkerSpecRequest, worker: Worker): void {
+    const provider = this.specProvider;
+    const specs: Record<string, string | null> = {};
+    for (const name of request.names.slice(0, MAX_SPEC_REQUEST_NAMES)) {
+      if (typeof name !== "string") continue;
+      try {
+        specs[name] = provider === null ? null : provider.serialize(name);
+      } catch {
+        specs[name] = null;
+      }
+    }
+    try {
+      const reply: EngineWorkerSpecReply = { kind: "spec-reply", id: request.id, specs };
+      worker.postMessage(reply);
+    } catch {
+      // 通道已坏：由 resolve 路径的崩溃处理接管
+    }
   }
 
   /** §44 Worker Crash Recovery：丢弃在途 → 重启一次 → 再失败永久降级。 */
@@ -225,6 +299,12 @@ class EngineRunner {
     this.degraded = true;
     this.worker = null;
   }
+}
+
+function isEngineWorkerSpecRequest(data: unknown): data is EngineWorkerSpecRequest {
+  if (typeof data !== "object" || data === null) return false;
+  const candidate = data as Partial<EngineWorkerSpecRequest>;
+  return candidate.kind === "spec-request" && typeof candidate.id === "number" && Array.isArray(candidate.names);
 }
 
 function isEngineWorkerResponse(data: unknown): data is EngineWorkerResponse {

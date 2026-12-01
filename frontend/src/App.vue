@@ -299,6 +299,8 @@ import { useConnectionInfo } from "./composables/useConnectionInfo";
 import { useConnectionLatencyView } from "./composables/useConnectionLatencyView";
 import ConnectionLatencyInfoRows from "./components/ConnectionLatencyInfoRows.vue";
 import { useSftpArchive } from "./composables/useSftpArchive";
+import { applyExtractProgress, cancelExtractJob, extractProgress } from "./composables/useExtractJob";
+import ExtractProgressCard from "./components/ExtractProgressCard.vue";
 import { useSftpPathHistory } from "./composables/useSftpPathHistory";
 import { useSymlink } from "./composables/useSymlink";
 import { useZmodem } from "./composables/useZmodem";
@@ -8488,6 +8490,11 @@ const { handlePluginEvent } = usePluginEvents({
 
 // 宿主桥事件入口：env 事件由 composable 内窄化排除。
 function handleEvent(event: DbxPluginEvent) {
+  // 远端解包心跳（整包车道 / 右键解压）：进度卡片由 composables/useExtractJob 持有。
+  if (event.type !== "env" && event.method === "sftp/extract/progress") {
+    applyExtractProgress(event.params as Record<string, unknown>);
+    return;
+  }
   handlePluginEvent(event);
 }
 
@@ -10112,7 +10119,8 @@ function flagHintsSource(command: string): string {
         </PopoverAnchor>
         <PopoverContent class="popover transfer-popover" align="end" :side-offset="5">
             <h3>{{ t("transfers") }}</h3>
-            <div v-if="!transferList.length && !folderUploadProgress" class="empty compact">{{ t("noTransfers") }}</div>
+            <div v-if="!transferList.length && !folderUploadProgress && !extractProgress" class="empty compact">{{ t("noTransfers") }}</div>
+            <ExtractProgressCard v-if="extractProgress" :locale="locale" :progress="extractProgress" @cancel="cancelExtractJob()" />
             <!-- 文件夹批量上传（issue #78）：聚合进度卡——目录 X/Y · 文件 N/M · 字节。
                  逐文件的任务卡仍会正常出现在下方（uploadSource 注册 transferTasks）。 -->
             <article v-if="folderUploadProgress" class="transfer-card">

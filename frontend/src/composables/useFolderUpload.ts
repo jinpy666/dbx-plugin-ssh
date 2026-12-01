@@ -2,6 +2,7 @@ import { ref, type Ref } from "vue";
 import { advanceFolderUploadDirectories, buildFolderUploadPlan, createFolderUploadProgress, folderUploadOutcome, groupDirectoriesByDepth, settleFolderUploadFile, type FolderUploadProgress } from "../lib/folderUpload";
 import { createTarChunkSource, shouldFolderArchive } from "../lib/folderArchive";
 import { runTransfers } from "../lib/transferQueue";
+import { ExtractCancelledError, runExtract } from "./useExtractJob";
 
 interface FolderUploadEntry {
   name: string;
@@ -68,11 +69,32 @@ export function useFolderUpload(options: {
     }))).catch(showError);
   }
 
+  /** 整包车道上传前的服务器能力探测：返回不可用时的提示键，可用返回 undefined。 */
+  async function probeTarLane(sessionId: string, destination: string, archiveSize: number): Promise<string | undefined> {
+    try {
+      const probe = (await window.dbxPlugin.invoke("sftp/extract/probe", { sessionId, destinationPath: destination, archiveSize, sudo: sudoUpload() })) as
+        | { supported?: boolean; tar?: boolean; selfTest?: boolean; enoughSpace?: boolean | null }
+        | undefined;
+      if (probe?.supported) return undefined;
+      if (probe?.tar === false || probe?.selfTest === false) return "folderArchive.fallbackNoTar";
+      if (probe?.enoughSpace === false) return "folderArchive.fallbackNoSpace";
+      return "folderArchive.fallbackProbe";
+    } catch {
+      return "folderArchive.fallbackProbe";
+    }
+  }
+
+  async function removeArchive(sessionId: string, archivePath: string) {
+    if (!archivePath) return;
+    await window.dbxPlugin.invoke(sudoUpload() ? "sudo/remove" : "sftp/delete", { sessionId, path: archivePath }).catch(() => undefined);
+  }
+
   async function uploadFolderFiles(entries: readonly FolderUploadEntry[], baseDir?: string) {
     if (!session.value || !canWrite.value) return;
     // 并发 run 闭包里不能用 session.value（TS 无法跨异步闭包收窄）：守卫后
     // 捕获一次。
     const sessionId = session.value.sessionId;
+    if (!sessionId) return;
     // 批量决策是「每批次开头清 undefined」的契约：文件夹入口同样要清，否则
     // 上一批的「应用到全部=覆盖」残留会让本批归档撞名时静默放行（解包恒覆盖，
     // 属破坏性结果）。
@@ -98,26 +120,44 @@ export function useFolderUpload(options: {
       }));
       const source = createTarChunkSource(archiveEntries);
       if (source) {
-        openTransferPanel();
-        try {
-          // 冲突策略作用于归档名本身（复用既有预检：ask/rename/覆盖）；解包
-          // 恒 overwrite——整包语义就是解包覆盖，逐文件策略不适用。
-          const resolved = await resolveUploadDuplicateName(source.name, base);
-          if (!resolved.proceed) return;
-          const archivePath = joinRemote(base, resolved.name);
-          await uploadSource(resolved.name, source.size, source.readChunk, undefined, base, { duplicatePreCheckedAbsent: true });
-          await window.dbxPlugin.invoke("sftp/extract", { sessionId, archivePath, destinationPath: base, overwrite: true, sudo: sudoUpload() }, { timeoutMs: 10 * 60 * 1000 });
-          // 归档是传输载体：解包成功即清理（sudo 车道 sudo/remove），失败保留
-          // 供手工解包。
-          await window.dbxPlugin.invoke(sudoUpload() ? "sudo/remove" : "sftp/delete", { sessionId, path: archivePath }).catch(() => undefined);
-          await loadDirectory();
-          showNotice(t("folderArchive.completed", { count: archiveEntries.length, name: resolved.name }));
-        } catch (cause) {
-          showError(cause, "sftp");
+        // 上传整包之前先探测：服务器没有可用 tar（BusyBox 缺选项、受限 shell）或
+        // 目标盘放不下「归档 + 解包产物」时无声改走逐文件车道——传完几 GB 才发现
+        // 解不了包代价太大。探测本身失败（exec 被禁等）同样按不支持处理。
+        const unsupported = await probeTarLane(sessionId, base, source.size);
+        if (!unsupported) {
+          openTransferPanel();
+          let archivePath = "";
+          try {
+            // 冲突策略作用于归档名本身（复用既有预检：ask/rename/覆盖）；解包
+            // 恒 overwrite——整包语义就是解包覆盖，逐文件策略不适用。
+            const resolved = await resolveUploadDuplicateName(source.name, base);
+            if (!resolved.proceed) return;
+            archivePath = joinRemote(base, resolved.name);
+            await uploadSource(resolved.name, source.size, source.readChunk, undefined, base, { duplicatePreCheckedAbsent: true });
+            // 解包期间后端每 ~2 s 报一次进度（extractProgress 卡片），超时按「无进展」
+            // 判而非总时长；失败/取消/判停时暂存目录由远端脚本清理。
+            await runExtract({ sessionId, archivePath, destinationPath: base, overwrite: true, sudo: sudoUpload(), archiveSize: source.size });
+            // 归档是传输载体：解包成功即清理（sudo 车道 sudo/remove）。
+            await removeArchive(sessionId, archivePath);
+            await loadDirectory();
+            showNotice(t("folderArchive.completed", { count: archiveEntries.length, name: resolved.name }));
+          } catch (cause) {
+            if (cause instanceof ExtractCancelledError) {
+              // 用户取消：归档只是载体，不留几 GB 的垃圾；暂存目录由远端脚本清理。
+              await removeArchive(sessionId, archivePath);
+              await loadDirectory();
+              showNotice(t("folderArchive.cancelled"));
+            } else {
+              // 其它失败保留归档：后端报错里写明路径，可重试或右键手工解包（幂等）。
+              showError(cause, "sftp");
+            }
+          }
+          return;
         }
-        return;
+        showNotice(t(unsupported));
+      } else {
+        showNotice(t("folderArchive.tooLarge"));
       }
-      showNotice(t("folderArchive.tooLarge"));
     }
     openTransferPanel();
     let progress = createFolderUploadProgress(plan);

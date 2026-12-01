@@ -42,8 +42,12 @@ mod session_recording;
 mod sftp_bookmarks;
 mod sftp_copy;
 mod sftp_ext;
+mod sftp_extract;
+#[cfg(test)]
+mod sftp_extract_tests;
 mod sftp_name;
 mod sftp_raw;
+mod sftp_tar_job;
 mod sftp_tree;
 mod shared_sftp;
 mod ssh;
@@ -1374,15 +1378,39 @@ impl Plugin {
                     .unwrap_or(false);
                 // sudo（文件夹整包上传车道配套）：列档/解包走 sudo 编排。
                 let sudo = params.get("sudo").and_then(Value::as_bool).unwrap_or(false);
-                self.runtime.block_on(sftp_ext::extract(
+                // execId：调用方持有它即可 `ssh/exec/cancel` 取消；archiveSize 是
+                // 进度分母/无 /proc 预算的提示；stallTimeoutSecs 覆盖无进展判停。
+                let exec_id = params.get("execId").and_then(Value::as_str);
+                let archive_size_hint = params.get("archiveSize").and_then(Value::as_u64);
+                let stall_secs = params.get("stallTimeoutSecs").and_then(Value::as_u64);
+                self.runtime.block_on(sftp_extract::extract(
+                    &self.ssh,
+                    sftp_extract::ExtractRequest {
+                        session_id,
+                        archive_path,
+                        destination_path,
+                        overwrite,
+                        sudo,
+                        exec_id,
+                        archive_size_hint,
+                        stall_secs,
+                    },
+                    Some(emitter),
+                ))
+            }
+            // 整包车道上传前的能力探测（tar 自检 + 剩余空间），见 sftp_extract::probe。
+            "sftp/extract/probe" => {
+                let session_id = required_string(&params, "sessionId")?;
+                let destination_path = required_string(&params, "destinationPath")?;
+                let archive_size = params.get("archiveSize").and_then(Value::as_u64);
+                let sudo = params.get("sudo").and_then(Value::as_bool).unwrap_or(false);
+                self.runtime.block_on(sftp_extract::probe(
                     &self.ssh,
                     session_id,
-                    archive_path,
                     destination_path,
-                    overwrite,
+                    archive_size,
                     sudo,
-                ))?;
-                Ok(json!({ "success": true }))
+                ))
             }
             // 外部编辑器回传：把 watcher 交付的 remote-edit 本地文件推回远端。
             // 安全边界见 sftp_ext::validate_remote_edit_path —— 只收

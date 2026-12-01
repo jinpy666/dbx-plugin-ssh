@@ -266,6 +266,98 @@ describe("engineRunner worker 模式协议往返", () => {
 });
 
 // ---------------------------------------------------------------------------
+// 2b. 语料按需传输（issue #326 体积去重）：握手 + spec-request 应答
+// ---------------------------------------------------------------------------
+
+describe("engineRunner 语料传输（specProvider）", () => {
+  const provider = {
+    names: ["git", "ls"],
+    serialize: (name: string) => (name === "git" ? '{"name":"git"}' : null),
+  };
+
+  it("spawn 后第一条消息是 init（带全部 spec 名），先于任何 resolve", () => {
+    const factory = makeWorkerFactory();
+    const runner = createEngineRunner({
+      createSource: () => new FakeSource(),
+      createWorker: factory.create,
+      specProvider: provider,
+    });
+    void runner.resolve(makeRequest());
+    const sent = factory.instances[0].sent as Array<{ kind: string }>;
+    expect(sent.map((m) => m.kind)).toEqual(["init", "resolve"]);
+    expect(sent[0]).toEqual({ kind: "init", names: ["git", "ls"] });
+  });
+
+  it("不提供 specProvider → 不握手（旧行为：只有 resolve）", () => {
+    const factory = makeWorkerFactory();
+    const runner = createEngineRunner({ createSource: () => new FakeSource(), createWorker: factory.create });
+    void runner.resolve(makeRequest());
+    expect((factory.instances[0].sent as Array<{ kind: string }>).map((m) => m.kind)).toEqual(["resolve"]);
+  });
+
+  it("worker 的 spec-request → 主线程按名序列化回传 spec-reply（未知名/抛错 → null）", () => {
+    const factory = makeWorkerFactory();
+    const throwing = {
+      names: ["boom"],
+      serialize: (name: string) => {
+        if (name === "boom") throw new Error("serialize boom");
+        return name === "git" ? '{"name":"git"}' : null;
+      },
+    };
+    createEngineRunner({ createSource: () => new FakeSource(), createWorker: factory.create, specProvider: throwing });
+    const worker = factory.instances[0];
+    worker.sent.length = 0;
+    worker.onmessage?.({ data: { kind: "spec-request", id: 5, names: ["git", "boom", "nope", 42] } });
+    expect(worker.sent).toEqual([
+      { kind: "spec-reply", id: 5, specs: { git: '{"name":"git"}', boom: null, nope: null } },
+    ]);
+  });
+
+  it("spec-request 单次最多处理 64 个名称（防畸形消息放大序列化开销）", () => {
+    const factory = makeWorkerFactory();
+    const seen: string[] = [];
+    createEngineRunner({
+      createSource: () => new FakeSource(),
+      createWorker: factory.create,
+      specProvider: { names: [], serialize: (name) => (seen.push(name), null) },
+    });
+    const names = Array.from({ length: 200 }, (_, i) => `c${i}`);
+    factory.instances[0].onmessage?.({ data: { kind: "spec-request", id: 1, names } });
+    expect(seen).toHaveLength(64);
+  });
+
+  it("畸形 spec-request（id 非数字 / names 非数组）静默忽略，不影响 resolve 回执", async () => {
+    const factory = makeWorkerFactory();
+    const runner = createEngineRunner({
+      createSource: () => new FakeSource(),
+      createWorker: factory.create,
+      specProvider: provider,
+    });
+    const worker = factory.instances[0];
+    worker.sent.length = 0;
+    worker.onmessage?.({ data: { kind: "spec-request", id: "x", names: ["git"] } });
+    worker.onmessage?.({ data: { kind: "spec-request", id: 1, names: "git" } });
+    expect(worker.sent).toEqual([]);
+    const pending = runner.resolve(makeRequest({ requestId: 9 }));
+    worker.reply({ requestId: 9, response: makeResponse(9) });
+    await expect(pending).resolves.toMatchObject({ requestId: 9 });
+  });
+
+  it("崩溃重启后的新 worker 重新握手（init 再发一次）", () => {
+    const factory = makeWorkerFactory();
+    const runner = createEngineRunner({
+      createSource: () => new FakeSource(),
+      createWorker: factory.create,
+      specProvider: provider,
+    });
+    void runner.resolve(makeRequest());
+    factory.instances[0].crash();
+    expect(factory.instances).toHaveLength(2);
+    expect(factory.instances[1].sent).toEqual([{ kind: "init", names: ["git", "ls"] }]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 3. 崩溃恢复（§44）：error/messageerror → 丢弃在途 → 重启一次 → 永久降级
 // ---------------------------------------------------------------------------
 

@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use crate::model::{normalize_remote_path, sftp_uri, SftpEntry};
 use crate::ssh::SshRuntime;
 
+mod link_probe;
+use link_probe::LinkKinds;
+
 /// Per-command timeouts, sized per operation family (exec clamps to 5..300).
 const TIMEOUT_QUICK_SECS: u64 = 30;
 const TIMEOUT_LIST_SECS: u64 = 60;
@@ -291,13 +294,24 @@ fn unquote_ls_name(name: &str) -> String {
     trimmed.to_string()
 }
 
+/// Text after the first `count` whitespace-separated fields and their one
+/// separator: the file name, with its interior whitespace untouched.
+fn text_after_fields(line: &str, count: usize) -> Option<&str> {
+    let mut rest = line;
+    for _ in 0..count {
+        let trimmed = rest.trim_start();
+        rest = &trimmed[trimmed.find(char::is_whitespace)?..];
+    }
+    rest.get(rest.chars().next()?.len_utf8()..)
+}
+
 /// Converts one `ls -la` line into an entry, accepting both the GNU
 /// `--time-style=+%s` layout (epoch in field 5, name from field 6) and the
 /// classic BusyBox layout (date spread over fields 5-7, name from field 8,
 /// mtime unavailable). Returns `None` for headers, `.`, `..`, and unparsable
 /// rows such as device files whose size column contains a comma.
 fn parse_ls_line(line: &str) -> Option<LsEntry> {
-    let line = line.trim_end_matches('\r').trim();
+    let line = line.trim_end_matches('\r').trim_start();
     if line.is_empty() || line.starts_with("total") || line.starts_with("ls:") {
         return None;
     }
@@ -314,7 +328,8 @@ fn parse_ls_line(line: &str) -> Option<LsEntry> {
     if fields.len() < name_start + 1 {
         return None;
     }
-    let mut name = fields[name_start..].join(" ");
+    // 名字取字段之后的原文（不 `join(" ")`）：保留内部连续空白，才能与探测记录/URI 对上。
+    let mut name = text_after_fields(line, name_start)?.to_string();
     // `ls -l` renders symlinks as "name -> target"; keep only the link name.
     if let Some((head, _)) = name.clone().split_once(" -> ") {
         name = head.to_string();
@@ -360,13 +375,15 @@ fn content_type_for_path(path: &str) -> Option<String> {
 
 /// Parses `ls -la` output into `sftp/list`-shaped entries, sorted exactly
 /// like `sftp_list_path`: directories first, then case-insensitive names.
-fn parse_ls_output(directory: &str, ls_output: &str) -> Vec<SftpEntry> {
+fn parse_ls_output(directory: &str, ls_output: &str, kinds: &LinkKinds) -> Vec<SftpEntry> {
     let base = directory.trim_end_matches('/');
     let mut entries: Vec<SftpEntry> = ls_output
         .lines()
         .filter_map(parse_ls_line)
         .map(|entry| {
             let path = format!("{}/{}", base, entry.name);
+            // 只对链接条目采信探测记录（同名的普通文件/目录不采信）。
+            let probed = kinds.get(&entry.name).filter(|_| entry.kind == "symlink");
             SftpEntry {
                 // sudo 提权的 ls 输出已是文本层；名字仍可能已被上游
                 // lossy 解码，含 U+FFFD 即标记不可忠实还原。
@@ -380,11 +397,9 @@ fn parse_ls_output(directory: &str, ls_output: &str) -> Vec<SftpEntry> {
                 content_type: content_type_for_path(&path),
                 owner: entry.owner,
                 group: entry.group,
-                // sudo 列表来自 `ls -l` 文本：`l` 类型只说明是链接，
-                // 目标类型需额外 `ls -lL`/stat，本路径不探测（issue #330
-                // 的 SFTP 面板目标探测只在 sftp/list 正式车道做），字段
-                // 缺省时 UI 保持链接图标。
-                target_kind: None,
+                // issue #330：来自同一次 exec 里的探测段（`link_probe`），
+                // 探测不到时缺省，UI 保持链接图标。
+                target_kind: probed.copied(),
             }
         })
         .collect();
@@ -398,24 +413,9 @@ fn parse_ls_output(directory: &str, ls_output: &str) -> Vec<SftpEntry> {
     entries
 }
 
-/// Lists a directory via sudo `ls -la` (tiny-rdm ListDirSudo). GNU coreutils
-/// render epoch mtimes with `--time-style=+%s`; BusyBox rejects that option,
-/// so a plain `ls -la` retry covers classic-date output (mtime omitted).
+/// Lists a directory via sudo `ls -laH` (tiny-rdm ListDirSudo) + #330 link probe.
 pub async fn list_dir(runtime: &SshRuntime, session_id: &str, path: &str) -> Result<Value, String> {
-    let path = normalize_remote_path(path)?;
-    let gnu = format!("ls -la --time-style=+%s -- {}", shell_quote(&path));
-    let output = match sudo_exec(runtime, session_id, &gnu, TIMEOUT_LIST_SECS).await {
-        Ok(output) => output,
-        Err(gnu_error) if is_unsupported_option_error(&gnu_error) => {
-            let fallback = format!("ls -la -- {}", shell_quote(&path));
-            sudo_exec(runtime, session_id, &fallback, TIMEOUT_LIST_SECS)
-                .await
-                .map_err(|_| gnu_error)?
-        }
-        Err(error) => return Err(error),
-    };
-    let entries = parse_ls_output(&path, &output);
-    Ok(json!({ "entries": entries }))
+    link_probe::list_dir(runtime, session_id, path).await
 }
 
 // ---------------------------------------------------------------------------
@@ -762,7 +762,7 @@ drwxr-xr-x  1 root root 4096 1720000001 ..
 drwxr-xr-x  2 root root 4096 1720000003 sub dir with spaces
 lrwxrwxrwx  1 root root   11 1720000004 link -> notes.txt
 ";
-        let entries = parse_ls_output("/var/data", output);
+        let entries = parse_ls_output("/var/data", output, &LinkKinds::new());
         // Directories first, then case-insensitive names.
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["sub dir with spaces", "link", "notes.txt"]);
@@ -803,7 +803,7 @@ drwxr-xr-x    1 root     root          4096 Jan 15 10:23 ..
 -rw-r--r--    1 root     root           123 Jan 15  2024 old.log
 lrwxrwxrwx    1 root     root            11 Jan 15 10:23 lnk
 ";
-        let entries = parse_ls_output("/mnt", output);
+        let entries = parse_ls_output("/mnt", output, &LinkKinds::new());
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["lnk", "old.log"]);
 

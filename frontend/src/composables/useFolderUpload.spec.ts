@@ -4,6 +4,7 @@ import { ref } from "vue";
 import { flushPromises } from "@vue/test-utils";
 import { useFolderUpload } from "./useFolderUpload";
 import { FOLDER_ARCHIVE_THRESHOLD } from "../lib/folderArchive";
+import { cancelExtractJob, extractProgress, resetExtractJobForTest } from "./useExtractJob";
 
 // 文件夹上传（issue #78，自 useUploadChain 纯搬移）：选目录能力探测、
 // 计划 → 逐目录 ensure → 逐文件并发上传，以及超阈值整包 tar 车道
@@ -26,8 +27,10 @@ function mount(options: { policy?: "rename" | "ask" | "overwrite"; sudo?: boolea
   const canWrite = ref(options.canWrite ?? true);
   const currentPath = ref("/srv");
   const sftpNameEncodingState = ref(options.encoding ?? "auto");
-  const invoke = vi.fn(async (method: string, params?: { path?: string }) => {
+  const invoke = vi.fn(async (method: string, params?: { path?: string; execId?: string }): Promise<unknown> => {
     if (method === "sftp/exists" || method === "sudo/exists") return { exists: false };
+    if (method === "sftp/extract/probe") return { supported: true, tar: true, selfTest: true, enoughSpace: true };
+    if (method === "sftp/extract") return { success: true, mode: "staged", entries: 1 };
     return {};
   });
   vi.stubGlobal("dbxPlugin", { invoke });
@@ -56,6 +59,7 @@ function mount(options: { policy?: "rename" | "ask" | "overwrite"; sudo?: boolea
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  resetExtractJobForTest();
 });
 
 afterEach(() => {
@@ -237,8 +241,15 @@ describe("useFolderUpload archive lane", () => {
     expect(targetDir).toBe("/srv");
     expect(uploadOptions).toEqual({ duplicatePreCheckedAbsent: true });
 
+    const probe = invoke.mock.calls.find(([method]) => method === "sftp/extract/probe");
+    expect(probe![1]).toMatchObject({ sessionId: "sess-1", destinationPath: "/srv", sudo: false });
+    expect((probe![1] as { archiveSize: number }).archiveSize).toBe(size);
     const extract = invoke.mock.calls.find(([method]) => method === "sftp/extract");
-    expect(extract![1]).toMatchObject({ sessionId: "sess-1", archivePath: "/srv/folder.tar", destinationPath: "/srv", overwrite: true, sudo: false });
+    expect(extract![1]).toMatchObject({ sessionId: "sess-1", archivePath: "/srv/folder.tar", destinationPath: "/srv", overwrite: true, archiveSize: size });
+    // 取消句柄 + 进度对号用的 execId；超时判据在后端（无进展），宿主调用超时只是长兜底。
+    expect(String((extract![1] as { execId: string }).execId)).toMatch(/^extract-/);
+    expect((extract![1] as { sudo?: boolean }).sudo).toBeUndefined();
+    expect((extract as unknown[])[2]).toEqual({ timeoutMs: 12 * 60 * 60 * 1000 });
     const remove = invoke.mock.calls.find(([method]) => method === "sftp/delete");
     expect(remove![1]).toMatchObject({ path: "/srv/folder.tar" });
     expect(deps.showNotice).toHaveBeenCalledWith(
@@ -253,6 +264,91 @@ describe("useFolderUpload archive lane", () => {
     expect(deps.uploadSource).not.toHaveBeenCalled();
     expect(invoke.mock.calls.some(([method]) => method === "sftp/extract")).toBe(false);
     expect(deps.loadDirectory).not.toHaveBeenCalled();
+  });
+
+  it("probes before uploading and falls back to per-file upload when the server has no usable tar", async () => {
+    const { api, deps, invoke } = mount();
+    invoke.mockImplementation(async (method: string) => {
+      if (method === "sftp/extract/probe") return { supported: false, tar: true, selfTest: false, reason: "self-test failed" };
+      if (method === "sftp/exists") return { exists: false };
+      return {};
+    });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    // 不报错、不传归档、不解包；逐文件车道照常把每个文件传完。
+    expect(deps.showError).not.toHaveBeenCalled();
+    expect(deps.showNotice).toHaveBeenCalledWith("folderArchive.fallbackNoTar");
+    expect(invoke.mock.calls.some(([method]) => method === "sftp/extract")).toBe(false);
+    expect(deps.uploadSource).toHaveBeenCalledTimes(FOLDER_ARCHIVE_THRESHOLD);
+    expect(deps.uploadSource.mock.calls.every(([name]) => name !== "folder.tar")).toBe(true);
+  });
+
+  it("falls back when the target filesystem cannot hold archive plus contents", async () => {
+    const { api, deps, invoke } = mount();
+    invoke.mockImplementation(async (method: string) => {
+      if (method === "sftp/extract/probe") return { supported: false, tar: true, selfTest: true, enoughSpace: false };
+      return method === "sftp/exists" ? { exists: false } : {};
+    });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    expect(deps.showNotice).toHaveBeenCalledWith("folderArchive.fallbackNoSpace");
+    expect(deps.uploadSource).toHaveBeenCalledTimes(FOLDER_ARCHIVE_THRESHOLD);
+  });
+
+  it("treats a failing probe (exec denied, old sidecar) as unsupported instead of erroring", async () => {
+    const { api, deps, invoke } = mount();
+    invoke.mockImplementation(async (method: string) => {
+      if (method === "sftp/extract/probe") throw new Error("exec disabled");
+      return method === "sftp/exists" ? { exists: false } : {};
+    });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    expect(deps.showError).not.toHaveBeenCalled();
+    expect(deps.showNotice).toHaveBeenCalledWith("folderArchive.fallbackProbe");
+    expect(deps.uploadSource).toHaveBeenCalledTimes(FOLDER_ARCHIVE_THRESHOLD);
+  });
+
+  it("probes through sudo on the sudo lane", async () => {
+    const { api, invoke } = mount({ sudo: true });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    const probe = invoke.mock.calls.find(([method]) => method === "sftp/extract/probe");
+    expect(probe![1]).toMatchObject({ sudo: true });
+    const extract = invoke.mock.calls.find(([method]) => method === "sftp/extract");
+    expect(extract![1]).toMatchObject({ sudo: true });
+  });
+
+  it("removes the staged archive and reports a cancel (not an error) when the user cancels extraction", async () => {
+    const { api, deps, invoke } = mount();
+    let extractExecId = "";
+    invoke.mockImplementation(async (method: string, params?: { execId?: string }) => {
+      if (method === "sftp/extract/probe") return { supported: true };
+      if (method === "sftp/extract") {
+        extractExecId = String(params?.execId);
+        // 取消发生在解包期间：cancelExtractJob → ssh/exec/cancel，后端随后以「已取消」拒绝。
+        await cancelExtractJob();
+        throw new Error("extract cancelled");
+      }
+      return {};
+    });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    const cancel = invoke.mock.calls.find(([method]) => method === "ssh/exec/cancel");
+    expect(cancel![1]).toEqual({ execId: extractExecId });
+    expect(invoke.mock.calls.find(([method]) => method === "sftp/delete")![1]).toMatchObject({ path: "/srv/folder.tar" });
+    expect(deps.showError).not.toHaveBeenCalled();
+    expect(deps.showNotice).toHaveBeenCalledWith("folderArchive.cancelled");
+    expect(deps.loadDirectory).toHaveBeenCalled();
+    expect(extractProgress.value).toBeUndefined();
+  });
+
+  it("keeps the archive and surfaces the error when extraction fails or stalls", async () => {
+    const { api, deps, invoke } = mount();
+    invoke.mockImplementation(async (method: string) => {
+      if (method === "sftp/extract/probe") return { supported: true };
+      if (method === "sftp/extract") throw new Error("extract stalled: no progress for 121s. The archive is kept at /srv/folder.tar");
+      return {};
+    });
+    await api.uploadFolderFiles(manyEntries(FOLDER_ARCHIVE_THRESHOLD));
+    expect(invoke.mock.calls.some(([method]) => method === "sftp/delete")).toBe(false);
+    expect(deps.showError).toHaveBeenCalledTimes(1);
+    expect(deps.showNotice).not.toHaveBeenCalledWith("folderArchive.cancelled");
+    expect(extractProgress.value).toBeUndefined();
   });
 
   it("falls back to the per-file lane for latin-1 name encoding", async () => {
