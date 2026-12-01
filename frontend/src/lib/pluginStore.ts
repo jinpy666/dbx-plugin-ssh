@@ -58,6 +58,9 @@ export const PLUGIN_STORE_KEYS: readonly string[] = [
   "ssh-keyword-display-mode",
   "ssh-batch-bar-open",
   "ssh-terminal-search-options",
+  // 分屏组布局记忆（#327 遗留，useSplitGroupLayout）：{columns, order[]}，只记排布不记目标/命令。
+  // 漏登记 = 水合不拉，列数/顺序重启后静默回落。
+  "ssh-split-group-layout",
   "ssh-terminal-webgl",
   "ssh-terminal-font-size",
   "ssh-terminal-font-family",

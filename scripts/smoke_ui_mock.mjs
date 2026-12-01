@@ -1047,6 +1047,13 @@ try {
   // 回归：状态筛选按钮曾渲染成原始键名（monitorFilterAll）。
   const filterLabels = await monPage.locator(".monitor-filter-btn").allInnerTexts();
   check("monitor: filter buttons show localized copy", filterLabels.length === 3 && filterLabels.every((label) => !label.startsWith("monitorFilter")), JSON.stringify(filterLabels));
+  // #328 复用（#327 遗留）：卡片第二行延迟徽标——当前连接给出 ms，其余「—」。
+  await monPage.waitForTimeout(1_500);
+  check("monitor: every card carries a latency badge", (await monPage.locator(".monitor-card-meta .latency-badge").count()) === 24, "latency badge count");
+  check("monitor: connected card shows ms, others show the em dash",
+    (await monPage.locator("article[data-connection-id='visual-connection'] .latency-badge").innerText()).endsWith("ms") &&
+    (await monPage.locator("article[data-connection-id='conn-02'] .latency-badge").innerText()) === "—",
+    "latency values");
   const boxes = monPage.locator("[data-connection-id] input[type=checkbox]");
   for (let i = 0; i < 3; i += 1) await boxes.nth(i).check();
   await monPage.click("[data-testid=monitor-bulk-split]");
@@ -1072,6 +1079,34 @@ try {
   check("split group: 19 panes beside the main terminal (20 connections)", (await groupPage.locator(".split-pane").count()) === 19, "pane count");
   check("split group: failing hosts are marked per-pane (3 of 19)", (await groupPage.locator(".split-pane[data-state=closed]").count()) === 3, "closed panes");
   check("split group: healthy panes connected", (await groupPage.locator(".split-pane[data-state=connected]").count()) === 16, "connected panes");
+  // #327 遗留：网格工具条（列数选择）+ 窗格顺序按钮（前移/后移一格）。
+  check("split group: grid bar with column choices", (await groupPage.locator(".split-grid-bar .link-button").count()) === 5, "column choice buttons");
+  await groupPage.locator(".split-grid-bar .link-button", { hasText: "2" }).click();
+  await groupPage.waitForTimeout(300);
+  check("split group: fixed 2-column template applied",
+    (await groupPage.locator(".split-column.split-grid.split-grid-fixed").count()) === 1 &&
+    (await groupPage.evaluate(() => getComputedStyle(document.querySelector(".split-column")).gridTemplateColumns.split(" ").length)) === 2,
+    "grid template");
+  const titleBefore = await groupPage.evaluate(() => document.querySelector(".split-pane .split-pane-title").textContent.trim());
+  await groupPage.locator(".split-pane-order-btn").nth(1).click();
+  await groupPage.waitForTimeout(300);
+  check("split group: pane order buttons move the first pane one slot later",
+    (await groupPage.evaluate(() => document.querySelector(".split-pane .split-pane-title").textContent.trim())) !== titleBefore,
+    "pane order");
+  // #327 遗留：批量命令条「分屏窗格」快捷目标（仅窗格/加窗格/排除窗格 + 目标数）。
+  await groupPage.locator(".batch-bar-targets").click();
+  await expect(groupPage, "[data-testid=batch-pane-actions]", "batch pane quick-select row");
+  // 19 目标里 3 个模拟认证失败（每 6 个 1 个）→ 存活窗格目标 16 个。
+  check("batch pane quick-select counts the live pane sessions (16 of 19)", (await groupPage.locator("[data-testid=batch-pane-actions]").innerText()).includes("(16)"), "pane target count");
+  await groupPage.click("[data-testid=batch-pane-only]");
+  await groupPage.waitForTimeout(200);
+  check("batch pane quick-select: panes-only selects exactly the 16 live pane targets",
+    (await groupPage.locator(".batch-bar-targets").innerText()).includes("(16/"), "selected counter");
+  await groupPage.click("[data-testid=batch-pane-exclude]");
+  await groupPage.waitForTimeout(200);
+  check("batch pane quick-select: exclude drops all pane targets",
+    (await groupPage.locator(".batch-bar-targets").innerText()).includes("(0/"), "selected counter after exclude");
+  await groupPage.evaluate(() => localStorage.removeItem("ssh-split-group-layout"));
   await groupPage.screenshot({ path: `${SHOT_DIR}/split-group-20.png`, fullPage: false }).catch(() => undefined);
   await groupPage.close();
 

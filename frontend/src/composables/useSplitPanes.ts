@@ -20,7 +20,8 @@ import { computed, ref, type Ref } from "vue";
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { randomUUID } from "../lib/uuid";
-import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
+import { SPLIT_GROUP_MAX, splitPaneScrollback } from "../lib/splitGroup";
+import { useSplitGroupLayout } from "./useSplitGroupLayout";
 import { openSplitGroupPanes, type SplitConnectionTarget } from "./useSplitGroup";
 import { normalizeTerminalInputBytes } from "../lib/terminalInput";
 import { applyNoWrapWidth, registerAltScreenWatch } from "../lib/terminalNoWrap";
@@ -171,6 +172,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     splitGrid.value ? (groupWidth.value ?? defaultGroupWidth()) : splitWidth.value,
   );
   const internals = new Map<string, SplitPaneInternal>();
+  // #327 遗留：网格列数 + 窗格顺序记忆（只记排布，不记目标/命令）。
+  const groupLayout = useSplitGroupLayout(panes);
 
   function runtimeFor(paneId: string): SplitPaneRuntime | undefined {
     return internals.get(paneId)?.runtime;
@@ -315,7 +318,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
 
   /** #327 多连接分屏组（逻辑见 useSplitGroup）。 */
   function openConnectionPanes(targets: SplitConnectionTarget[]) {
-    return openSplitGroupPanes({ deps, panes, splitOpen, internals, markPaneClosed }, targets);
+    return openSplitGroupPanes({ deps, panes, splitOpen, internals, markPaneClosed }, groupLayout.orderTargets(targets));
   }
 
   /** 镜像副屏：挂载任意存活会话（含其他连接/其他 tab）。 */
@@ -438,6 +441,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     const internal = internals.get(paneId);
     if (!internal || internal.runtime.terminal) return;
     const { terminal, fit } = deps.createPaneTerminal();
+    // 分屏组（>3 窗格）按总预算均摊 scrollback：19 副屏灌满默认 25000 行曾 +~510MB RSS。
+    terminal.options.scrollback = splitPaneScrollback(terminal.options.scrollback ?? 0, panes.value.length);
     internal.runtime.terminal = terminal;
     internal.runtime.fit = fit;
     terminal.onData((data) => {
@@ -557,6 +562,9 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     splitDirection,
     splitGrid,
     effectiveWidth,
+    groupColumns: groupLayout.columns,
+    setGroupColumns: groupLayout.setColumns,
+    movePane: groupLayout.movePane,
     pickOpen,
     pickLoading,
     pickRows,

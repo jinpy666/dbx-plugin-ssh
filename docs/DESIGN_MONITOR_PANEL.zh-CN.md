@@ -318,3 +318,12 @@ queued ──开始泵送──▶ running ──全部文件完成──▶ com
 | backend | 新 `host_transfer.rs`、`ssh/host_transfer.rs`；`ssh.rs` 注册表；`main.rs` 路由与 `connectionId` 入参；`transfer_history.rs` 端点字段；`multi_exec.rs` 共享门 |
 | frontend | 新 `lib/{monitorHealth,monitorCompare,hostTransfer,multiExec}.ts`、`composables/{useMonitorSelection,useMonitorHealth,useMonitorBulkActions,useMonitorTransfer,useMonitorTransferPanel,useMonitorBulkCommand}.ts`、`components/{MonitorCompareDrawer,MonitorTransferDialog,MonitorTransferCenter,MonitorBulkCommandDialog,MonitorThresholdMenu,MonitorSelectionBar,MonitorToolbarActions}.vue`；改 `MonitorPanel.vue`、`MonitorCard.vue`、`monitorPanel.css`、`lib/i18n/supplemental/monitor-*.ts`、`pluginStore.ts` |
 | 文档 | 本文件、`PROTOCOL.zh-CN.md`、`FEATURE_PARITY.zh-CN.md` |
+
+## 17. 分屏组遗留收口（#327/#328 后续，2026-12）
+
+| 项 | 行为 |
+|---|---|
+| 卡片延迟 | 卡片头部重排为两行：第一行名称 + 3 个图标按钮；第二行状态徽标 + 阈值健康点 + 连接延迟徽标。面板内复用 `useConnectionLatency`（本面板唯一探测实例：5s、不可见暂停、旧 sidecar unsupported 停表），不新增探测循环；无 transport / 探测失败显示「—」。 |
+| 批量命令窗格目标 | 批量条目标弹层新增「分屏窗格 (n)」行：仅窗格 / 加窗格 / 排除窗格（n = 窗格会话 ∩ `ssh/sessions/list` 存活目标）。只在既有 `batchSelected` 上做集合运算，发送路径不变（危险命令确认 → `ssh/terminal/batchInput` PTY 键盘语义）；头部计数 `{count}/{total}` 即即将发送的目标数。 |
+| 布局记忆 | `ssh-split-group-layout`（pluginStore）：{columns: 0=自动|1..4, order: 连接排位}。只记「怎么排」，绝不记「开谁/选了谁/发什么」——分屏组目标永远来自监控面板本次显式选择，restored tab 不重开整组、不重放命令（`splitGroupOpened`/`restored` 守卫不变）。窗格头部提供前移/后移一格；网格工具条（吸顶）选列数。 |
+| 性能 | 实测（`scripts/perf_split_group.mjs`，19 副屏 + mock 夹具）：默认 25000 行 scrollback/格灌满后渲染进程 +~514MB RSS → 分屏组（>3 窗格）按总预算 60k 行均摊（20 格各 3000，单格下限 1000，只降不升），灌满后 RSS +139MB（-375MB）；帧率恒 60fps、洪泛期间 long task 0。窄宽度（<500px）网格压回单列全宽 + 纵向滚动，固定列数同步退化；分屏列宽锁死不超容器（修复 420px 视口左缘 -60px 不可达）。 |
