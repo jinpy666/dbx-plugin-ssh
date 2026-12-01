@@ -31,6 +31,7 @@ import { useMonitorBulkActions } from "../composables/useMonitorBulkActions";
 import { useMonitorTransferPanel } from "../composables/useMonitorTransferPanel";
 import { useMonitorBulkCommand } from "../composables/useMonitorBulkCommand";
 import { monitorHealth, type MonitorHealth } from "../lib/monitorHealth";
+import { useMonitorLatency } from "../composables/useMonitorLatency";
 
 defineProps<{ context: Record<string, unknown> }>();
 
@@ -78,6 +79,8 @@ function healthFor(connectionId: string): MonitorHealth {
   const state = task?.state ?? snapshots.value[connectionId]?.state ?? "";
   return monitorHealth(state, snapshots.value[connectionId], thresholds.value);
 }
+
+const { latencyRowFor } = useMonitorLatency(connections); // 复用既有探测，不新增轮询
 
 /** 工具栏摘要：等级 ≠ ok 的主机数（与 issues 过滤同一口径）。 */
 const issueCount = computed(() => connections.value.filter((row) => healthFor(row.id).level !== "ok").length);
@@ -135,19 +138,8 @@ const {
   confirmBulkTerminals,
   dispose: disposeBulkActions,
 } = useMonitorBulkActions({
-  connections,
-  snapshots,
-  tasks,
-  privacy,
-  thresholds,
-  visibleGroups,
-  cardEntries,
-  stateOf,
-  toggleWatch,
-  openTerminal,
-  openSplitGroup,
-  t,
-  healthFor,
+  connections, snapshots, tasks, privacy, thresholds, visibleGroups, cardEntries,
+  stateOf, toggleWatch, openTerminal, openSplitGroup, t, healthFor,
 });
 
 // —— 跨主机互传（V2 §13）：编排在 useMonitorTransferPanel ——
@@ -428,6 +420,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
             :t="t"
             :selected="isSelected(entry.row.id)"
             :health="healthFor(entry.row.id)"
+            :latency="latencyRowFor(entry.row.id)"
             @toggle-watch="(connectionId, on) => toggleWatch(connectionId, on)"
             @open-terminal="(row) => openTerminal(row)"
             @retry="(connectionId) => retry(connectionId)"

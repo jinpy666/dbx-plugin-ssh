@@ -306,6 +306,8 @@ import { useExternalEdits } from "./composables/useExternalEdits";
 import { useSftpSidebar } from "./composables/useSftpSidebar";
 import { useBatchSend } from "./composables/useBatchSend";
 import { useBatchUpload } from "./composables/useBatchUpload";
+// #327 遗留：分屏组列数选项 + 批量条「窗格目标」集合运算（纯函数收口在 lib/splitGroup）。
+import { SPLIT_GROUP_COLUMN_CHOICES, applyPaneSelection, splitPaneTargetIds } from "./lib/splitGroup";
 import { useSftpRelay } from "./composables/useSftpRelay";
 import { useMetricsPanel, type ServerMetrics } from "./composables/useMetricsPanel";
 import { useTrzsz } from "./composables/useTrzsz";
@@ -1823,6 +1825,9 @@ const {
   splitDirection: splitPaneDirection,
   splitGrid: splitPaneGrid,
   effectiveWidth: splitPaneEffectiveWidth,
+  groupColumns: splitPaneGroupColumns,
+  setGroupColumns: splitPaneSetGroupColumns,
+  movePane: splitPaneMovePane,
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
@@ -8211,6 +8216,21 @@ const {
   terminalInputQueue,
 });
 
+// #327 遗留：批量命令条的「分屏窗格」快捷目标——把本工作台分屏组里的会话从
+// 「所有活跃会话」里拆出来勾选/排除。只在既有 batchSelected 上做集合运算，
+// 发送路径不变（危险命令确认 confirmRiskyPaste → ssh/terminal/batchInput 的
+// PTY 键盘语义；只读连接的语义与手工键入一致，不在前端放行任何写操作）。
+// 窗格目标先与 ssh/sessions/list 的存活目标求交，死窗格不进计数。
+const batchPaneTargetIds = computed(() =>
+  splitPaneTargetIds(
+    batchTargets.value.map((target) => target.sessionId),
+    splitPaneRecords.value.map((pane) => pane.sessionId),
+  ),
+);
+function pickBatchPaneTargets(mode: "include" | "exclude" | "only") {
+  batchSelected.value = applyPaneSelection(batchSelected.value, batchPaneTargetIds.value, mode);
+}
+
 // 多行批量命令（issue #310）：命令输入为自增高 textarea，草稿含换行时给
 // 底部条让出更高空间，避免盖住终端末行；高度跟随草稿内容变化。
 const batchDraftInput = ref<HTMLTextAreaElement | null>(null);
@@ -10204,8 +10224,35 @@ function flagHintsSource(command: string): string {
              .split-active 收窄右缘让位。窗格纵向堆叠，副屏各自独立 xterm。 -->
         <template v-if="splitPaneOpen && splitPaneRecords.length">
           <div class="split-divider" :class="{ 'split-divider-row': splitPaneDirection === 'row' }" :aria-orientation="splitPaneDirection === 'row' ? 'horizontal' : 'vertical'" role="separator" @pointerdown.prevent="onSplitDividerPointerDown" />
-          <div class="split-column" :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid }" :style="splitPaneDirection === 'row' ? { height: `${splitPaneHeight}px` } : { width: `${splitPaneEffectiveWidth}px` }">
-            <SplitTerminalPane v-for="entry in splitPaneRecords" :key="entry.id" :pane="entry" :split="splitPane" :t="t" :no-wrap="terminalBehavior.noWrap" />
+          <div
+            class="split-column"
+            :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid, 'split-grid-fixed': splitPaneGrid && splitPaneGroupColumns > 0 }"
+            :style="splitPaneDirection === 'row'
+              ? { height: `${splitPaneHeight}px` }
+              : { width: `${splitPaneEffectiveWidth}px`, '--dbx-split-grid-cols': splitPaneGroupColumns || undefined }"
+          >
+            <div v-if="splitPaneGrid" class="split-grid-bar">
+              <span class="split-grid-bar-label">{{ t("splitGroupColumns") }}</span>
+              <button
+                v-for="choice in SPLIT_GROUP_COLUMN_CHOICES"
+                :key="choice"
+                type="button"
+                class="link-button"
+                :class="{ 'is-active': splitPaneGroupColumns === choice }"
+                :aria-pressed="splitPaneGroupColumns === choice"
+                @click="splitPaneSetGroupColumns(choice)"
+              >{{ choice === 0 ? t("splitGroupColumnsAuto") : choice }}</button>
+            </div>
+            <SplitTerminalPane
+              v-for="entry in splitPaneRecords"
+              :key="entry.id"
+              :pane="entry"
+              :split="splitPane"
+              :t="t"
+              :no-wrap="terminalBehavior.noWrap"
+              :grid="splitPaneGrid"
+              @move="(delta) => splitPaneMovePane(entry.id, delta)"
+            />
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">
                 <h3>{{ t("splitPaneMirrorPick") }}</h3>
@@ -10786,6 +10833,15 @@ function flagHintsSource(command: string): string {
                   <button class="link-button" @click="pickBatchTargets('connected')">{{ t("batchSendConnected") }}</button>
                   <button class="link-button" @click="pickBatchTargets('all')">{{ t("batchSendAll") }}</button>
                   <button class="link-button" :disabled="batchLoading" @click="refreshBatchTargets">{{ t("refresh") }}</button>
+                </span>
+              </div>
+              <!-- #327 遗留：分屏组窗格快捷目标（勾选/排除/仅窗格），括号内为即将命中的目标数 -->
+              <div v-if="batchPaneTargetIds.length" class="batch-pane-actions" data-testid="batch-pane-actions">
+                <span class="batch-pane-label">{{ t("batchPaneTargets", { count: batchPaneTargetIds.length }) }}</span>
+                <span class="batch-target-actions">
+                  <button class="link-button" data-testid="batch-pane-only" @click="pickBatchPaneTargets('only')">{{ t("batchPaneOnly") }}</button>
+                  <button class="link-button" data-testid="batch-pane-include" @click="pickBatchPaneTargets('include')">{{ t("batchPaneInclude") }}</button>
+                  <button class="link-button" data-testid="batch-pane-exclude" @click="pickBatchPaneTargets('exclude')">{{ t("batchPaneExclude") }}</button>
                 </span>
               </div>
               <div v-if="batchLoading && !batchTargets.length" class="empty compact"><Loader2 class="spinning" /><span>{{ t("batchSendLoading") }}</span></div>

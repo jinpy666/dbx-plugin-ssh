@@ -3,7 +3,7 @@ const binaryListeners = new Set<(event: DbxPluginBinaryEvent) => void>();
 const appearanceListeners = new Set<(appearance: DbxPluginAppearance) => void>();
 const contextListeners = new Set<(context: Record<string, unknown>) => void>();
 
-import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, splitConnsFixtureCount } from "./mockConnFixtures";
+import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, mockSplitSessionsList, splitConnsFixtureCount } from "./mockConnFixtures";
 import { pluginStore } from "./lib/pluginStore";
 import { MOCK_CONNECT_TIMINGS, mockDockerFileRead, mockDockerFilesListing, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
 
@@ -936,8 +936,8 @@ const mockMonitorDetails = {
 const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, params?: unknown) => {
   let result: unknown;
   if (method === "ssh/session/open" && splitConnsFixtureCount && (params as { connectionId?: string } | undefined)?.connectionId !== "visual-connection") {
-    return await mockSplitSessionOpen(params as { connectionId: string; requestedSessionId?: string; workbenchId?: string }, (sid, text) => {
-      for (const listener of binaryListeners) listener({ channel: `ssh/terminal/out/${sid}`, data: terminalFrame(1, text) });
+    return await mockSplitSessionOpen(params as { connectionId: string; requestedSessionId?: string; workbenchId?: string }, (sid, text, seq = 1) => {
+      for (const listener of binaryListeners) listener({ channel: `ssh/terminal/out/${sid}`, data: terminalFrame(seq, text) });
     }) as T;
   }
   if (method === "ssh/session/open") {
@@ -964,7 +964,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     result = { protocol: protoFixture === "pending" ? "" : staged || "ssh", note: protoFixture === "pending" ? "" : "Staging bastion — change window Tue 02:00" };
   }
   else if (method === "ssh/latency/probe") result = mockLatencyProbe(params, context.connectionId, failSessionOpen || freshSessionOpen);
-  else if (method === "ssh/sessions/list") result = { sessions: failSessionOpen || freshSessionOpen ? [] : [{ sessionId: "visual-session", connectTimings: MOCK_CONNECT_TIMINGS, connectionId: context.connectionId, workbenchId: context.workbenchId, readOnly: !writable, connected: true, sudoKeepalive: true, createdAt: Math.floor(Date.now() / 1000), authMethod: authFixture === "auto" ? "auto" : "private-key", host: "server.demo.internal", port: 22, username: "demo" }] };
+  else if (method === "ssh/sessions/list") result = { sessions: failSessionOpen || freshSessionOpen ? [] : [{ sessionId: "visual-session", connectTimings: MOCK_CONNECT_TIMINGS, connectionId: context.connectionId, workbenchId: context.workbenchId, readOnly: !writable, connected: true, sudoKeepalive: true, createdAt: Math.floor(Date.now() / 1000), authMethod: authFixture === "auto" ? "auto" : "private-key", host: "server.demo.internal", port: 22, username: "demo" }, ...mockSplitSessionsList()] };
   else if (method === "ssh/session/attach") {
     const input = params as Record<string, unknown>;
     // 默认启动走 sessions/list → reattach；?slow=N 同样延迟 attach，否则

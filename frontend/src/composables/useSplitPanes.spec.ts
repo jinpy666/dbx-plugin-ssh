@@ -216,5 +216,34 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(pane.effectiveWidth.value).toBe(900);
       expect(pane.splitWidth.value).toBe(base);
     });
+
+    // —— #327 遗留：布局记忆（列数 / 窗格顺序，见 useSplitGroupLayout）——
+
+    it("列数选择：合法档位生效，非法档位忽略", () => {
+      const { deps } = makeDeps();
+      const pane = useSplitPanes(deps);
+      expect(pane.groupColumns.value).toBe(0);
+      pane.setGroupColumns(2);
+      expect(pane.groupColumns.value).toBe(2);
+      pane.setGroupColumns(7);
+      expect(pane.groupColumns.value).toBe(2);
+    });
+
+    it("openConnectionPanes 按记忆排位重排目标；movePane 相邻交换窗格", async () => {
+      const { deps } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.setGroupColumns(0);
+      // 记住一组排位：先开 c9/c8，再清理，记忆里应有 c9、c8
+      await pane.openConnectionPanes([{ id: "c9" }, { id: "c8" }]);
+      pane.movePane(pane.panes.value[0].id, 1);
+      const remembered = pane.panes.value.map((entry) => entry.connectionId);
+      expect(remembered).toEqual(["c8", "c9"]);
+      // 新组：换一套 deps（共享 pluginStore），目标顺序应按记忆排位把 c8 提到最前
+      const next = makeDeps();
+      const pane2 = useSplitPanes(next.deps);
+      const result = await pane2.openConnectionPanes([{ id: "c7" }, { id: "c9" }, { id: "c8" }]);
+      expect(result.opened).toBe(3);
+      expect(pane2.panes.value.map((entry) => entry.connectionId).slice(0, 2)).toEqual(["c8", "c9"]);
+    });
   });
 });
