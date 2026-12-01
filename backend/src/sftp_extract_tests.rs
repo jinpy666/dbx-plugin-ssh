@@ -622,6 +622,7 @@ fn failed_extraction_leaves_no_half_unpacked_folder() {
 }
 
 /// 假 tar：记录 pid 后卡住（或自我暂停），模拟慢盘/挂死的服务器。
+#[cfg(unix)]
 fn fake_tar_dir(sandbox: &Sandbox, stop_self: bool, kill_parent: bool) -> PathBuf {
     let bin = sandbox.path("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -648,6 +649,7 @@ fn fake_tar_dir(sandbox: &Sandbox, stop_self: bool, kill_parent: bool) -> PathBu
     bin
 }
 
+#[cfg(unix)]
 fn process_alive(pid: u32) -> bool {
     Command::new("kill")
         .arg("-0")
@@ -659,11 +661,13 @@ fn process_alive(pid: u32) -> bool {
 }
 
 /// 测试失败（panic）时也不留下后台进程：杀监工与假 tar。
+#[cfg(unix)]
 struct ProcessGuard {
     child: std::process::Child,
     pid_file: PathBuf,
 }
 
+#[cfg(unix)]
 impl Drop for ProcessGuard {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -685,12 +689,14 @@ impl Drop for ProcessGuard {
     }
 }
 
+#[cfg(unix)]
 fn abort_scenario(shell: &str, stop_self: bool) {
     abort_scenario_with(shell, stop_self, false);
 }
 
 /// `kill_parent`：假 tar 起来就把监工子 shell（它的父进程）KILL 掉——复现 macOS sshd
 /// 断开时整组收 HUP、写 code 的子 shell 先死的情形；脚本不得因此白等 10 s。
+#[cfg(unix)]
 fn abort_scenario_with(shell: &str, stop_self: bool, kill_parent: bool) {
     let sandbox = Sandbox::new();
     let archive = make_tar(&sandbox, "pack.tar", &[("top/a.txt", "A")]);
@@ -777,6 +783,7 @@ fn abort_scenario_with(shell: &str, stop_self: bool, kill_parent: bool) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn broken_pipe_kills_tar_and_removes_staging() {
     for shell in shells() {
@@ -784,6 +791,7 @@ fn broken_pipe_kills_tar_and_removes_staging() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn broken_pipe_still_cleans_up_fast_when_the_supervisor_subshell_died_first() {
     for shell in shells() {
@@ -791,6 +799,7 @@ fn broken_pipe_still_cleans_up_fast_when_the_supervisor_subshell_died_first() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn broken_pipe_also_reaps_a_stopped_tar() {
     // SIGSTOP 的进程收不到 TERM 直到 CONT——脚本必须两个都发。
@@ -820,6 +829,7 @@ fn probe_script_self_tests_the_local_tar() {
     assert!(leftovers(&sandbox.tmp()).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn probe_reports_a_missing_tar_without_failing() {
     let sandbox = Sandbox::new();
