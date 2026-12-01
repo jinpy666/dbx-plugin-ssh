@@ -4010,15 +4010,16 @@ mod koko_login {
 
     #[test]
     fn commit_plan_skips_setstat_only_when_the_server_declares_no_mode() {
-        // Issue #284: the overwrite commit must not spend a SETSTAT when
-        // there is no mode to carry over, and must always book the backup
-        // rename exactly when the target exists.
+        // Issue #284/#37: the commit must not spend a SETSTAT when there is no
+        // mode to carry over, and must keep the exact permission bits (without
+        // the file-type bits) when there are. Whether the target needs to be
+        // renamed aside is decided at commit time from the speculative aside
+        // rename's result, not here.
         let with_mode = russh_sftp::protocol::FileAttributes {
             permissions: Some(0o100644),
             ..Default::default()
         };
         let plan = commit_plan(Some(&with_mode));
-        assert!(plan.backup_rename);
         assert_eq!(
             plan.permissions
                 .and_then(|attributes| attributes.permissions),
@@ -4031,20 +4032,15 @@ mod koko_login {
         };
         let plan = commit_plan(Some(&without_mode));
         assert!(
-            plan.backup_rename,
-            "existing target still needs the backup rename"
-        );
-        assert!(
             plan.permissions.is_none(),
             "no mode information, no SETSTAT round trip"
         );
 
         let plan = commit_plan(None);
         assert!(
-            !plan.backup_rename,
-            "fresh upload commits with a single rename"
+            plan.permissions.is_none(),
+            "fresh upload commits with a single pipelined rename, no SETSTAT"
         );
-        assert!(plan.permissions.is_none());
     }
 }
 
