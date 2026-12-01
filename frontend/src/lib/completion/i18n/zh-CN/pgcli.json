@@ -1,0 +1,23 @@
+{
+  "-h|--host": "postgres 数据库的主机地址",
+  "-p|--port": "postgres 实例监听的端口号",
+  "-U|--username": "连接 postgres 数据库的用户名",
+  "-u|--user": "连接 postgres 数据库的用户名",
+  "-W|--password": "强制提示输入口令",
+  "-w|--no-password": "从不提示输入口令",
+  "--single-connection": "补全时不使用单独的连接",
+  "-v|--version": "pgcli 的版本",
+  "-d|--dbname": "要连接的数据库名",
+  "--pgclirc": "pgclirc 文件的位置",
+  "-D|--dsn": "使用 pgclirc 文件 [alias_dsn] 节中配置的 DSN",
+  "--list-dsn": "列出 pgclirc 文件 [alias_dsn] 节中配置的 DSN",
+  "--row-limit": "设置行数上限提示的阈值；0 表示禁用提示",
+  "--less-chatty": "启动时跳过欢迎语，退出时跳过告别语",
+  "--prompt": "提示符格式（默认：\"\\u@\\h:\\d> \"）",
+  "--prompt-dsn": "使用 DSN 别名连接时的提示符格式（默认：\"\\u@\\h:\\d> \"）",
+  "-l|--list": "列出可用的数据库后退出",
+  "--auto-vertical-output": "结果比终端宽度更宽时自动切换为纵向输出",
+  "--warn": "执行破坏性查询前先警告",
+  "--ssh-tunnel": "向给定地址建立 SSH 隧道，并通过它连接数据库",
+  "--help": "显示此信息并退出"
+}

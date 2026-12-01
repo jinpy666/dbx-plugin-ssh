@@ -19,5 +19,6 @@
   "versions --bare": "只输出版本名，每行一个",
   "versions --skip-aliases": "不输出别名",
   "which": "显示运行给定命令时 pyenv 将调用的可执行文件的完整路径",
-  "whence": "列出已安装给定命令的所有 Python 版本"
+  "whence": "列出已安装给定命令的所有 Python 版本",
+  "rehash": "重建 pyenv shim（安装可执行文件后运行）"
 }
