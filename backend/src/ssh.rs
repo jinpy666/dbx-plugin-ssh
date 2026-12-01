@@ -79,6 +79,7 @@ mod download_stripe;
 mod download_sudo;
 mod endpoint;
 mod exec_methods;
+mod hook_gate;
 mod host_key_support;
 mod host_transfer;
 mod keepalive;

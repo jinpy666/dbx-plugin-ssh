@@ -327,9 +327,9 @@ def scenario_plain_regression(report: Report, workdir: Path) -> None:
         try:
             probe.connect(f"c-{name}", sshd.port, sshd.client_key)
             sid = probe.open_session(f"c-{name}", f"wb-{name}")
-            ok = probe.pump(15, until=lambda: OSC7 in probe.streams.get(sid, b""))
-            report.check(name, "OSC 7 帧出现（hook 已安装）", ok, short(probe.text(sid)))
-            report.check(name, "提示符为受控 plain%", "plain%" in probe.text(sid))
+            ok = probe.pump(15, until=lambda: OSC7 in probe.streams.get(sid, b"") and "plain%" in probe.text(sid))
+            report.check(name, "OSC 7 帧出现（hook 已安装）", OSC7 in probe.streams.get(sid, b""), short(probe.text(sid)))
+            report.check(name, "提示符为受控 plain%", ok, short(probe.text(sid)))
         finally:
             probe.close()
 
@@ -352,6 +352,109 @@ def scenario_plain_disabled(report: Report, workdir: Path) -> None:
             probe.close()
 
 
+def scenario_explicit_toggle(report: Report, workdir: Path, form: str, extra: dict | None = None,
+                             label: str | None = None) -> None:
+    """前端按持久化偏好在会话打开后立刻调用 ssh/terminal/directoryTracking(enabled=true)
+    （App.vue afterSessionConnected）。堡垒机菜单上这条显式路径同样不得键入 hook。"""
+    name = label or f"explicit-{form}"
+    print(f"\n==> {name}: 打开后立刻显式开启目录跟随（前端 afterSessionConnected 同款），菜单不得收到输入")
+    with BastionSshd(workdir / f"sim-{name}", form=form, exec_mode="shell") as sim:
+        probe = Probe(workdir, name)
+        try:
+            probe.connect(f"c-{name}", sim.port, sim.client_key, extra)
+            sid = probe.open_session(f"c-{name}", f"wb-{name}")
+            probe.client.request("ssh/terminal/directoryTracking", {"sessionId": sid, "enabled": True})
+            probe.pump(OBSERVE_SECS)
+            states = [state.decode(errors="replace") for state in probe.states.get(sid, [])]
+            events = sim.events()
+            report.note(f"状态帧: {states}; 菜单事件: {[e['ev'] for e in events]}")
+            report.check(name, "菜单进程没有读到任何输入行", not menu_reads(sim),
+                         json.dumps([short(e['line'], 60) for e in menu_reads(sim)], ensure_ascii=False))
+            report.check(name, "没有被自动选择进入目标", not any(e["ev"] == "enter-target" for e in events))
+            report.check(name, "插件回报 directory-tracking-unavailable（前端据此关闭跟随并提示）",
+                         "directory-tracking-unavailable" in states, str(states))
+            report.check(name, "菜单提示仍停在等待输入", probe.text(sid).rstrip().endswith("请输入序号:"), short(probe.text(sid), 80))
+        finally:
+            probe.close()
+
+
+def scenario_explicit_plain(report: Report, workdir: Path) -> None:
+    """普通 OpenSSH：显式开启目录跟随仍然装上 hook（回归）。"""
+    name = "explicit-plain"
+    print(f"\n==> {name}: 普通 OpenSSH 上显式开启目录跟随回归")
+    with PlainSshd(workdir / f"sim-{name}") as sshd:
+        probe = Probe(workdir, name)
+        try:
+            probe.connect(f"c-{name}", sshd.port, sshd.client_key)
+            sid = probe.open_session(f"c-{name}", f"wb-{name}")
+            probe.client.request("ssh/terminal/directoryTracking", {"sessionId": sid, "enabled": True})
+            ok = probe.pump(15, until=lambda: OSC7 in probe.streams.get(sid, b""))
+            report.check(name, "OSC 7 帧出现", ok, short(probe.text(sid)))
+            states = [state.decode(errors="replace") for state in probe.states.get(sid, [])]
+            report.check(name, "没有 unavailable 状态帧", "directory-tracking-unavailable" not in states, str(states))
+        finally:
+            probe.close()
+
+
+def scenario_plain_explicit_disabled(report: Report, workdir: Path) -> None:
+    """关闭自动键入后，普通 OpenSSH 上显式开启也被拒（回报 unavailable）且终端可用。"""
+    name = "explicit-plain-off"
+    print(f"\n==> {name}: disable_auto_input + 显式开启目录跟随")
+    with PlainSshd(workdir / f"sim-{name}") as sshd:
+        probe = Probe(workdir, name)
+        try:
+            probe.connect(f"c-{name}", sshd.port, sshd.client_key, {"disable_auto_input": True})
+            sid = probe.open_session(f"c-{name}", f"wb-{name}")
+            probe.client.request("ssh/terminal/directoryTracking", {"sessionId": sid, "enabled": True})
+            probe.pump(4)
+            states = [state.decode(errors="replace") for state in probe.states.get(sid, [])]
+            report.check(name, "回报 directory-tracking-unavailable", "directory-tracking-unavailable" in states, str(states))
+            report.check(name, "没有 OSC 7 帧", OSC7 not in probe.streams.get(sid, b""))
+            probe.send(sid, "echo alive-$((6*7))\r")
+            report.check(name, "终端仍可用", probe.pump(5, until=lambda: "alive-42" in probe.text(sid)))
+        finally:
+            probe.close()
+
+
+def scenario_plain_startup_commands(report: Report, workdir: Path) -> None:
+    """启动命令回归：普通 OpenSSH 上照常执行；disable_auto_input 时不执行。"""
+    for label, extra, expect in (("startup-plain", None, True), ("startup-plain-off", {"disable_auto_input": True}, False)):
+        print(f"\n==> {label}: 启动命令{'照常执行' if expect else '被禁用'}")
+        with PlainSshd(workdir / f"sim-{label}") as sshd:
+            probe = Probe(workdir, label)
+            try:
+                probe.client.request("local/preferences/set", {"startup_commands": {f"c-{label}": {
+                    "enabled": True, "commands": [{"command": "echo startup-ran-$((40+2))", "delayMs": 300}]}}})
+                probe.connect(f"c-{label}", sshd.port, sshd.client_key, extra)
+                sid = probe.open_session(f"c-{label}", f"wb-{label}")
+                ran = probe.pump(10, until=lambda: "startup-ran-42" in probe.text(sid).replace("echo startup-ran-$((40+2))", ""))
+                report.check(label, "启动命令执行结果" + ("出现" if expect else "不出现"), ran == expect, short(probe.text(sid)))
+            finally:
+                probe.close()
+
+
+
+def scenario_startup_on_menu(report: Report, workdir: Path) -> None:
+    """用户显式配置的启动命令（Tabby login-script 语义，常用来替用户在堡垒机菜单里选主机）
+    按配置原样键入——这是用户自己的自动化，不受证据门限制；但 hook 不得被额外键入。
+    关闭自动键入开关后启动命令也不再键入。"""
+    for label, extra, expected in (("C-startup", None, ["echo startup-probe"]), ("C-startup-off", {"disable_auto_input": True}, [])):
+        print(f"\n==> {label}: 用户配置的启动命令{'按配置键入、无额外 hook' if expected else '被禁用开关拦下'}")
+        with BastionSshd(workdir / f"sim-{label}", form="C", exec_mode="shell") as sim:
+            probe = Probe(workdir, label)
+            try:
+                probe.client.request("local/preferences/set", {"startup_commands": {f"c-{label}": {
+                    "enabled": True, "commands": [{"command": "echo startup-probe", "delayMs": 200}]}}})
+                probe.connect(f"c-{label}", sim.port, sim.client_key, extra)
+                sid = probe.open_session(f"c-{label}", f"wb-{label}")
+                probe.pump(OBSERVE_SECS)
+                lines = [event["line"] for event in menu_reads(sim)]
+                report.note(f"菜单读到的行: {[short(line, 70) for line in lines]}")
+                report.check(label, "菜单读到的输入恰为用户配置的启动命令（无 hook 行）", lines == expected, str(lines))
+            finally:
+                probe.close()
+
+
 SCENARIOS = {
     "A-shell": lambda r, w: scenario_no_auto_input(r, w, "A", "shell", "bash"),
     "A-shell-zsh": lambda r, w: scenario_no_auto_input(r, w, "A", "shell", "zsh"),
@@ -362,13 +465,15 @@ SCENARIOS = {
     "A-menu": lambda r, w: scenario_no_auto_input(r, w, "A", "menu", "bash"),
     "C-menu": lambda r, w: scenario_no_auto_input(r, w, "C", "menu", "bash"),
     "C-reject": lambda r, w: scenario_no_auto_input(r, w, "C", "reject", "bash"),
-    "C-startup": lambda r, w: scenario_no_auto_input(
-        r, w, "C", "shell", "bash", prefs={"startup_commands": {"c-C-startup": {"enabled": True, "commands": [
-            {"command": "echo startup-probe", "delayMs": 200}]}}}, label="C-startup",
-    ),
+    "C-startup": scenario_startup_on_menu,
     "C-shell-off": lambda r, w: scenario_no_auto_input(
         r, w, "C", "shell", "bash", extra={"disable_auto_input": True}, label="C-shell-off",
     ),
+    "explicit-A": lambda r, w: scenario_explicit_toggle(r, w, "A"),
+    "explicit-C": lambda r, w: scenario_explicit_toggle(r, w, "C"),
+    "explicit-plain": scenario_explicit_plain,
+    "explicit-plain-off": scenario_plain_explicit_disabled,
+    "startup-plain": scenario_plain_startup_commands,
     "A-select-exit": scenario_explicit_select,
     "A-target-ssh": scenario_target_ssh,
     "B-exit": scenario_form_b_exit,
