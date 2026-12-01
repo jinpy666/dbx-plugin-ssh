@@ -27,7 +27,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // -300：ssh_multi_exec 移出 MCP 工具面——工具目录/dispatch/handler、
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
-    ("mcp.rs", 8971),
+    // +1：#108 StoredConnection 新增 disable_auto_input 字段，MCP 构造字面量补 false。
+    ("mcp.rs", 8972),
     ("exec.rs", 4777),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
@@ -40,7 +41,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // aside 结果在运行时判定），对应用例改写。
     ("ssh/tests.rs", 4548),
     ("connection_import.rs", 4545),
-    ("model.rs", 3560),
+    // +15：#108 disable_auto_input 连接字段（结构体/默认/解析/清单对账表）；
+    // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
+    ("model.rs", 3575),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
@@ -64,7 +67,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
     ("sudo_profiles.rs", 968),
-    ("ssh/open_session.rs", 887),
+    // +65：#108 会话打开自动键入的证据门——hook 四条隐式路径 + 显式目录跟随
+    // 各接一道 ssh/hook_gate.rs 的判定，启动命令/保活/探测按连接开关跳过。
+    ("ssh/open_session.rs", 952),
     ("docker/rpc.rs", 881),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),

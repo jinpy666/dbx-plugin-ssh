@@ -138,7 +138,7 @@ state({ protocol: "serial" }).visible("note", true);
 state({ protocol: "rdp" }).visible("note", true);
 const advancedFields = [
   "connect_timeout_secs", "keepalive_interval_secs",
-  "terminal_keepalive_secs", "set_env", "triggers_enabled",
+  "terminal_keepalive_secs", "disable_auto_input", "set_env", "triggers_enabled",
   "remote_command", "startup_commands", "read_only",
 ];
 const PROTOCOL_SSH = { field: "protocol", one_of: ["ssh"] };
@@ -146,6 +146,11 @@ for (const key of advancedFields) {
   assert.deepEqual(byKey[key].visible_when, { all_of: [PROTOCOL_SSH, { field: "advanced_options", one_of: ["true"] }] },
     `${key}: must be gated by protocol=ssh + advanced_options`);
 }
+// issue #108：堡垒机兼容的连接级总开关——布尔、落 config、默认关（普通连接行为
+// 不变）；开启后 sidecar 不向终端自动键入任何内容（hook/启动命令/保活/自动应答）。
+assert.equal(byKey.disable_auto_input.type, "boolean", "disable_auto_input: boolean switch");
+assert.equal(byKey.disable_auto_input.binding, "config", "disable_auto_input: persists in external_config");
+assert.equal(byKey.disable_auto_input.default, false, "disable_auto_input: must default to off (ordinary servers keep the hook)");
 // issue #343：连接级「连接后执行命令」——多行 textarea，落 config（明文，描述里
 // 已警告勿放密码），与 RemoteCommand 同属 SSH 高级项，默认空。
 assert.equal(byKey.startup_commands.type, "textarea", "startup_commands: multi-line textarea");

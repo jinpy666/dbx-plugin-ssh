@@ -121,9 +121,11 @@ impl SshRuntime {
             let remote_shell = RemoteShell::Unknown;
             let directory_tracking_supported = true;
             // #326：shell 探测与终端 channel 同时起步（shell_probe.rs）。
+            // #108：禁用自动键入的连接不探测 shell（探测结果只用于装 hook）。
             let (opened, probe) = open_terminal_channel_with_probe(
                 &handle,
-                interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command),
+                !connection.disable_auto_input
+                    && interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command),
                 &phase_clock,
                 reused_transport,
             )
@@ -235,7 +237,7 @@ impl SshRuntime {
         // server-side idle policies that watch PTY input, which protocol
         // keepalives don't satisfy. Holds only the command sender, so the
         // loop ends as soon as the session's read loop drops its receiver.
-        if connection.terminal_keepalive_secs > 0 {
+        if connection.terminal_keepalive_secs > 0 && !connection.disable_auto_input {
             spawn_terminal_keepalive(
                 entry.terminal_tx.clone(),
                 connection.terminal_keepalive_secs,
@@ -252,6 +254,7 @@ impl SshRuntime {
         // with the startup-commands input lines below. Only real shell
         // sessions: spawn exec / remote_command replace the shell, so typing
         // the hook line there would feed the command's stdin.
+        // `probe` 仅在交互式 shell 会话且未禁用自动键入时创建（见上方 terminal 块）。
         if let Some(probe) = probe {
             let hook_tx = entry.terminal_tx.clone();
             tokio::spawn(async move {
@@ -269,7 +272,10 @@ impl SshRuntime {
         // shell, so typing into it is a semantic conflict (documented in
         // PROTOCOL.zh-CN.md). The event reports only the count and completion:
         // command contents can carry secrets and never reach logs or events.
-        if spawn_exec.is_none() && startup_commands::executes_for(&connection.remote_command) {
+        if spawn_exec.is_none()
+            && !connection.disable_auto_input
+            && startup_commands::executes_for(&connection.remote_command)
+        {
             // Form field (#343) first, then the workbench list; read-only
             // connections only ever type provably read-only commands.
             let outcome = startup_form::build_plan(
@@ -319,8 +325,11 @@ impl SshRuntime {
         let auto_record_emitter = emitter.clone();
         let auto_record_slot = Arc::clone(&entry.session_recorder);
         let auto_record_connection_id = entry.connection_id.clone();
-        let defer_initial_prompt =
-            interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command);
+        // #108：连接级「禁用自动键入」。开启时根本不探测 shell、不装 hook，
+        // 启动输出也不再被扣住（见 defer_initial_prompt）。
+        let auto_input_disabled = connection.disable_auto_input;
+        let defer_initial_prompt = !auto_input_disabled
+            && interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command);
         tokio::spawn(phase_clock.clone().scope_owned(async move {
             let mut initial_output = defer_initial_prompt.then_some(Vec::new());
             let initial_output_started = defer_initial_prompt.then_some(Instant::now());
@@ -332,6 +341,11 @@ impl SshRuntime {
             // 重绘，屏幕上就出现两遍脚本文本。推迟到首个提示符可见（或用户
             // 先输入）后再写。
             let mut pending_prompt_hook: Option<RemoteShell> = None;
+            // #108：启动输出的证据判定（None = 尚未判定）。判为菜单/二次输入后，
+            // 本会话任何路径（含显式目录跟随）都不再自动向 PTY 键入 hook。
+            let mut startup_evidence: Option<hook_gate::StartupEvidence> = None;
+            // 启动窗口内收到的显式「开启目录跟随」：等证据，见 notify_unavailable_if_wanted。
+            let mut explicit_hook_wanted = false;
             // 提示符尾巴第一次出现的时刻。SSH 分片会让缓冲末尾「暂时」不带
             // 换行，只有静默一拍（见 ticker 的 PROMPT_TAIL_SETTLE）才说明那是
             // 真提示符而不是横幅被拆包。
@@ -362,6 +376,19 @@ impl SshRuntime {
                         let flush_hook = initial_output.as_deref().is_some_and(|buffer| {
                             should_flush_pending_hook(pending_prompt_hook, buffer, tail_settled)
                         });
+                        let mut flush_hook = flush_hook;
+                        if flush_hook {
+                            // #108：没有 shell 提示符的正向证据（菜单/二次输入/未知）就
+                            // 不键入 hook，被扣住的启动输出原样放行（提示符不会被重绘）。
+                            if let Some(data) = hook_gate::release_unless_shell(&mut startup_evidence, &mut pending_prompt_hook, &mut initial_output) {
+                                flush_hook = false;
+                                prompt_tail_since = None;
+                                if !data.is_empty() {
+                                    publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
+                                }
+                                hook_gate::notify_unavailable_if_wanted(&mut explicit_hook_wanted, &task_id, &replay, &emitter).await;
+                            }
+                        }
                         if flush_hook {
                             // 先取走缓冲再装 hook：后续 stdout 直接走正常发布
                             // 路径，脚本只写一次。
@@ -385,7 +412,10 @@ impl SshRuntime {
                                 // 义 shell 提示带换行），但又必须释放被扣住的
                                 // 启动输出。此刻 shell 早已就绪，补装 hook，
                                 // 避免用户不输入时目录跟踪永远不生效。
-                                if let Some(shell) = pending_prompt_hook.take() {
+                                if let Some(shell) = pending_prompt_hook
+                                    .take()
+                                    .filter(|_| hook_gate::shell_evidence(&mut startup_evidence, &data))
+                                {
                                     directory_tracking_enabled = true;
                                     directory_filter.begin(directory_tracking_marker(&directory_marker_id));
                                     let script = directory_tracking_script(&directory_marker_id, shell);
@@ -393,6 +423,9 @@ impl SshRuntime {
                                 }
                                 if !data.is_empty() {
                                     publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
+                                }
+                                if !directory_tracking_enabled {
+                                    hook_gate::notify_unavailable_if_wanted(&mut explicit_hook_wanted, &task_id, &replay, &emitter).await;
                                 }
                             }
                         }
@@ -444,6 +477,13 @@ impl SshRuntime {
                             // #287：用户在首个提示符出现前就输入。先补装
                             // hook，让脚本排在按键之前；否则脚本字节会在
                             // readline 就绪后重绘，插进用户正在输入的行里。
+                            if let Some(data) = hook_gate::release_unless_shell(&mut startup_evidence, &mut pending_prompt_hook, &mut initial_output) {
+                                // #108：先于提示符的输入同样要先有正向证据，否则不抢先装 hook。
+                                if !data.is_empty() {
+                                    publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
+                                }
+                                hook_gate::notify_unavailable_if_wanted(&mut explicit_hook_wanted, &task_id, &replay, &emitter).await;
+                            }
                             if let Some(shell) = pending_prompt_hook.take() {
                                 if let Some(held) = initial_output.take() {
                                     if let Some(held) = Some(strip_trailing_prompt(held))
@@ -491,6 +531,26 @@ impl SshRuntime {
                                 // regress #10750 for follow-off users.
                                 continue;
                             }
+                            // #108：禁用自动键入，或启动输出判为菜单/二次输入（堡垒机）时，
+                            // 显式开启——包括前端按持久化偏好在会话打开后自动发来的——
+                            // 同样不键入 hook，按「不可用」回报，终端保持可用。
+                            if auto_input_disabled || hook_gate::explicit_blocked(&mut startup_evidence, initial_output.as_deref()) {
+                                pending_prompt_hook = None;
+                                if let Some(data) = initial_output.take().filter(|data| !data.is_empty()) {
+                                    publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
+                                }
+                                explicit_hook_wanted = true;
+                                hook_gate::notify_unavailable_if_wanted(&mut explicit_hook_wanted, &task_id, &replay, &emitter).await;
+                                continue;
+                            }
+                            // 启动窗口还开着（启动输出仍被扣住）：此刻没有任何证据可判，
+                            // 立刻键入就是赌。会话打开时的后台探测随后必到（InstallPromptHook），
+                            // 它与提示符静默/兜底/用户输入三处共用同一道证据门——这里只记下
+                            // 「用户要了」，没装上时按 unavailable 回报。
+                            if initial_output.is_some() && !directory_tracking_enabled {
+                                explicit_hook_wanted = true;
+                                continue;
+                            }
                             if remote_shell == RemoteShell::Unknown {
                                 remote_shell = detect_remote_shell(&entry.handle).await;
                             }
@@ -533,7 +593,10 @@ impl SshRuntime {
                             // prompt. Hold that prompt off-screen and publish only
                             // the post-install one, instead of clearing an already
                             // visible line and causing a flash.
-                            if matches!(shell, RemoteShell::Bash | RemoteShell::Zsh) && !directory_tracking_enabled {
+                            if matches!(shell, RemoteShell::Bash | RemoteShell::Zsh)
+                                && !directory_tracking_enabled
+                                && hook_gate::arm_on_probe(&mut startup_evidence, initial_output.as_deref())
+                            {
                                 // #287：探测可能先于登录 shell 的 rc/MOTD 完成。
                                 // 只有缓冲区已经以“提示符尾巴”（非换行结尾）
                                 // 收束时，才说明 readline 已经接管 tty、可以安全
@@ -559,6 +622,9 @@ impl SshRuntime {
                             } else {
                                 if let Some(data) = initial_output.take().filter(|data| !data.is_empty()) {
                                     publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
+                                }
+                                if !directory_tracking_enabled {
+                                    hook_gate::notify_unavailable_if_wanted(&mut explicit_hook_wanted, &task_id, &replay, &emitter).await;
                                 }
                             }
                         }
