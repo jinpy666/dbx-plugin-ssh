@@ -122,7 +122,14 @@ export function lookupDescription(
   label: string,
 ): string | undefined {
   if (kind === "subcommand") {
-    return table.get([...path, label].join(" "));
+    const hit = table.get([...path, label].join(" "));
+    if (hit !== undefined) return hit;
+    // 光标所在、尚未键入空格的 token（`git rebase`）已被 parser 标成 Subcommand 并计入
+    // path，候选正是它本身：此时 path 末段与 label 相同，应按上一级路径查。
+    if (path.length > 0 && path[path.length - 1] === label) {
+      return table.get([...path.slice(0, -1), label].join(" "));
+    }
+    return undefined;
   }
   if (kind === "option") {
     for (let depth = path.length; depth >= 0; depth--) {

@@ -65,10 +65,13 @@
 
 ## 体积
 
-译表经懒加载并入单文件 UI（无 chunk）；当前 34 个命令、约 2700 条译文，
-对 `ui/index.html` 的 gzip 增量约 <80KB（见 PR 报告实测数字）。补充大量
-新译表时先跑 `scripts/fig_i18n.mjs stats` 并在 PR 中给出前后体积增量
-（宿主 UI 是自包含 srcdoc，体积敏感）。
+译表经懒加载并入单文件 UI（无 chunk）；当前 161 个命令、约 1 万条译文
+（覆盖其描述总数的 99.9%以上）。对 `ui/index.html` 的体积增量由两部分组成：
+译表本身（raw 约 +540KB / gzip 约 +140KB）与为翻译而新纳入语料的 12 个运维
+spec（raw 约 +770KB / gzip 约 +156KB，见 `docs/fig-specs-size-report.md`）。
+合并时（含其它改动）整体 raw 25.36MB → 26.87MB（+6.0%），gzip 6.90MB → 7.24MB
+（+5.0%）。补充大量新译表时先跑 `scripts/fig_i18n.mjs stats` 并在 PR 中给出
+前后体积增量（宿主 UI 是自包含 srcdoc，体积敏感）。
 
 ## 语料裁剪说明
 

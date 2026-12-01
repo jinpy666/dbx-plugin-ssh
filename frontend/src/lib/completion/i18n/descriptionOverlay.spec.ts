@@ -104,6 +104,16 @@ describe("lookupDescription", () => {
     expect(lookupDescription(table, ["remote"], "subcommand", "add")).toBeUndefined();
     expect(lookupDescription(table, ["stash"], "subcommand", "pop")).toBeUndefined();
   });
+  it("键入的 token 恰为完整子命令名（无尾随空格）时，候选即 path 末段，按上一级路径命中", () => {
+    // `git stash push`：parser 把光标处的 `push` 也标成 Subcommand，path = [stash, push]。
+    expect(lookupDescription(table, ["stash", "push"], "subcommand", "push")).toBe("保存修改");
+    // 顶层同理：`git stash` → path = [stash]，候选 stash。
+    const top = compileTable({ stash: "暂存修改" });
+    expect(lookupDescription(top, ["stash"], "subcommand", "stash")).toBe("暂存修改");
+  });
+  it("末段与 label 相同但上一级路径无该子命令时不误命中", () => {
+    expect(lookupDescription(table, ["remote", "add"], "subcommand", "add")).toBeUndefined();
+  });
 });
 
 describe("applyOverlay", () => {
