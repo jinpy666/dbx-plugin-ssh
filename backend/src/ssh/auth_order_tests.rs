@@ -39,6 +39,8 @@ struct Policy {
     accept_password: bool,
     /// 被接受的密钥种子；其它密钥在探测（`pk-offer`）阶段就被拒。
     accepted_key_seeds: Vec<u8>,
+    /// 回复 `none` 探测前人为等待多久（模拟高 RTT）。
+    none_delay: Duration,
 }
 
 impl Policy {
@@ -48,6 +50,7 @@ impl Policy {
             accept_none: false,
             accept_password: false,
             accepted_key_seeds: Vec::new(),
+            none_delay: Duration::ZERO,
         }
     }
     fn accepting_password(mut self) -> Self {
@@ -60,6 +63,10 @@ impl Policy {
     }
     fn accepting_none(mut self) -> Self {
         self.accept_none = true;
+        self
+    }
+    fn with_none_delay(mut self, delay: Duration) -> Self {
+        self.none_delay = delay;
         self
     }
 }
@@ -105,6 +112,9 @@ impl russh::server::Handler for RecordingServer {
 
     async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
         self.record("none");
+        if !self.policy.none_delay.is_zero() {
+            tokio::time::sleep(self.policy.none_delay).await;
+        }
         Ok(if self.policy.accept_none {
             Auth::Accept
         } else {
@@ -479,7 +489,7 @@ fn connection_with(
             "external_config": external,
         }
     });
-    if authentication == "private-key-password" {
+    if matches!(authentication, "password" | "private-key-password") {
         params["connection"]["password"] = json!(TEST_PASSWORD);
     }
     StoredConnection::from_lifecycle_params(&params).expect("connection")
@@ -578,4 +588,120 @@ async fn missing_key_file_with_stored_passphrase_reports_the_read_error() {
         "{error}"
     );
     assert_eq!(as_strs(&log), ["none"]);
+}
+
+// ---- 私钥解码预取（key_prefetch.rs）-------------------------------------------
+
+#[test]
+fn prefetch_is_only_worthwhile_for_key_first_methods_with_a_stored_passphrase() {
+    let text = encrypted_key_text(1, TEST_PASSPHRASE, 4);
+    let with_passphrase = |authentication: &str| {
+        connection_with(
+            1,
+            authentication,
+            passphrase_secrets(&text, TEST_PASSPHRASE),
+            json!({}),
+        )
+    };
+    for (authentication, expected) in [
+        ("private-key", true),
+        ("private-key-password", true),
+        // 口令 / Auto 先行、agent、none：私钥不是第一个会被尝试的方式，不预取。
+        ("password", false),
+        ("auto", false),
+        ("agent", false),
+    ] {
+        let connection = with_passphrase(authentication);
+        assert_eq!(
+            KeyPrefetch::worthwhile(&connection),
+            expected,
+            "{authentication}"
+        );
+    }
+    // 没存口令：解码近乎免费，也避免为 passphrase_command 场景白跑。
+    let no_passphrase =
+        connection_with(1, "private-key", json!({ "private_key": text }), json!({}));
+    assert!(!KeyPrefetch::worthwhile(&no_passphrase));
+}
+
+#[tokio::test]
+async fn key_decode_overlaps_the_none_probe_round_trip() {
+    // 找一个「解码确实要花一会儿」的 bcrypt 轮数（debug / release 构建差别很大）。
+    let mut rounds = 4u32;
+    let (text, decode_ms) = loop {
+        let text = encrypted_key_text(1, TEST_PASSPHRASE, rounds);
+        let normalized = normalize_private_key_text(&text);
+        let started = std::time::Instant::now();
+        decode_secret_key(&normalized, Some(TEST_PASSPHRASE)).expect("decode");
+        let took = started.elapsed().as_millis() as u64;
+        if took >= 120 || rounds >= 256 {
+            break (text, took);
+        }
+        rounds *= 2;
+    };
+    assert!(decode_ms >= 20, "could not build a slow-to-decode key");
+
+    // none 的回复比解码还晚：预取让解码整个藏进这段等待里，认证需要密钥时
+    // `auth_key_decode` 阶段只剩「取现成结果」。内联实现里该阶段 ≈ decode_ms。
+    let policy = Policy::new(&[MethodKind::PublicKey])
+        .accepting_keys(&[1])
+        .with_none_delay(Duration::from_millis(decode_ms + 250));
+    let (port, log, server) = spawn_server(policy).await;
+    let clock = PhaseClock::start();
+    let result = clock
+        .scope(runtime().connect_headless(&connection_with(
+            port,
+            "private-key",
+            passphrase_secrets(&text, TEST_PASSPHRASE),
+            json!({}),
+        )))
+        .await;
+    server.abort();
+    result.expect("login");
+    assert_eq!(
+        as_strs(&log.lock().unwrap().clone()),
+        ["none", "pk-offer:key1", "pk-sign:key1"]
+    );
+    let decode_phase = clock
+        .snapshot()
+        .into_iter()
+        .find(|phase| phase.name == "auth_key_decode")
+        .expect("auth_key_decode phase");
+    assert!(
+        decode_phase.took_ms * 3 < decode_ms,
+        "decode ({decode_ms}ms) must be hidden behind the none round trip, phase took {}ms",
+        decode_phase.took_ms
+    );
+}
+
+#[tokio::test]
+async fn aborted_prefetch_falls_back_to_the_inline_path() {
+    let task = tokio::spawn(std::future::pending::<Result<PrefetchedKey, String>>());
+    task.abort();
+    assert!(KeyPrefetch::from_task(task).finish().await.is_none());
+}
+
+#[tokio::test]
+async fn dropping_a_prefetch_cancels_its_pending_task() {
+    struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard = SetOnDrop(dropped.clone());
+    let prefetch = KeyPrefetch::from_task(tokio::spawn(async move {
+        let _guard = guard;
+        std::future::pending::<Result<PrefetchedKey, String>>().await
+    }));
+    tokio::task::yield_now().await;
+    drop(prefetch);
+    for _ in 0..100 {
+        if dropped.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the prefetch task kept running after its handle was dropped");
 }

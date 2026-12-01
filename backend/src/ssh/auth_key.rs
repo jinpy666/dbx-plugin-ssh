@@ -32,13 +32,36 @@ pub(super) async fn authenticate_private_key_result(
     session: &mut Handle<SshClient>,
     connection: &StoredConnection,
 ) -> Result<AuthResult, String> {
-    let key_text = resolve_private_key_text(connection).await?;
+    authenticate_private_key_prefetched(session, connection, None).await
+}
+
+/// 同 [`authenticate_private_key_result`]，但可接收与 none 探测并行预取的「读文件 +
+/// 解码」结果（key_prefetch.rs）。预取结果与内联步骤是同一函数、同样输入的产物，
+/// 错误文案与出现位置不变；预取任务异常时（`finish` 返回 `None`）退回内联路径。
+pub(super) async fn authenticate_private_key_prefetched(
+    session: &mut Handle<SshClient>,
+    connection: &StoredConnection,
+    prefetch: Option<KeyPrefetch>,
+) -> Result<AuthResult, String> {
+    let prefetched = match prefetch {
+        Some(prefetch) => prefetch.finish().await,
+        None => None,
+    };
+    let (key_text, early_decode) = match prefetched {
+        Some(Ok(PrefetchedKey { key_text, decoded })) => (key_text, Some(decoded)),
+        Some(Err(error)) => return Err(error),
+        None => (resolve_private_key_text(connection).await?, None),
+    };
     // D9: passphrase_command 接入点——先用既有口令（或无口令）尝试解码；
     // 仅当密钥确实需要口令且命令已配置时，本地执行命令取回并重试一次。
     // 未加密密钥永远不会触发命令执行。
     let stored_passphrase = (!connection.private_key_passphrase.is_empty())
         .then_some(connection.private_key_passphrase.as_str());
-    let decoded = match decode_secret_key(&key_text, stored_passphrase) {
+    let first_decode = match early_decode {
+        Some(decoded) => decoded,
+        None => decode_secret_key(&key_text, stored_passphrase),
+    };
+    let decoded = match first_decode {
         Ok(private_key) => Ok(private_key),
         Err(stored_error) => {
             if stored_passphrase.is_none() && !connection.passphrase_command.is_empty() {

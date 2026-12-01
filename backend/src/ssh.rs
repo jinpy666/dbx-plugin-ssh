@@ -91,6 +91,8 @@ mod open_session;
 mod phase_clock;
 mod tcp_dial;
 use phase_clock::{mark_current, mark_once_current, PhaseClock};
+mod key_prefetch;
+use key_prefetch::{KeyPrefetch, PrefetchedKey};
 mod shell_probe;
 use shell_probe::open_terminal_channel_with_probe;
 mod port_forward;
@@ -129,7 +131,10 @@ use auth::{
     authenticate_password_or_interactive, flow_mode_name, method_offered,
 };
 pub(crate) use auth_key::private_key_decode_failure;
-use auth_key::{authenticate_private_key_result, rsa_hash_if_needed, rsa_hash_probe_needed};
+use auth_key::{
+    authenticate_private_key_prefetched, authenticate_private_key_result, rsa_hash_if_needed,
+    rsa_hash_probe_needed,
+};
 use endpoint::*;
 use host_key_support::{
     host_key_check_response, host_key_unreachable_response, next_test_budget,
