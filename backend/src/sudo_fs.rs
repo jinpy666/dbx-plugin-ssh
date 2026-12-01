@@ -444,13 +444,14 @@ const SYMLINK_PROBE_TIMEOUT_SECS: u64 = 10;
 ///
 /// - 脚本是**常量**，不拼接任何调用方数据；目录/nonce/上限都以位置参数
 ///   传入，名字只会作为 `"$f"` 的**数据**出现，永远不会被当作代码解析。
-/// - 只用 POSIX 内建（`[ -L ]`/`[ -d ]`/`[ -f ]`/`[ -e ]`、`printf`、
+/// - 只用 POSIX 内建（`[ -L ]`/`[ -d ]`/`[ -e ]`、`printf`、
 ///   `for` 通配），不会为每个条目 fork 子进程；`.[!.]* ..?* *` 覆盖全部
 ///   隐藏与非隐藏条目且不含 `.`/`..`（dash/BusyBox ash/bash/macOS sh 均支持）。
-/// - `[ -d ]`/`[ -f ]` 跟随链接（与 sftp 车道的 STAT 语义一致）：目录 → `d`，
-///   普通文件 → `f`，其它存在的类型（设备/套接字/管道）→ `o`；悬空链接与
-///   环路链接 `-e` 均为假，直接跳过——不输出记录、不报错、不会死循环（环路
-///   由内核 `ELOOP` 终止）。
+/// - `[ -d ]`/`[ -e ]` 跟随链接（与 sftp 车道的 STAT 语义一致）：目录 → `d`，
+///   其它一切存在的目标 → `f`——sftp 车道把设备/套接字/管道同样归为
+///   `file`（`FileType::Other => "file"`），两条车道同目标同答案；悬空链接
+///   与环路链接 `-e` 均为假，直接跳过——不输出记录、不报错、不会死循环
+///   （环路由内核 `ELOOP` 终止）。
 /// - 记录格式 `<nonce><kind><name>\n`，nonce 每次调用随机生成，名字里的
 ///   换行/任意字节都不会与记录边界混淆。
 /// - 脚本任何失败都 `exit 0`，探测段永远不让整个列表命令失败。
@@ -462,8 +463,7 @@ const SYMLINK_PROBE_SCRIPT: &str = concat!(
     r#"n=$((n+1)); "#,
     r#"[ "$n" -gt "$3" ] && break; "#,
     r#"if [ -d "$f" ]; then k=d; "#,
-    r#"elif [ -f "$f" ]; then k=f; "#,
-    r#"elif [ -e "$f" ]; then k=o; "#,
+    r#"elif [ -e "$f" ]; then k=f; "#,
     r#"else continue; fi; "#,
     r#"printf "%s%s%s\n" "$2" "$k" "$f"; "#,
     r#"done; exit 0"#,
@@ -509,7 +509,7 @@ fn list_command(path: &str, gnu_time_style: bool, nonce: &str) -> String {
 /// 把 `list_command` 的输出拆成 `ls` 文本和探测记录。
 ///
 /// 输出形如 `<ls 文本><nonce><kind><name>\n<nonce>...`：按 nonce 切分，第一
-/// 段是 `ls` 文本，其余每段首字符是类型（`d`/`f`/`o`），其后到结尾换行前是
+/// 段是 `ls` 文本，其余每段首字符是类型（`d`/`f`），其后到结尾换行前是
 /// 软链名（可含空格、引号、换行等任意字符）。未知类型字符、空段静默丢弃；
 /// 输出里根本没有 nonce（探测不可用）时返回空映射——这就是降级路径。
 fn split_probe_output<'a>(
@@ -520,17 +520,19 @@ fn split_probe_output<'a>(
     let ls_text = parts.next().unwrap_or("");
     let mut kinds = HashMap::new();
     for record in parts {
-        // 记录以 `\n` 结尾（PTY 车道为 `\r\n`）；只剥这一个终止符，名字自身
-        // 末尾的换行不受影响。
+        // 记录以 `\n` 结尾；PTY 车道（`sudo_use_pty`）把它写成 `\r\n`，且
+        // exec 输出会吞掉整段输出最后一个 `\n`，只剩末条记录的 `\r`。只剥
+        // 这一个终止符，名字自身末尾的换行不受影响（名字以 `\r` 结尾的文件
+        // 在两种车道下都无法与终止符区分，视为已知极端情况）。
         let record = record
             .strip_suffix("\r\n")
             .or_else(|| record.strip_suffix('\n'))
+            .or_else(|| record.strip_suffix('\r'))
             .unwrap_or(record);
         let mut chars = record.chars();
         let kind = match chars.next() {
             Some('d') => "directory",
             Some('f') => "file",
-            Some('o') => "other",
             _ => continue,
         };
         let name = chars.as_str();
@@ -1019,7 +1021,7 @@ lrwxrwxrwx    1 root     root            11 Jan 15 10:23 lnk
     #[test]
     fn split_probe_output_separates_ls_text_from_records() {
         let output = format!(
-            "total 0\nlrwxrwxrwx 1 root root 3 1720000000 d -> x\n{n}dd\n{n}ffile link\n{n}oodd\n",
+            "total 0\nlrwxrwxrwx 1 root root 3 1720000000 d -> x\n{n}dd\n{n}ffile link\n{n}ddd\n",
             n = NONCE
         );
         let (ls_text, map) = split_probe_output(&output, NONCE);
@@ -1030,7 +1032,7 @@ lrwxrwxrwx    1 root     root            11 Jan 15 10:23 lnk
         assert_eq!(map.len(), 3);
         assert_eq!(map["d"], "directory");
         assert_eq!(map["file link"], "file");
-        assert_eq!(map["odd"], "other");
+        assert_eq!(map["dd"], "directory");
     }
 
     #[test]
@@ -1047,11 +1049,12 @@ lrwxrwxrwx    1 root     root            11 Jan 15 10:23 lnk
         let (_, map) = split_probe_output(&output, NONCE);
         assert_eq!(map["trailing\n"], "directory");
 
-        // PTY 车道的 CRLF 终止符。
-        let output = format!("{n}dwith pty\r\n{n}ffile\r\n", n = NONCE);
+        // PTY 车道的 CRLF 终止符，以及 exec 吞掉最后一个 `\n` 后只剩的 `\r`。
+        let output = format!("{n}dwith pty\r\n{n}ffile\r\n{n}dlast  one\r", n = NONCE);
         let (_, map) = split_probe_output(&output, NONCE);
         assert_eq!(map["with pty"], "directory");
         assert_eq!(map["file"], "file");
+        assert_eq!(map["last  one"], "directory");
     }
 
     #[test]
@@ -1100,13 +1103,13 @@ lrwxrwxrwx 1 root root    4 1720000000 devlink -> /dev/null
             ("plain", "directory"),
             ("dirlink", "directory"),
             ("filelink", "file"),
-            ("devlink", "other"),
+            ("devlink", "file"),
         ]);
         let entries = parse_ls_output("/x", output, &map);
         let by_name = |name: &str| entries.iter().find(|e| e.name == name).unwrap();
         assert_eq!(by_name("dirlink").target_kind, Some("directory"));
         assert_eq!(by_name("filelink").target_kind, Some("file"));
-        assert_eq!(by_name("devlink").target_kind, Some("other"));
+        assert_eq!(by_name("devlink").target_kind, Some("file"));
         // 悬空/环路：没有探测记录 → 缺省（与 sftp 车道 STAT 失败一致）。
         assert_eq!(by_name("broken").target_kind, None);
         assert_eq!(by_name("same").target_kind, None);
@@ -1299,7 +1302,8 @@ lrwxrwxrwx 1 root root 3 Jan 15 10:23 bb  cc -> t
                 );
             }
             assert_eq!(entry(&entries, "filelink").target_kind, Some("file"));
-            assert_eq!(entry(&entries, "devlink").target_kind, Some("other"));
+            // 设备/套接字/管道目标与 sftp 车道同口径归 file。
+            assert_eq!(entry(&entries, "devlink").target_kind, Some("file"));
             // 悬空、环路：无 targetKind、不报错、不卡死（命令已正常返回）。
             assert_eq!(entry(&entries, "dangling").target_kind, None);
             assert_eq!(entry(&entries, "loopa").target_kind, None);
