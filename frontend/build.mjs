@@ -5,6 +5,7 @@ import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
 import tailwindcss from "@tailwindcss/vite";
 import { internDuplicateLiterals } from "./buildPlugins/internDuplicateLiterals.mjs";
+import { assertCorpusInlinedOnce, pickCorpusCanary } from "./buildPlugins/corpusCanary.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const temporary = path.join(root, "dist");
@@ -64,6 +65,9 @@ const scriptClosings = (html.slice(html.lastIndexOf("</script>"))).match(/<\/scr
 if (scriptOpenings !== 1 || scriptClosings !== 1) {
   throw new Error("Self-contained UI contains an invalid script structure");
 }
+
+// 语料只内联一份（issue #326）：worker 载荷不得再带一份 FIG 语料。
+assertCorpusInlinedOnce(html, await pickCorpusCanary(path.join(root, "vendor/fig-specs/build")));
 
 await fs.mkdir(output, { recursive: true });
 await fs.writeFile(path.join(output, "index.html"), html, "utf8");
