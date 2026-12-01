@@ -120,13 +120,15 @@ impl SshRuntime {
         let terminal = async {
             let remote_shell = RemoteShell::Unknown;
             let directory_tracking_supported = true;
-            let mut channel = handle.channel_open_session().await.map_err(|error| {
-                if reused_transport {
-                    format!("The authenticated SSH connection can no longer be reused; use New session to reconnect: {error}")
-                } else {
-                    format!("Failed to open terminal channel: {error}")
-                }
-            })?;
+            // #326：shell 探测与终端 channel 同时起步（shell_probe.rs）。
+            let (opened, probe) = open_terminal_channel_with_probe(
+                &handle,
+                interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command),
+                &phase_clock,
+                reused_transport,
+            )
+            .await;
+            let mut channel = opened?;
             phase_clock.mark("channel_open");
             channel
                 .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
@@ -170,10 +172,10 @@ impl SshRuntime {
                     .await
                     .map_err(|error| format!("Failed to start remote command: {error}"))?;
             }
-            Ok::<_, String>((remote_shell, directory_tracking_supported, channel))
+            Ok::<_, String>((remote_shell, directory_tracking_supported, channel, probe))
         }
         .await;
-        let (mut remote_shell, directory_tracking_supported, mut channel) = match terminal {
+        let (mut remote_shell, directory_tracking_supported, mut channel, probe) = match terminal {
             Ok(terminal) => terminal,
             Err(error) => {
                 transport_lease.release().await;
@@ -250,13 +252,10 @@ impl SshRuntime {
         // with the startup-commands input lines below. Only real shell
         // sessions: spawn exec / remote_command replace the shell, so typing
         // the hook line there would feed the command's stdin.
-        if interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command) {
-            let hook_handle = entry.handle.clone();
+        if let Some(probe) = probe {
             let hook_tx = entry.terminal_tx.clone();
-            let detect_clock = phase_clock.clone();
             tokio::spawn(async move {
-                let shell = detect_remote_shell(&hook_handle).await;
-                detect_clock.mark_at("shell_detect_done");
+                let shell = probe.finish().await;
                 let _ = hook_tx
                     .send(TerminalCommand::InstallPromptHook { shell })
                     .await;

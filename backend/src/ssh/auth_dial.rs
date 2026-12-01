@@ -8,6 +8,9 @@ impl SshRuntime {
         operation_id: &str,
         emitter: Option<PluginEmitter>,
     ) -> Result<Handle<SshClient>, String> {
+        // #326：口令加密私钥的解码（bcrypt，纯 CPU）与拨号/KEX/none 探测并行，
+        // 认证真正要用密钥时结果通常已就绪；语义边界见 key_prefetch.rs。
+        let key_prefetch = KeyPrefetch::start(connection);
         // Match tiny-rdm: after 3 unanswered keepalive probes the connection
         // is declared dead so the workbench can reconnect.
         let config = Arc::new(ssh_client_config(connection));
@@ -154,7 +157,9 @@ impl SshRuntime {
                 .await?;
             }
             AuthenticationMethod::PrivateKey => {
-                let key_result = authenticate_private_key_result(&mut session, connection).await?;
+                let key_result =
+                    authenticate_private_key_prefetched(&mut session, connection, key_prefetch)
+                        .await?;
                 if !key_result.success() {
                     // 公钥被接受、服务器还要求 MFA（koko 的私钥 + 二次认证）：
                     // 继续答 keyboard-interactive 的验证码提问；公钥被直接
@@ -180,7 +185,9 @@ impl SshRuntime {
                 }
             }
             AuthenticationMethod::PrivateKeyPassword => {
-                let key_result = authenticate_private_key_result(&mut session, connection).await?;
+                let key_result =
+                    authenticate_private_key_prefetched(&mut session, connection, key_prefetch)
+                        .await?;
                 if !key_result.success() {
                     authenticate_password_or_interactive(
                         &mut session,
