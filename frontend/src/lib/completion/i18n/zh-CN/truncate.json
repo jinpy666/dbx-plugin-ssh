@@ -1,0 +1,8 @@
+{
+  "--no-create|-c": "不创建任何文件",
+  "--io-blocks|-o": "将 SIZE 视为 IO 块数而非字节数",
+  "--reference|-r": "以 RFILE 的大小为基准",
+  "--size|-s": "按 SIZE 字节设置或调整文件大小",
+  "--help": "显示 truncate 的帮助",
+  "--version": "输出版本信息并退出"
+}

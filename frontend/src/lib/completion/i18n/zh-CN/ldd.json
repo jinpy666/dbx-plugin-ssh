@@ -1,0 +1,8 @@
+{
+  "--help": "显示 ldd 的帮助",
+  "--version": "打印版本信息并退出",
+  "-d|--data-relocs": "处理数据重定位",
+  "-r|--function-relocs": "处理数据和函数重定位",
+  "-u|--unused": "打印未使用的直接依赖",
+  "-v|--verbose": "打印全部信息"
+}
