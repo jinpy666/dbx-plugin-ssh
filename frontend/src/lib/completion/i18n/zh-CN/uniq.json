@@ -1,0 +1,13 @@
+{
+  "-c|--count": "在每行前加上出现次数",
+  "-d|--repeated": "只输出重复的行",
+  "-D|--all-repeated": "输出所有重复的行，以空行分隔各组",
+  "-f|--skip-fields": "比较时跳过前 N 个字段",
+  "-i|--ignore-case": "比较时忽略大小写差异",
+  "-s|--skip-chars": "比较时跳过前 N 个字符",
+  "-u|--unique": "只输出不重复的行",
+  "-z|--zero-terminated": "以 0 字节而非换行符结束每行",
+  "-w|--check-chars": "每行最多比较 N 个字符",
+  "--help": "显示帮助并退出",
+  "--version": "输出版本信息并退出"
+}

@@ -1,0 +1,7 @@
+{
+  "--help|-h": "显示帮助并退出",
+  "--break|-b": "每 count 个字符插入一个换行；默认为 0，即输出连续不换行",
+  "--decode|-d|-D": "将输入的 Base64 流解码为二进制数据",
+  "--input|-i": "从 input_file 读取输入；默认 stdin，传入 - 也表示 stdin",
+  "--output|-o": "将输出写入 output_file；默认 stdout，传入 - 也表示 stdout"
+}

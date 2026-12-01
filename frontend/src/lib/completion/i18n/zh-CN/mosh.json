@@ -1,0 +1,17 @@
+{
+  "--help|-h": "显示 mosh 的帮助",
+  "--client": "本地机器上的 mosh 客户端（默认 \"mosh-client\"）",
+  "--server": "远程机器上的 mosh 服务端（默认 \"mosh-server\"）",
+  "--predict": "本地回显选项",
+  "-4": "仅使用 IPv4",
+  "-6": "仅使用 IPv6",
+  "--family": "网络类型",
+  "--port|-p": "服务端 UDP 端口或端口范围（不影响服务端 SSH 端口）",
+  "--bind-server": "{ssh|any|IP}，让服务端从指定 IP 地址回复（默认 \"ssh\"）",
+  "--ssh": "建立会话时运行的 ssh 命令（例如 \"ssh -p 2222\"）",
+  "--no-ssh-pty": "不在 ssh 连接上分配伪终端（pseudo tty）",
+  "--no-init": "不发送终端初始化字符串",
+  "--local": "在本地运行 mosh-server，不使用 ssh",
+  "--experimental-remote-ip": "选择 mosh 发现要使用的远程 IP 地址的方式",
+  "--version": "版本和版权信息"
+}

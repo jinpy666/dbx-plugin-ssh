@@ -1,0 +1,17 @@
+{
+  "--package|-p": "要安装的包",
+  "--cache": "npm 缓存的位置",
+  "--always-spawn": "始终派生子进程来执行命令",
+  "-y": "不提示确认直接执行 npx 命令",
+  "--no-install": "包缺失时跳过安装",
+  "--userconfig": "用户 npmrc 的路径",
+  "--call|-c": "将字符串当作在 `npm run-script` 中执行",
+  "--shell|-s": "执行命令所用的 shell（如有）",
+  "--shell-auto-fallback": "生成将 npx 用作“command not found”兜底的 shell 代码",
+  "--ignore-existing": "忽略 $PATH 或本地项目中已有的可执行文件，强制 npx 临时安装并使用最新版本",
+  "--quiet|-q": "不输出 npx 自身的信息，子命令不受影响",
+  "--npm": "内部操作所用的 npm 可执行文件",
+  "--node-arg|-n": "调用 node 可执行文件时的额外 node 参数",
+  "--version|-v": "显示版本号",
+  "--help|-h": "显示帮助"
+}

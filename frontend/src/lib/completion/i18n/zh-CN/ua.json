@@ -1,0 +1,16 @@
+{
+  "attach": "将 Ubuntu Pro 支持合同关联到本机",
+  "attach --no-auto-enable": "禁用对推荐权益（entitlement）的自动启用",
+  "attach --attach-config": "提供包含配置选项的文件",
+  "collect-logs": "创建包含所有相关日志和调试数据的压缩包",
+  "collect-logs -o|--output": "压缩包路径；未指定时使用当前目录下的 ua_logs.tar.gz",
+  "detach": "从本机移除 Ubuntu Pro",
+  "disable": "禁用本机对某项 Ubuntu Pro 服务的访问",
+  "enable": "激活并配置本机对某项 Ubuntu Pro 服务的访问",
+  "fix": "通过升级相应软件包来修复系统上的某个 CVE 或 USN",
+  "refresh": "从 Canonical 刷新合同和服务详情",
+  "security-status": "显示系统中软件包的安全更新，包括所有可用的 ESM 相关内容",
+  "status": "报告系统上 Ubuntu Pro 服务的当前状态",
+  "status --format": "输出格式",
+  "status --all": "包含 beta 和不可用的服务"
+}

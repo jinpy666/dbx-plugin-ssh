@@ -1,0 +1,9 @@
+{
+  "--help|-h": "打印用法并退出",
+  "--interactive|-i": "强制交互模式",
+  "--mathlib|-l": "加载标准数学库",
+  "--warn|-w": "对 POSIX bc 的扩展给出警告",
+  "--standard|-s": "严格按 POSIX bc 语言处理",
+  "--quiet|-q": "不打印 GNU bc 的常规欢迎信息",
+  "--version|-v": "打印版本号和版权信息后退出"
+}

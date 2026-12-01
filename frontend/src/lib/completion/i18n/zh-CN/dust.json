@@ -1,0 +1,22 @@
+{
+  "--help|-h": "显示 dust 的帮助",
+  "--version|-V": "打印版本信息",
+  "--no-percent-bars|-b": "不显示百分比条和百分数",
+  "--no-colors|-c": "不输出颜色（适用于 watch 等命令）",
+  "--depth|-d": "显示的层级深度",
+  "--filter|-e": "仅包含匹配该正则的文件路径；如 png 文件用 -e \"\\.png$\"",
+  "--filecount|-f": "目录的“大小”为子文件/子目录的数量，而非磁盘大小",
+  "--si|-H": "以 1000 的幂显示大小（如 1.1G）",
+  "--ignore_hidden|-i": "不显示隐藏文件",
+  "--number-of-lines|-n": "显示的输出行数（默认为终端高度减 10）",
+  "--full-paths|-p": "子目录路径不缩短",
+  "--reverse|-r": "倒序打印树（最大的在最上）",
+  "--apparent-size|-s": "使用文件长度而非块数",
+  "--skip-total": "不显示合计行",
+  "--file_types|-t": "仅显示这些文件类型",
+  "--invert-filter|-v": "排除匹配该正则的文件路径；如忽略 png 文件用 -v \"\\.png$\"",
+  "--terminal_width|-w": "指定输出宽度，覆盖对终端宽度的自动检测",
+  "--limit-filesystem|-x": "仅统计与所给目录位于同一文件系统的文件和目录",
+  "--ignore-directory|-X": "排除任何与此名称相同的文件或目录",
+  "--min-size|-z": "输出中包含的文件最小大小"
+}

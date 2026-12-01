@@ -1,0 +1,14 @@
+{
+  "commands": "列出所有可用的 rbenv 命令",
+  "global": "设置或显示全局 Ruby 版本",
+  "install": "使用 ruby-build 安装某个 Ruby 版本",
+  "install --version": "显示 ruby-build 的版本",
+  "local": "设置或显示本地（应用专用）的 Ruby 版本",
+  "rehash": "重建 rbenv shim（安装可执行文件后运行）",
+  "shell": "设置或显示当前 shell 专用的 Ruby 版本",
+  "uninstall": "卸载指定的 Python 版本",
+  "uninstall -f": "版本不存在时不显示错误信息",
+  "versions": "列出已安装的 Ruby 版本",
+  "whence": "列出包含给定可执行文件的所有 Ruby 版本",
+  "which": "显示可执行文件的完整路径"
+}

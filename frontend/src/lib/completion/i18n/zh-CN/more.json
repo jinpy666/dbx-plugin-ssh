@@ -1,0 +1,12 @@
+{
+  "-d|--silent": "显示 '[Press space to continue, 'q' to quit.]' 提示；按下无效键时显示 '[Press 'h' for instructions.]' 而非响铃",
+  "-l|--logical": "遇到含 ^L（换页符）的行后不暂停",
+  "-f|--no-pause": "按逻辑行而非屏幕行计数",
+  "-p|--print-over": "改为先清屏再显示文本",
+  "-c|--clean-print": "改为从顶部重绘每屏，并在显示时清除每行剩余部分",
+  "-s|--squeeze": "将多个连续空行压缩为一个",
+  "-u|--plain": "为向后兼容而被静默忽略",
+  "-n|--lines": "指定每屏显示的行数",
+  "--help": "显示帮助文本",
+  "-V|--version": "显示版本信息"
+}
