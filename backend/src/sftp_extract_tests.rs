@@ -219,8 +219,13 @@ fn plan_stage_requires_sane_entries() {
     assert!(is_safe_stage_id(&id));
     assert!(plan_stage(&[]).is_none());
     assert!(plan_stage(&["ok".to_string(), "a\nb".to_string()]).is_none());
-    let many: Vec<String> = (0..300).map(|i| format!("e{i}")).collect();
-    assert!(plan_stage(&many).is_none(), "条目过多退回直接解包");
+    let at_limit: Vec<String> = (0..32).map(|i| format!("e{i}")).collect();
+    assert!(plan_stage(&at_limit).is_some());
+    let many: Vec<String> = (0..33).map(|i| format!("e{i}")).collect();
+    assert!(
+        plan_stage(&many).is_none(),
+        "条目过多退回直接解包（逐条 mv 太慢）"
+    );
     assert!(
         plan_stage(&["x".repeat(40 * 1024)]).is_none(),
         "参数体积超限退回直接解包"

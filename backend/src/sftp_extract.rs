@@ -35,8 +35,10 @@ const BLIND_BASE_SECS: u64 = 300;
 const BLIND_MIN_BYTES_PER_SEC: u64 = 2 * 1024 * 1024;
 const BLIND_MAX_SECS: u64 = 4 * 3600;
 const BLIND_UNKNOWN_SIZE_SECS: u64 = 3600;
-/// 暂存进位的条目数/参数体积上限（位置参数受 ARG_MAX 约束）。
-const MAX_STAGE_ENTRIES: usize = 256;
+/// 暂存进位的条目数/参数体积上限。条目数的主因是耗时：进位是逐条 `mv`（每条
+/// 一次 fork+exec，macOS 上约 4 ms），实测 203 个顶层条目的归档进位要 ~0.8 s；
+/// 超过上限退回直接解包（整包车道通常只有 1~几个顶层目录）。体积受 ARG_MAX 约束。
+const MAX_STAGE_ENTRIES: usize = 32;
 const MAX_STAGE_ARG_BYTES: usize = 32 * 1024;
 /// 保留的诊断行数。
 const MAX_DIAG_LINES: usize = 20;
