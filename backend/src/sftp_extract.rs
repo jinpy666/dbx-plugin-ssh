@@ -110,7 +110,6 @@ impl Watchdog {
         None
     }
 
-    #[cfg(test)]
     pub(crate) fn progress_known(&self) -> bool {
         self.progress_known
     }
@@ -485,11 +484,17 @@ pub(crate) async fn extract(
         &exec_id,
         &command,
         Watchdog::new(stall, size, Instant::now()),
-        |line, _| match line {
+        |line, watchdog| match line {
             JobLine::Mode(value) => mode = value.clone(),
             JobLine::Finalizing => {
                 last_phase = "finalizing";
-                progress.emit("finalizing", size, &mode);
+                // 无 /proc 的服务器没有字节位置：收尾事件也不谎报「已读满」。
+                let done = if watchdog.progress_known() {
+                    size
+                } else {
+                    None
+                };
+                progress.emit("finalizing", done, &mode);
             }
             JobLine::Beat(pos) => progress.emit(last_phase, *pos, &mode),
             _ => {}
