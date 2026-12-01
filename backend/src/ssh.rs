@@ -91,6 +91,8 @@ mod open_session;
 mod phase_clock;
 mod tcp_dial;
 use phase_clock::{mark_current, mark_once_current, PhaseClock};
+mod shell_probe;
+use shell_probe::open_terminal_channel_with_probe;
 mod port_forward;
 mod probe;
 mod prompt;
@@ -269,6 +271,8 @@ mod auth_order_tests;
 mod channel_error_tests;
 #[cfg(test)]
 mod connect_perf_tests;
+#[cfg(test)]
+mod shell_probe_tests;
 
 fn plugin_error(error: PluginError) -> String {
     error.message
