@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/expressots.ts
+//#region fig-autocomplete/src/expressots.ts
 var completionSpec = {
 	name: "expressots",
 	description: "ExpressoTS CLI",

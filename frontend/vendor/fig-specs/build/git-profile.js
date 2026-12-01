@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/git-profile.ts
+//#region fig-autocomplete/src/git-profile.ts
 var completionSpec = {
 	name: "git-profile",
 	description: "Switch profiles",

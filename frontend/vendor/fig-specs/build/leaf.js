@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/leaf.ts
+//#region fig-autocomplete/src/leaf.ts
 var completionSpec = {
 	name: "leaf",
 	description: "Create and interact with your leaf projects",

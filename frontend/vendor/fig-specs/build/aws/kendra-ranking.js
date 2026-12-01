@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/kendra-ranking.ts
+//#region fig-autocomplete/src/aws/kendra-ranking.ts
 var completionSpec = {
 	name: "kendra-ranking",
 	description: "Amazon Kendra Intelligent Ranking uses Amazon Kendra semantic search capabilities to intelligently re-rank a search service's results",

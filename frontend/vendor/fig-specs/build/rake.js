@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/rake.ts
+//#region fig-autocomplete/src/rake.ts
 var completionSpec = {
 	name: "rake",
 	description: "A ruby build program with capabilities similar to make",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/asdf.ts
+//#region fig-autocomplete/src/asdf.ts
 var PRIORITY_TOP_THRESHOLD = 76;
 var HOUR_IN_MILLISECONDS = 36e5;
 var installedPluginNamesGenerator = (suggestOptions) => ({

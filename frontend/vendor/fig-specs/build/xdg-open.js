@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/xdg-open.ts
+//#region fig-autocomplete/src/xdg-open.ts
 var completionSpec = {
 	name: "xdg-open",
 	description: "Opens a file or URL in the user's preferred application",

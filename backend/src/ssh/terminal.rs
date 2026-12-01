@@ -119,7 +119,7 @@ impl SshRuntime {
                     .read()
                     .map(|workbench| workbench.clone())
                     .unwrap_or_default();
-                session_info_payload(
+                let mut payload = session_info_payload(
                     session_id,
                     &entry.connection_id,
                     &workbench_id,
@@ -135,7 +135,10 @@ impl SshRuntime {
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .is_some(),
-                )
+                );
+                // #326：连接耗时分解（只含阶段名与毫秒数）。
+                payload["connectTimings"] = entry.phase_clock.to_json();
+                payload
             })
             .collect();
         drop(connections);

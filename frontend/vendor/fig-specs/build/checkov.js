@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/checkov.ts
+//#region fig-autocomplete/src/checkov.ts
 var completionSpec = {
 	name: "checkov",
 	description: "Checkov scans cloud infrastructure configurations to find misconfigurations before they're deployed",

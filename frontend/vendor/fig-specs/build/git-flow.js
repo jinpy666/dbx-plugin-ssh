@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/git-flow.ts
+//#region fig-autocomplete/src/git-flow.ts
 var postProcessBranches = (out, tokens) => {
 	return out.split("\n").map((elm) => {
 		let name = elm.trim();

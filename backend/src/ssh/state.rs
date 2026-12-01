@@ -15,6 +15,9 @@ pub(super) struct SessionEntry {
     /// the sequence gives `session_id_for_connection` a true creation order.
     pub(super) created_seq: u64,
     pub(super) handle: Arc<Handle<SshClient>>,
+    /// #326 连接耗时分解（只读观测）：打开会话各阶段毫秒数，`ssh/sessions/list`
+    /// 的 `connectTimings` 暴露给「连接信息」弹层。
+    pub(super) phase_clock: Arc<PhaseClock>,
     /// Reference-counted lifetime for the authenticated transport's jump
     /// chain. Pending copied-session opens reserve a use before awaiting.
     pub(super) transport_lease: Arc<SharedTransportLease>,
@@ -33,7 +36,7 @@ pub(super) struct SessionEntry {
     pub(super) triggers: Arc<Mutex<Option<triggers::TriggerEngine>>>,
     pub(super) terminal_tx: mpsc::Sender<TerminalCommand>,
     pub(super) replay: Arc<AsyncMutex<ReplayBuffer>>,
-    pub(super) sftp: AsyncMutex<Option<Arc<AsyncMutex<SftpSession>>>>,
+    pub(super) sftp: AsyncMutex<Option<Arc<SharedSftp>>>,
     /// Output recorder installed while an agent command runs in this
     /// session's PTY (`exec_in_terminal`); `None` outside such a run. Fed
     /// by the read loop at the same point as the auto-sudo observer.

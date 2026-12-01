@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/logicapp.ts
+//#region fig-autocomplete/src/az/2.53.0/logicapp.ts
 var completion = {
 	name: "logicapp",
 	description: "Manage logic apps",

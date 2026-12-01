@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/space.ts
+//#region fig-autocomplete/src/space.ts
 var completionSpec = {
 	name: "space",
 	description: "Deta Space CLI for mananging Deta Space projects",

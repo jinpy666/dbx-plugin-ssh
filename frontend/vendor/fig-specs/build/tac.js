@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tac.ts
+//#region fig-autocomplete/src/tac.ts
 var completionSpec = {
 	name: "tac",
 	description: "Concatenate and print files in reverse",

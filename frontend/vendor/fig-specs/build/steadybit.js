@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/steadybit.ts
+//#region fig-autocomplete/src/steadybit.ts
 var configCommand = {
 	name: "config",
 	description: "Show/modify the CLI configuration and authentication profiles",

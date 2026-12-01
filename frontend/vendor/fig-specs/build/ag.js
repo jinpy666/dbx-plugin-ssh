@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ag.ts
+//#region fig-autocomplete/src/ag.ts
 var completionSpec = {
 	name: "ag",
 	description: "Recursively search for PATTERN in PATH. Like grep or ack, but faster",

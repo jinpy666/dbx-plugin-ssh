@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/env.ts
+//#region fig-autocomplete/src/env.ts
 var completionSpec = {
 	name: "env",
 	description: "Set environment and execute command, or print environment",

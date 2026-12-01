@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ipatool.ts
+//#region fig-autocomplete/src/ipatool.ts
 var bundleIdentifierOption = {
 	name: ["-b", "--bundle-identifier"],
 	description: "Bundle identifier of the app",

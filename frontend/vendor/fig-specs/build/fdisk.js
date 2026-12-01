@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/fdisk.ts
+//#region fig-autocomplete/src/fdisk.ts
 var completionSpec = {
 	name: "fdisk",
 	description: "Manipulate disk partition table",

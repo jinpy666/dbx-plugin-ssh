@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sha1sum.ts
+//#region fig-autocomplete/src/sha1sum.ts
 var completionSpec = {
 	name: "sha1sum",
 	description: "Print or check SHA1 (160-bit) checksums",

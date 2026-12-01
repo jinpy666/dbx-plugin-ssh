@@ -148,7 +148,7 @@ impl SshRuntime {
     /// 临时件并终止任务）。
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn push_compressed_stream(
-        sftp: &Arc<AsyncMutex<SftpSession>>,
+        sftp: &Arc<SharedSftp>,
         local_gz: &Path,
         remote_temporary_gz: &str,
         compressed_size: u64,

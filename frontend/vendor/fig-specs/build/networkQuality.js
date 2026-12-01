@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/networkQuality.ts
+//#region fig-autocomplete/src/networkQuality.ts
 var completionSpec = {
 	name: "networkQuality",
 	description: "Measure the different aspects of network quality",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/softwareupdate.ts
+//#region fig-autocomplete/src/softwareupdate.ts
 var completionSpec = {
 	name: "softwareupdate",
 	description: "Software Update checks for new and updated versions of your software based on information about your computer and current software",

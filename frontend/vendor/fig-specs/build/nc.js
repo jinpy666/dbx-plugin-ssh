@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/nc.ts
+//#region fig-autocomplete/src/nc.ts
 var completionSpec = {
 	name: "nc",
 	description: "Arbitrary TCP and UDP connections and listens",

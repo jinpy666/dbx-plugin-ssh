@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/s3outposts.ts
+//#region fig-autocomplete/src/aws/s3outposts.ts
 var completionSpec = {
 	name: "s3outposts",
 	description: "Amazon S3 on Outposts provides access to S3 on Outposts operations",

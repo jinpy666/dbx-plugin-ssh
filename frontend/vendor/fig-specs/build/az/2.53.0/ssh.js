@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/ssh.ts
+//#region fig-autocomplete/src/az/2.53.0/ssh.ts
 var completion = {
 	name: "ssh",
 	description: "SSH into resources (Azure VMs, Arc servers, etc) using AAD issued openssh certificates.\n\n		SSH into Arc-enabled servers without requiring a public IP address or SSH into Azure Virtual Machines. AAD issued openssh certificates for authentication currently only supported for Linux",

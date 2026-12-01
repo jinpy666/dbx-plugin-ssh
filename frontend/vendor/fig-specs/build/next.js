@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/next.ts
+//#region fig-autocomplete/src/next.ts
 var icon = "https://nextjs.org/static/favicon/favicon-16x16.png";
 var hostPortOptions = [{
 	name: ["-p", "--port"],

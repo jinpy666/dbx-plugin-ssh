@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/php/artisan.ts
+//#region fig-autocomplete/src/php/artisan.ts
 var completionSpec = {
 	name: "artisan",
 	description: "Laravel Artisan Command",

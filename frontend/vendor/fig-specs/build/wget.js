@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/wget.ts
+//#region fig-autocomplete/src/wget.ts
 var completionSpec = {
 	name: "wget",
 	description: "A non-interactive network retriever",

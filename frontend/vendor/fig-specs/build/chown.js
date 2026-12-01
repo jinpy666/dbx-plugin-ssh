@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/chown.ts
+//#region fig-autocomplete/src/chown.ts
 var existingUsersandGroups = {
 	custom: async function(tokens, executeShellCommand) {
 		const colonAdded = tokens.find((token) => token.includes(":"));

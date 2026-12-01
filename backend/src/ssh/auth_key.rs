@@ -1,5 +1,33 @@
 use super::*;
 
+/// #326：只有 RSA（含 RSA 证书）才需要向服务端查询 `server-sig-algs` 以选
+/// rsa-sha2-256/512；其余算法的哈希参数被 russh 忽略。`Algorithm::Other`
+/// （证书等不透明算法）保守地按需要探测处理，避免误跳过。
+pub(super) fn rsa_hash_probe_needed(algorithm: russh::keys::ssh_key::Algorithm) -> bool {
+    use russh::keys::ssh_key::Algorithm;
+    !matches!(
+        algorithm,
+        Algorithm::Ed25519 | Algorithm::Ecdsa { .. } | Algorithm::Dsa
+    )
+}
+
+/// 按需查询服务端偏好的 RSA 哈希：`needed == false` 时完全不碰网络/不等待。
+/// 对泛型 handler 开放，便于用测试 handler 验证「不空等」。
+pub(super) async fn rsa_hash_if_needed<H: client::Handler>(
+    session: &Handle<H>,
+    needed: bool,
+) -> Option<HashAlg> {
+    if !needed {
+        return None;
+    }
+    session
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+}
+
 pub(super) async fn authenticate_private_key_result(
     session: &mut Handle<SshClient>,
     connection: &StoredConnection,
@@ -27,12 +55,13 @@ pub(super) async fn authenticate_private_key_result(
     let private_key = decoded.map_err(|error| {
         private_key_decode_failure(&key_text, &error, stored_passphrase.is_some())
     })?;
-    let hash = session
-        .best_supported_rsa_hash()
-        .await
-        .ok()
-        .flatten()
-        .flatten();
+    mark_current("auth_key_decode");
+    // #326：RSA 哈希探测会等服务端 EXT_INFO（server-sig-algs），服务端不发
+    // （Dropbear、老 OpenSSH、网络设备、部分堡垒机）时 russh 会白等 1 秒。
+    // 该哈希只对 RSA 密钥有意义（其它算法 russh 直接忽略），所以非 RSA 密钥
+    // 完全跳过探测——认证语义不变，只是不再空等。
+    let hash = rsa_hash_if_needed(session, rsa_hash_probe_needed(private_key.algorithm())).await;
+    mark_current("auth_rsa_hash_probe");
     tokio::time::timeout(
         Duration::from_secs(connection.connect_timeout_secs),
         session.authenticate_publickey(

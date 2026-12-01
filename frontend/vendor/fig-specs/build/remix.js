@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/remix.ts
+//#region fig-autocomplete/src/remix.ts
 var icon = "https://remix.run/favicon-dark.1.png";
 var dirArgument = {
 	name: "dir",

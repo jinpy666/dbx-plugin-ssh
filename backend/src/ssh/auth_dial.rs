@@ -45,7 +45,15 @@ impl SshRuntime {
         // dial timeout while the user studies the fingerprint dialog.
         let mut session = match dial {
             DialTarget::Tcp(address) => {
-                let connect = client::connect(config, (address.0.as_str(), address.1), handler);
+                // #326：自行解析+错峰竞速连接（多地址主机名不再被黑洞地址拖死），
+                // 再把已连通的流交给 russh 做握手；与 `client::connect` 等价。
+                let nodelay = config.nodelay;
+                let connect = async {
+                    let stream = tcp_dial::connect_tcp(address.0.as_str(), address.1, nodelay)
+                        .await
+                        .map_err(russh::Error::IO)?;
+                    client::connect_stream(config, stream, handler).await
+                };
                 tokio::pin!(connect);
                 loop {
                     let remaining = dial_deadline.remaining().ok_or_else(timeout_message)?;
@@ -95,11 +103,13 @@ impl SshRuntime {
                 }
             }
         };
+        mark_current("tcp_kex_hostkey");
 
         let none = tokio::time::timeout(timeout, session.authenticate_none(&connection.username))
             .await
             .map_err(|_| "SSH authentication probe timed out".to_string())?
             .map_err(|error| format!("SSH auth probe failed: {error}"))?;
+        mark_current("auth_none_probe");
         eprintln!(
             "[ssh-trace] tcp+banner ok, auth none success={}",
             none.success()

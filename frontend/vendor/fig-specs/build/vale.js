@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/vale.ts
+//#region fig-autocomplete/src/vale.ts
 var completionSpec = {
 	name: "vale",
 	description: "A syntax-aware linter for prose built with speed and extensibility in mind",

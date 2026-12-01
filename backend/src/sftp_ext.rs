@@ -5,14 +5,13 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::shared_sftp::SharedSftp;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, FileType, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::exec::shell_quote;
@@ -855,7 +854,7 @@ fn direct_write_paths(target: &str, task_id: &str) -> (String, String) {
 /// permission bits ride along onto the staged file, so an overwritten script
 /// keeps its executable bit (issue #37).
 async fn commit_temporary_file(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     temporary: &str,
     target: &str,
     backup: &str,

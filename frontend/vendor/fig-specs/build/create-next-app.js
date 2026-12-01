@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-next-app.ts
+//#region fig-autocomplete/src/create-next-app.ts
 var completionSpec = {
 	name: "create-next-app",
 	icon: "https://nextjs.org/static/favicon/favicon-16x16.png",

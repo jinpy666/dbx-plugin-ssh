@@ -1,0 +1,21 @@
+{
+  "--version": "显示 svn 的版本信息",
+  "status|st": "显示工作副本的状态",
+  "info": "显示本地或远程项目的信息",
+  "checkout|co": "从仓库检出工作副本",
+  "commit|ci": "提交到仓库",
+  "commit|ci -m|--message": "使用给定内容作为提交信息",
+  "commit|ci --username": "指定用户名 ARG",
+  "commit|ci --password": "指定口令 ARG",
+  "commit|ci --password-from-stdin": "从 stdin 读取口令",
+  "commit|ci --no-auth-cache": "不缓存认证 token",
+  "commit|ci --non-interactive": "不进行交互式提示（默认仅在标准输入为终端设备时才提示）",
+  "commit|ci --force-interactive": "即使标准输入不是终端设备也进行交互式提示",
+  "commit|ci --trust-server-cert": "指定口令 ARG",
+  "commit|ci --trust-server-cert-failures": "指定口令 ARG",
+  "commit|ci --config-dir": "从目录 ARG 读取用户配置文件",
+  "commit|ci --config-option": "指定口令 ARG",
+  "--verbose": "输出详细信息",
+  "--quiet": "静默模式，仅输出必要信息",
+  "help|h": "显示 svn 的帮助"
+}

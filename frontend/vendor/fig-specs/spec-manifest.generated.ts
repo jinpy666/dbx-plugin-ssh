@@ -23,7 +23,9 @@ import spec_ansible_config from "./build/ansible-config.js";
 import spec_ansible_doc from "./build/ansible-doc.js";
 import spec_ansible_galaxy from "./build/ansible-galaxy.js";
 import spec_ansible_lint from "./build/ansible-lint.js";
+import spec_ansible_playbook from "./build/ansible-playbook.js";
 import spec_ant from "./build/ant.js";
+import spec_apt from "./build/apt.js";
 import spec_arch from "./build/arch.js";
 import spec_asar from "./build/asar.js";
 import spec_asciinema from "./build/asciinema.js";
@@ -282,6 +284,7 @@ import spec_ditto from "./build/ditto.js";
 import spec_do from "./build/do.js";
 import spec_do_release_upgrade from "./build/do-release-upgrade.js";
 import spec_docker from "./build/docker.js";
+import spec_docker_compose from "./build/docker-compose.js";
 import spec_doctl from "./build/doctl.js";
 import spec_dog from "./build/dog.js";
 import spec_doggo from "./build/doggo.js";
@@ -360,6 +363,7 @@ import spec_git_profile from "./build/git-profile.js";
 import spec_git_quick_stats from "./build/git-quick-stats.js";
 import spec_github from "./build/github.js";
 import spec_gltfjsx from "./build/gltfjsx.js";
+import spec_go from "./build/go.js";
 import spec_goland from "./build/goland.js";
 import spec_googler from "./build/googler.js";
 import spec_goreleaser from "./build/goreleaser.js";
@@ -419,6 +423,7 @@ import spec_klist from "./build/klist.js";
 import spec_knex from "./build/knex.js";
 import spec_kool from "./build/kool.js";
 import spec_kotlinc from "./build/kotlinc.js";
+import spec_kubectl from "./build/kubectl.js";
 import spec_kubectx from "./build/kubectx.js";
 import spec_kubens from "./build/kubens.js";
 import spec_laravel from "./build/laravel.js";
@@ -522,6 +527,8 @@ import spec_phpunit from "./build/phpunit.js";
 import spec_phpunit_watcher from "./build/phpunit-watcher.js";
 import spec_pijul from "./build/pijul.js";
 import spec_ping from "./build/ping.js";
+import spec_pip from "./build/pip.js";
+import spec_pip3 from "./build/pip3.js";
 import spec_pipx from "./build/pipx.js";
 import spec_pkg_config from "./build/pkg-config.js";
 import spec_pkgutil from "./build/pkgutil.js";
@@ -550,6 +557,7 @@ import spec_pyenv from "./build/pyenv.js";
 import spec_pytest from "./build/pytest.js";
 import spec_python from "./build/python.js";
 import spec_python_http_server from "./build/python/http.server.js";
+import spec_python3 from "./build/python3.js";
 import spec_q from "./build/q.js";
 import spec_qodana from "./build/qodana.js";
 import spec_quasar from "./build/quasar.js";
@@ -565,6 +573,7 @@ import spec_rg from "./build/rg.js";
 import spec_rm from "./build/rm.js";
 import spec_rmdir from "./build/rmdir.js";
 import spec_rome from "./build/rome.js";
+import spec_rsync from "./build/rsync.js";
 import spec_rubocop from "./build/rubocop.js";
 import spec_ruby from "./build/ruby.js";
 import spec_rubymine from "./build/rubymine.js";
@@ -627,6 +636,7 @@ import spec_swagger_typescript_api from "./build/swagger-typescript-api.js";
 import spec_swc from "./build/swc.js";
 import spec_symfony from "./build/symfony.js";
 import spec_sysctl from "./build/sysctl.js";
+import spec_systemctl from "./build/systemctl.js";
 import spec_tac from "./build/tac.js";
 import spec_tail from "./build/tail.js";
 import spec_tailcall from "./build/tailcall.js";
@@ -634,6 +644,7 @@ import spec_tailscale from "./build/tailscale.js";
 import spec_tailwindcss from "./build/tailwindcss.js";
 import spec_tangram from "./build/tangram.js";
 import spec_taplo from "./build/taplo.js";
+import spec_tar from "./build/tar.js";
 import spec_task_go_task from "./build/task/go-task.js";
 import spec_tb from "./build/tb.js";
 import spec_tccutil from "./build/tccutil.js";
@@ -646,6 +657,7 @@ import spec_then from "./build/then.js";
 import spec_time from "./build/time.js";
 import spec_tldr from "./build/tldr.js";
 import spec_tmutil from "./build/tmutil.js";
+import spec_tmux from "./build/tmux.js";
 import spec_tmuxinator from "./build/tmuxinator.js";
 import spec_tokei from "./build/tokei.js";
 import spec_top from "./build/top.js";
@@ -749,7 +761,9 @@ export const manifest = {
   "ansible-doc": spec_ansible_doc,
   "ansible-galaxy": spec_ansible_galaxy,
   "ansible-lint": spec_ansible_lint,
+  "ansible-playbook": spec_ansible_playbook,
   "ant": spec_ant,
+  "apt": spec_apt,
   "arch": spec_arch,
   "asar": spec_asar,
   "asciinema": spec_asciinema,
@@ -1008,6 +1022,7 @@ export const manifest = {
   "do": spec_do,
   "do-release-upgrade": spec_do_release_upgrade,
   "docker": spec_docker,
+  "docker-compose": spec_docker_compose,
   "doctl": spec_doctl,
   "dog": spec_dog,
   "doggo": spec_doggo,
@@ -1086,6 +1101,7 @@ export const manifest = {
   "git-quick-stats": spec_git_quick_stats,
   "github": spec_github,
   "gltfjsx": spec_gltfjsx,
+  "go": spec_go,
   "goland": spec_goland,
   "googler": spec_googler,
   "goreleaser": spec_goreleaser,
@@ -1145,6 +1161,7 @@ export const manifest = {
   "knex": spec_knex,
   "kool": spec_kool,
   "kotlinc": spec_kotlinc,
+  "kubectl": spec_kubectl,
   "kubectx": spec_kubectx,
   "kubens": spec_kubens,
   "laravel": spec_laravel,
@@ -1248,6 +1265,8 @@ export const manifest = {
   "phpunit-watcher": spec_phpunit_watcher,
   "pijul": spec_pijul,
   "ping": spec_ping,
+  "pip": spec_pip,
+  "pip3": spec_pip3,
   "pipx": spec_pipx,
   "pkg-config": spec_pkg_config,
   "pkgutil": spec_pkgutil,
@@ -1276,6 +1295,7 @@ export const manifest = {
   "pytest": spec_pytest,
   "python": spec_python,
   "python/http.server": spec_python_http_server,
+  "python3": spec_python3,
   "q": spec_q,
   "qodana": spec_qodana,
   "quasar": spec_quasar,
@@ -1291,6 +1311,7 @@ export const manifest = {
   "rm": spec_rm,
   "rmdir": spec_rmdir,
   "rome": spec_rome,
+  "rsync": spec_rsync,
   "rubocop": spec_rubocop,
   "ruby": spec_ruby,
   "rubymine": spec_rubymine,
@@ -1353,6 +1374,7 @@ export const manifest = {
   "swc": spec_swc,
   "symfony": spec_symfony,
   "sysctl": spec_sysctl,
+  "systemctl": spec_systemctl,
   "tac": spec_tac,
   "tail": spec_tail,
   "tailcall": spec_tailcall,
@@ -1360,6 +1382,7 @@ export const manifest = {
   "tailwindcss": spec_tailwindcss,
   "tangram": spec_tangram,
   "taplo": spec_taplo,
+  "tar": spec_tar,
   "task/go-task": spec_task_go_task,
   "tb": spec_tb,
   "tccutil": spec_tccutil,
@@ -1372,6 +1395,7 @@ export const manifest = {
   "time": spec_time,
   "tldr": spec_tldr,
   "tmutil": spec_tmutil,
+  "tmux": spec_tmux,
   "tmuxinator": spec_tmuxinator,
   "tokei": spec_tokei,
   "top": spec_top,
@@ -1476,7 +1500,9 @@ export const specNames: readonly string[] = [
   "ansible-doc",
   "ansible-galaxy",
   "ansible-lint",
+  "ansible-playbook",
   "ant",
+  "apt",
   "arch",
   "asar",
   "asciinema",
@@ -1735,6 +1761,7 @@ export const specNames: readonly string[] = [
   "do",
   "do-release-upgrade",
   "docker",
+  "docker-compose",
   "doctl",
   "dog",
   "doggo",
@@ -1813,6 +1840,7 @@ export const specNames: readonly string[] = [
   "git-quick-stats",
   "github",
   "gltfjsx",
+  "go",
   "goland",
   "googler",
   "goreleaser",
@@ -1872,6 +1900,7 @@ export const specNames: readonly string[] = [
   "knex",
   "kool",
   "kotlinc",
+  "kubectl",
   "kubectx",
   "kubens",
   "laravel",
@@ -1975,6 +2004,8 @@ export const specNames: readonly string[] = [
   "phpunit-watcher",
   "pijul",
   "ping",
+  "pip",
+  "pip3",
   "pipx",
   "pkg-config",
   "pkgutil",
@@ -2003,6 +2034,7 @@ export const specNames: readonly string[] = [
   "pytest",
   "python",
   "python/http.server",
+  "python3",
   "q",
   "qodana",
   "quasar",
@@ -2018,6 +2050,7 @@ export const specNames: readonly string[] = [
   "rm",
   "rmdir",
   "rome",
+  "rsync",
   "rubocop",
   "ruby",
   "rubymine",
@@ -2080,6 +2113,7 @@ export const specNames: readonly string[] = [
   "swc",
   "symfony",
   "sysctl",
+  "systemctl",
   "tac",
   "tail",
   "tailcall",
@@ -2087,6 +2121,7 @@ export const specNames: readonly string[] = [
   "tailwindcss",
   "tangram",
   "taplo",
+  "tar",
   "task/go-task",
   "tb",
   "tccutil",
@@ -2099,6 +2134,7 @@ export const specNames: readonly string[] = [
   "time",
   "tldr",
   "tmutil",
+  "tmux",
   "tmuxinator",
   "tokei",
   "top",

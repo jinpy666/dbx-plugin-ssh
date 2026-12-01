@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/onboardbase.ts
+//#region fig-autocomplete/src/onboardbase.ts
 var completionSpec = {
 	name: "onboardbase",
 	description: "Onboardbase manages app secrets and credentials securely with team work and contractors in mind",

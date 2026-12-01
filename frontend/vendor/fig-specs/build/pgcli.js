@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/pgcli.ts
+//#region fig-autocomplete/src/pgcli.ts
 var completionSpec = {
 	name: "pgcli",
 	args: { name: "database_name or db_url" },

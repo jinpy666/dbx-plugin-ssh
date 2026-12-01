@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cdk8s.ts
+//#region fig-autocomplete/src/cdk8s.ts
 var completionSpec = {
 	name: "cdk8s",
 	description: "CDK for K8s",

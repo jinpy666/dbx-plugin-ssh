@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tfsec.ts
+//#region fig-autocomplete/src/tfsec.ts
 var completionSpec = {
 	name: "tfsec",
 	description: "Tfsec is a simple tool to detect potential security vulnerabilities in your terraformed infrastructure",

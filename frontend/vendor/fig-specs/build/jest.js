@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/jest.ts
+//#region fig-autocomplete/src/jest.ts
 var completionSpec = {
 	name: "jest",
 	description: "A delightful JavaScript Testing Framework with a focus on simplicity",

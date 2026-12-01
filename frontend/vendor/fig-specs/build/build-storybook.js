@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/start-storybook.ts
+//#region fig-autocomplete/src/start-storybook.ts
 var storybookCommonOptions = [
 	{
 		name: "--help",
@@ -83,7 +83,7 @@ var storybookCommonOptions = [
 ];
 [...storybookCommonOptions];
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/build-storybook.ts
+//#region fig-autocomplete/src/build-storybook.ts
 var completionSpec = {
 	name: "build-storybook",
 	description: "Storybook build CLI tools",

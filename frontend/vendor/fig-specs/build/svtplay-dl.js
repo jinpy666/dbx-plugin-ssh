@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/svtplay-dl.ts
+//#region fig-autocomplete/src/svtplay-dl.ts
 var completionSpec = {
 	name: "svtplay-dl",
 	description: "Download videos from your favourite play services",

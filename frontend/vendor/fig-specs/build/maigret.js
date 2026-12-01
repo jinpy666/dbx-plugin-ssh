@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/maigret.ts
+//#region fig-autocomplete/src/maigret.ts
 var completionSpec = {
 	name: "maigret",
 	description: "Maigret is an easy-to-use and powerful OSINT tool for collecting a dossier on a person by username only",

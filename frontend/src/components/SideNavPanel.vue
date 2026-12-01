@@ -10,11 +10,13 @@
 // （App.vue Docker 浮窗），面板不再寄生在 SFTP 侧栏里。
 import { computed, ref } from "vue";
 import { ChevronsLeft, ChevronsRight, FileUp, Folder, FolderTree, Home, KeyRound, RefreshCw, Star } from "@lucide/vue";
+import ConnectionLatencyBadge from "./ConnectionLatencyBadge.vue";
 import DirTree from "./DirTree.vue";
 import ImportWizard from "./ImportWizard.vue";
 import OtpPanel from "./OtpPanel.vue";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs";
 import type { DirTreeNode } from "../lib/sftpDirTree";
+import type { LatencyRow } from "../lib/connectionLatency";
 
 export interface SftpSideQuickPath {
   path: string;
@@ -31,6 +33,9 @@ const props = defineProps<{
   treeRoot: DirTreeNode | null;
   quickPaths: SftpSideQuickPath[];
   currentPath: string;
+  /** #328：连接名 + 常驻延迟徽标（不依赖终端是否打开）；未传 connectionLabel 时不渲染该行。 */
+  connectionLabel?: string;
+  latency?: LatencyRow | null;
   t: (key: string, values?: Record<string, string | number>) => string;
 }>();
 
@@ -88,6 +93,10 @@ function onTabChange(value: string | number) {
         <ChevronsLeft />
       </button>
     </Tabs>
+    <div v-if="connectionLabel" class="sftp-side-conn" data-testid="sftp-side-conn">
+      <span class="sftp-side-conn-name" :title="connectionLabel">{{ connectionLabel }}</span>
+      <ConnectionLatencyBadge :row="latency" :t="t" />
+    </div>
     <div class="sftp-side-body">
       <OtpPanel v-if="activeTab === 'otp'" :t="t" />
       <ImportWizard v-else-if="activeTab === 'import'" :t="t" />
@@ -124,3 +133,21 @@ function onTabChange(value: string | number) {
     </button>
   </div>
 </template>
+
+<style scoped>
+.sftp-side-conn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.2));
+}
+.sftp-side-conn-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

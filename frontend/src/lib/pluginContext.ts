@@ -72,3 +72,41 @@ export const MONITOR_CONTRIBUTION_ID = "io.dbx.ssh.monitor";
 export function isMonitorContribution(contributionId: string | undefined | null): boolean {
   return contributionId === MONITOR_CONTRIBUTION_ID;
 }
+
+function trimText(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** #327 分屏组目标：监控面板「分屏打开」经 `context.plugin.splitConnections` 传入的
+ * 额外连接（不含主连接，主连接即 context.connectionId）。畸形条目静默丢弃；上限
+ * 裁剪交给 useSplitPanes（它掌握当前窗格配额）。 */
+export function readSplitConnections(
+  context: Record<string, unknown> | undefined | null,
+): Array<{ id: string; name?: string; connected?: boolean }> {
+  const plugin = context?.plugin;
+  if (!plugin || typeof plugin !== "object" || Array.isArray(plugin)) return [];
+  const raw = (plugin as Record<string, unknown>).splitConnections;
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ id: string; name?: string; connected?: boolean }> = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    const id = trimText(row.id);
+    if (!id) continue;
+    const name = trimText(row.name);
+    out.push({
+      id,
+      ...(name ? { name } : {}),
+      ...(typeof row.connected === "boolean" ? { connected: row.connected } : {}),
+    });
+  }
+  return out;
+}
+
+/** 复制会话/新建 tab 时摘掉一次性的分屏组载荷，避免新 tab 再开一遍整组连接。 */
+export function stripSplitConnections(context: Record<string, unknown>): Record<string, unknown> {
+  const plugin = context.plugin;
+  if (!plugin || typeof plugin !== "object" || Array.isArray(plugin) || !("splitConnections" in plugin)) return context;
+  const { splitConnections: _drop, ...rest } = plugin as Record<string, unknown>;
+  return { ...context, plugin: rest };
+}

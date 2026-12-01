@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/swc.ts
+//#region fig-autocomplete/src/swc.ts
 var completionSpec = {
 	name: "swc",
 	description: "SWC is a super-fast compiler written in rust; producing widely-supported javascript from modern standards and typescript",

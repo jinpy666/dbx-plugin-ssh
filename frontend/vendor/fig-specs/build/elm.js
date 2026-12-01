@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/elm.ts
+//#region fig-autocomplete/src/elm.ts
 var completionSpec = {
 	name: "elm",
 	description: "Fig spec for the Elm language cli",

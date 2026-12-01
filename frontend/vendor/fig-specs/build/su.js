@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/su.ts
+//#region fig-autocomplete/src/su.ts
 var completionSpec = {
 	name: "su",
 	description: "",

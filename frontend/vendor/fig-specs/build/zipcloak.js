@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/zipcloak.ts
+//#region fig-autocomplete/src/zipcloak.ts
 var completionSpec = {
 	name: "zipcloak",
 	description: "Encrypt entries in a zipfile",

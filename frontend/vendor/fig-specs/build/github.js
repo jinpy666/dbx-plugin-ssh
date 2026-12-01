@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/github.ts
+//#region fig-autocomplete/src/github.ts
 var completionSpec = {
 	name: "github",
 	description: "Open a git repository in GitHub Desktop",

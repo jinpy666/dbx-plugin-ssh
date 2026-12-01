@@ -36,6 +36,8 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=2222)
     parser.add_argument("--user", default="sshuser")
     parser.add_argument("--password", default="DbxTest2026")
+    parser.add_argument("--key", default=None, help="private key path: use key auth instead of the password")
+    parser.add_argument("--remote-dir", default=None, help="remote scratch dir (default: the session's cwd)")
     parser.add_argument("--mb", type=int, default=50)
     parser.add_argument("--skip-download", action="store_true")
     parser.add_argument("--ipc-mbps", type=float, default=0.0,
@@ -53,11 +55,13 @@ def main() -> None:
     remote_path = ""
     try:
         client.initialize()
-        client.request("connection/connect", lifecycle_params({
-            "id": connection_id, "name": "bench", "db_type": "ssh",
-            "host": args.host, "port": args.port, "username": args.user,
-            "password": args.password, "external_config": {"authentication": "password"},
-        }))
+        connection = {"id": connection_id, "name": "bench", "db_type": "ssh",
+                      "host": args.host, "port": args.port, "username": args.user}
+        if args.key:
+            connection["external_config"] = {"authentication": "private-key", "private_key_path": args.key}
+        else:
+            connection.update({"password": args.password, "external_config": {"authentication": "password"}})
+        client.request("connection/connect", lifecycle_params(connection), on_event=perf.auto_accept_challenge)
         session = client.request("ssh/session/open",
                                  {"connectionId": connection_id, "workbenchId": "bench",
                                   "cols": 120, "rows": 30}, timeout=60,
@@ -70,8 +74,8 @@ def main() -> None:
             key, _, value = item.partition("=")
             prefs[key] = int(value) if value.lstrip("-").isdigit() else value
         client.request("local/preferences/set", prefs)
-        home = (client.request("ssh/exec", {"sessionId": session_id, "command": "echo $HOME"},
-                               timeout=30).get("output") or "").strip() or "/config"
+        home = args.remote_dir or (client.request("ssh/exec", {"sessionId": session_id, "command": "echo $HOME"},
+                                                   timeout=30).get("output") or "").strip() or "/config"
         remote_path = f"{home}/.dbx-bench-{secrets.token_hex(4)}.bin"
         data = secrets.token_bytes(args.mb * 1024 * 1024 + args.extra_bytes)
         digest = hashlib.sha256(data).hexdigest()

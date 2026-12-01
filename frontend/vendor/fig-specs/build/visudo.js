@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/visudo.ts
+//#region fig-autocomplete/src/visudo.ts
 var completionSpec = {
 	name: "visudo",
 	description: "Visudo edits the sudoers file, which defines the users and groups with administrator rights",

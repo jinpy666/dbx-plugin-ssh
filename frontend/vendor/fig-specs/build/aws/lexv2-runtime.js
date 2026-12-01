@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/lexv2-runtime.ts
+//#region fig-autocomplete/src/aws/lexv2-runtime.ts
 var completionSpec = {
 	name: "lexv2-runtime",
 	description: "This section contains documentation for the Amazon Lex V2 Runtime V2 API operations",

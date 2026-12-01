@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-remix.ts
+//#region fig-autocomplete/src/create-remix.ts
 var completionSpec = {
 	name: "create-remix",
 	icon: "https://remix.run/favicon-light.1.png",

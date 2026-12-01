@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dateseq.ts
+//#region fig-autocomplete/src/dateseq.ts
 var completionSpec = {
 	name: "dateseq",
 	description: "Nifty command line date and time utilities; fast date calculations and conversion in the shell",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gron.ts
+//#region fig-autocomplete/src/gron.ts
 var completionSpec = {
 	name: "gron",
 	description: "Gron is a tool to make it easier to understand big blobs of JSON",

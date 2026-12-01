@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/cloudfront-keyvaluestore.ts
+//#region fig-autocomplete/src/aws/cloudfront-keyvaluestore.ts
 var completionSpec = {
 	name: "cloudfront-keyvaluestore",
 	description: "Amazon CloudFront KeyValueStore Service to View and Update Data in a KVS Resource",

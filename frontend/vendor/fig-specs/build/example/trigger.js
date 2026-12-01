@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/example/trigger.ts
+//#region fig-autocomplete/src/example/trigger.ts
 var _prefix_string_for_file_and_folder_suggestions = "file://";
 var completionSpec = {
 	name: "trigger_example",

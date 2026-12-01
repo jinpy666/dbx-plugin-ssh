@@ -191,6 +191,25 @@ async fn open_lane(
     session: &SessionEntry,
     remote_path: &str,
 ) -> Result<(Arc<RawSftpSession>, String, u64), String> {
+    let (raw, max_piece) = open_sftp_lane(session).await?;
+    let handle = raw
+        .open(
+            remote_path.to_string(),
+            OpenFlags::READ,
+            FileAttributes::empty(),
+        )
+        .await
+        .map_err(sftp_error)?
+        .handle;
+    Ok((raw, handle, max_piece))
+}
+
+/// Opens one more SFTP subsystem channel on the session and runs a
+/// concurrent raw client on it (many requests in flight, no shared lock).
+/// Returns the client and the largest READ the server accepts.
+pub(super) async fn open_sftp_lane(
+    session: &SessionEntry,
+) -> Result<(Arc<RawSftpSession>, u64), String> {
     let channel = session
         .handle
         .channel_open_session()
@@ -220,16 +239,7 @@ async fn open_lane(
             }
         }
     }
-    let handle = raw
-        .open(
-            remote_path.to_string(),
-            OpenFlags::READ,
-            FileAttributes::empty(),
-        )
-        .await
-        .map_err(sftp_error)?
-        .handle;
-    Ok((Arc::new(raw), handle, max_piece))
+    Ok((Arc::new(raw), max_piece))
 }
 
 /// Puts one READ on the wire and leaves the request pending. russh-sftp

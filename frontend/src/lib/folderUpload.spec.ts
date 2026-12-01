@@ -9,6 +9,7 @@ import {
   folderUploadConflictAction,
   folderUploadOutcome,
   folderUploadPercent,
+  groupDirectoriesByDepth,
   settleFolderUploadFile,
 } from "./folderUpload";
 
@@ -111,5 +112,31 @@ describe("folder upload progress aggregation", () => {
     state = settleFolderUploadFile(state, { file: plan.files[1], ok: true });
     const outcome = folderUploadOutcome(state, 1, 0);
     expect(outcome).toEqual({ fileCount: 2, uploaded: 1, skipped: 1, failed: 0, directories: 1 });
+  });
+});
+
+describe("groupDirectoriesByDepth", () => {
+  it("puts parents in earlier batches than their children and keeps same-depth order", () => {
+    const batches = groupDirectoriesByDepth(["a", "b", "a/x", "a/y", "b/z", "a/x/deep"]);
+    expect(batches).toEqual([["a", "b"], ["a/x", "a/y", "b/z"], ["a/x/deep"]]);
+  });
+
+  it("splits a wide level into bounded batches without reordering", () => {
+    const wide = Array.from({ length: 20 }, (_, index) => `d${String(index).padStart(2, "0")}`);
+    const batches = groupDirectoriesByDepth(wide, 8);
+    expect(batches.map((batch) => batch.length)).toEqual([8, 8, 4]);
+    expect(batches.flat()).toEqual(wide);
+  });
+
+  it("tolerates empty input and a nonsensical limit", () => {
+    expect(groupDirectoriesByDepth([])).toEqual([]);
+    expect(groupDirectoriesByDepth(["a", "b"], 0)).toEqual([["a"], ["b"]]);
+  });
+
+  it("never lets a child share a batch with its parent", () => {
+    const dirs = ["a", "a/b", "a/b/c", "a/b/c/d", "x", "x/y"];
+    for (const batch of groupDirectoriesByDepth(dirs, 100)) {
+      for (const directory of batch) expect(batch.some((other) => directory.startsWith(`${other}/`))).toBe(false);
+    }
   });
 });

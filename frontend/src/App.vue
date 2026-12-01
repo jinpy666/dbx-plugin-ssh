@@ -221,7 +221,7 @@ import { choosePromptHintsPlacement, PROMPT_HINTS_FALLBACK_BAR_HEIGHT } from "./
 import { registerWatch } from "./lib/watchEdits";
 import { batchTargetLabel } from "./lib/batchSend";
 import { formatLatency, formatAuthMethodLabel, normalizeConnectionPort, normalizeConnectionText, type KnownAuthMethod } from "./lib/connectionInfo";
-import { readPluginMode, readPluginShell, resolveWorkbenchId } from "./lib/pluginContext";
+import { readPluginMode, readPluginShell, readSplitConnections, resolveWorkbenchId, stripSplitConnections } from "./lib/pluginContext";
 import { createWorkbenchTitleSync, readListedConnectionName } from "./lib/workbenchTitle";
 import { clampFontSize } from "./lib/terminalZoom";
 import { loadLastConnectParams } from "./lib/connectLastParams";
@@ -296,6 +296,8 @@ import { useQuickSelect } from "./composables/useQuickSelect";
 import { useSftpRename } from "./composables/useSftpRename";
 import { useSftpCreateDirectory } from "./composables/useSftpCreateDirectory";
 import { useConnectionInfo } from "./composables/useConnectionInfo";
+import { useConnectionLatencyView } from "./composables/useConnectionLatencyView";
+import ConnectionLatencyInfoRows from "./components/ConnectionLatencyInfoRows.vue";
 import { useSftpArchive } from "./composables/useSftpArchive";
 import { useSftpPathHistory } from "./composables/useSftpPathHistory";
 import { useSymlink } from "./composables/useSymlink";
@@ -304,6 +306,8 @@ import { useExternalEdits } from "./composables/useExternalEdits";
 import { useSftpSidebar } from "./composables/useSftpSidebar";
 import { useBatchSend } from "./composables/useBatchSend";
 import { useBatchUpload } from "./composables/useBatchUpload";
+// #327 遗留：分屏组列数选项 + 批量条「窗格目标」集合运算（纯函数收口在 lib/splitGroup）。
+import { SPLIT_GROUP_COLUMN_CHOICES, applyPaneSelection, splitPaneTargetIds } from "./lib/splitGroup";
 import { useSftpRelay } from "./composables/useSftpRelay";
 import { useMetricsPanel, type ServerMetrics } from "./composables/useMetricsPanel";
 import { useTrzsz } from "./composables/useTrzsz";
@@ -337,7 +341,8 @@ import { fileIcon, fileIconClass } from "./lib/fileIcons";
 import {
   folderUploadPercent,
 } from "./lib/folderUpload";
-import { decideFileRowAction, decideSftpPaneAction } from "./lib/fileRowKeydown";
+import { decideFileRowAction } from "./lib/fileRowKeydown";
+import { decideSftpHotkey, decideSftpRowHotkey, isTextEditingTarget } from "./lib/sftpHotkeys"; import { useSftpHotkeys } from "./composables/useSftpHotkeys";
 import { createCrossSurfaceStorageReader, subscribeStorageEvents } from "./lib/appearanceSync";
 import { attachWebglRenderer, loadWebglEnabled, persistWebglEnabled, syncWebglRenderer, type WebglRecoveryOptions, type WebglRendererLike } from "./lib/terminalWebgl";
 import {
@@ -406,6 +411,7 @@ import MetricsPanel from "./components/MetricsPanel.vue";
 import FolderPickerDialog from "./components/FolderPickerDialog.vue";
 import FileOpenWithMenu from "./components/FileOpenWithMenu.vue";
 import SideNavPanel from "./components/SideNavPanel.vue";
+import ConnectionLatencyBadge from "./components/ConnectionLatencyBadge.vue";
 import DockerWindow from "./components/DockerWindow.vue";
 import DockerWhaleLogo from "./components/DockerWhaleLogo.vue";
 import { Switch } from "./components/ui/switch";
@@ -839,6 +845,7 @@ const terminalBehavior = ref<TerminalBehaviorSettings>(loadTerminalBehavior());
 const termSelectCopy = computed(() => terminalBehavior.value.copyOnSelect);
 // 终端快捷键绑定（对标 Tabby「Hotkeys」页）：平台默认 + 用户改写，单键持久化。
 const terminalHotkeys = ref<TerminalHotkeyBindings>(loadTerminalHotkeys(applePlatform));
+const { sftpHotkeys } = useSftpHotkeys(); // SFTP 面板快捷键（#337）：与设置页共享的惰性单例
 // 沙箱宿主读不到系统剪贴板：右键粘贴的降级链靠这份插件视图内的复制副本。
 const terminalCopyCache = createTerminalCopyCache();
 const followDirectory = ref(loadDirectoryFollowPref());
@@ -1085,6 +1092,7 @@ const {
   sendTerminalBytes,
   getPendingTerminalInput: () => pendingTerminalInput,
   isInputLineTrusted: () => !wordEditedLineUntrusted,
+  getLocale: () => locale.value,
   setPendingTerminalInput: (value) => {
     pendingTerminalInput = value;
     wordEditedLineUntrusted = false;
@@ -1808,6 +1816,7 @@ const splitPane = useSplitPanes({
   enqueueInput: (sessionId, data) => terminalInputQueue.enqueue(sessionId, data),
   invoke: <T,>(method: string, params?: unknown, options?: { timeoutMs?: number }) => window.dbxPlugin.invoke<T>(method, params, options),
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
+  reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
 });
 const {
   panes: splitPaneRecords,
@@ -1815,6 +1824,11 @@ const {
   splitWidth: splitPaneWidth,
   splitHeight: splitPaneHeight,
   splitDirection: splitPaneDirection,
+  splitGrid: splitPaneGrid,
+  effectiveWidth: splitPaneEffectiveWidth,
+  groupColumns: splitPaneGroupColumns,
+  setGroupColumns: splitPaneSetGroupColumns,
+  movePane: splitPaneMovePane,
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
@@ -3753,7 +3767,7 @@ function onSplitDividerPointerDown(event: PointerEvent) {
   const row = splitPaneDirection.value === "row";
   const startX = event.clientX;
   const startY = event.clientY;
-  const startWidth = splitPaneWidth.value;
+  const startWidth = splitPaneEffectiveWidth.value;
   const startHeight = splitPaneHeight.value;
   const onMove = (moveEvent: PointerEvent) => {
     if (row) splitPane.setHeight(startHeight + (startY - moveEvent.clientY));
@@ -3790,7 +3804,7 @@ const splitHostStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {};
   if (!splitPaneOpen.value || !splitPaneRecords.value.length) return style;
   if (splitPaneDirection.value === "row") style["--dbx-split-height"] = `${splitPaneHeight.value}px`;
-  else style["--dbx-split-width"] = `${splitPaneWidth.value}px`;
+  else style["--dbx-split-width"] = `${splitPaneEffectiveWidth.value}px`;
   return style;
 });
 
@@ -4962,12 +4976,12 @@ async function afterSessionConnected() {
     // 主机」的路径（跨主机串目录修复）。
     if (sftpInitialPathPending.value) {
       sftpInitialPathPending.value = false;
-      await Promise.all([loadHome().catch(() => loadDirectory("/", false, true)), restoreTransfers()]);
+      await Promise.all([loadHomeQuiet().catch(() => loadDirectory("/", false, true)), restoreTransfers()]);
     } else {
       await Promise.all([loadDirectory(currentPath.value, false, true), restoreTransfers()]);
       // 面板当前目录可能已被删除/改名：首拉失败时再回落一次主目录，避免停在
       // 一条永远打不开的路径上（只在首次首拉发生，不参与后续手动导航）。
-      if (sftpSoftError.value) await loadHome().catch(() => undefined);
+      if (sftpSoftError.value) await loadHomeQuiet().catch(() => undefined);
     }
     // 侧栏 tree tab 可见时补拉根节点（首连/重连后缓存仍为空的场景）。
     ensureSideTreeRoot();
@@ -5772,7 +5786,8 @@ async function requestHostReopenConnection(): Promise<boolean> {
 // 不能依赖宿主已把它合进 context（旧宿主没有那层合并）。
 function sessionTabContext(reuseAuthenticatedTransport: boolean, spawnCommand?: string): Record<string, unknown> {
   const context: Record<string, unknown> = {
-    ...hostContext.value,
+    // 分屏组载荷是一次性的（监控面板「分屏打开」）：新 tab 不得再开一遍整组连接。
+    ...stripSplitConnections(hostContext.value),
     connectionId: connectionId.value,
     workbenchId: randomUUID(),
     reuseAuthenticatedTransport,
@@ -6609,7 +6624,7 @@ function copyTextToClipboard(value: string, noticeKey: string, values?: Record<s
 // 会把列表/路径/历史整体回跳；只有最新请求允许落地，过期响应整体丢弃。
 // SFTP 目录导航：loadDirectory 枢纽/sudo/路径跳转收口在 composables/useSftpNavigation。
 const {
-  loadHome,
+  loadHome, loadHomeQuiet,
   refreshSftpHomePath,
   loadDirectory,
   sftpSoftError,
@@ -7634,11 +7649,10 @@ const {
   joinRemote, remoteBasename, pathFromUri, loadDirectory,
 });
 
-// R3-P2-5：文件行键盘语义——Enter 打开（目录进入/文件预览）、F2 重命名、
-// Delete 删除，对齐主流文件管理器；动作决策走 fileRowKeydown 纯模块（有
-// 单测），重命名输入框内的按键已自带 .stop。
+// R3-P2-5/#337：文件行键盘语义——Enter 打开恒定；重命名/删除走可自定义绑定
+// （useSftpHotkeys，默认 F2/Delete）；决策为纯函数（lib/sftpHotkeys，有单测）。
 function onFileRowKeydown(event: KeyboardEvent, entry: SftpEntry) {
-  const action = decideFileRowAction(event.key, canWrite.value);
+  const action = decideFileRowAction(event.key, canWrite.value) === "open" ? "open" : decideSftpRowHotkey(event, sftpHotkeys.value, canWrite.value);
   if (!action) return;
   event.preventDefault();
   event.stopPropagation();
@@ -7647,23 +7661,21 @@ function onFileRowKeydown(event: KeyboardEvent, entry: SftpEntry) {
   else deleteTarget.value = entry;
 }
 
-// #337-3：SFTP 面板级快捷键——行级 F2/Delete 只在行持有焦点时生效，这里补齐
-// 面板空白/工具栏按钮焦点下的常用键。输入控件（路径栏/搜索/重命名框）内不
-// 接管：那些场景的 Delete/F2 是文本编辑；行级处理器对已接管按键
-// stopPropagation，冒泡不会到这里重复触发。
+// #337-3：SFTP 面板级快捷键（F2/Delete/F5/Alt+↑/新建文件夹，可自定义）；文本输入
+// 控件内不接管，行级已接管的键 stopPropagation 不会重复到这里。
 function onSftpPaneKeydown(event: KeyboardEvent) {
-  const target = event.target;
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
-  if (target instanceof HTMLElement && (target.isContentEditable || target.closest("[contenteditable='true']"))) return;
-  const action = decideSftpPaneAction(event.key, canWrite.value, selectedEntries.value.length);
+  if (isTextEditingTarget(event.target)) return;
+  const action = decideSftpHotkey(event, sftpHotkeys.value, { canWrite: canWrite.value, connected: connected.value, selectionCount: selectedEntries.value.length, loading: loadingFiles.value, atRoot: currentPath.value === "/" });
   if (!action) return;
   event.preventDefault();
+  event.stopPropagation();
   if (action === "rename") beginRename(selectedEntries.value[0]!);
   else if (action === "delete-single") deleteTarget.value = selectedEntries.value[0]!;
-  else batchDeleteOpen.value = true;
+  else if (action === "delete-multi") batchDeleteOpen.value = true;
+  else if (action === "refresh") void loadDirectory();
+  else if (action === "go-up") goParent();
+  else { operationDraft.value = ""; operationDialog.value = "mkdir"; }
 }
-
-
 
 // 外部编辑回传：watch 确认状态机/上传串行链收口在 composables/useExternalEdits。
 const {
@@ -8205,6 +8217,21 @@ const {
   terminalInputQueue,
 });
 
+// #327 遗留：批量命令条的「分屏窗格」快捷目标——把本工作台分屏组里的会话从
+// 「所有活跃会话」里拆出来勾选/排除。只在既有 batchSelected 上做集合运算，
+// 发送路径不变（危险命令确认 confirmRiskyPaste → ssh/terminal/batchInput 的
+// PTY 键盘语义；只读连接的语义与手工键入一致，不在前端放行任何写操作）。
+// 窗格目标先与 ssh/sessions/list 的存活目标求交，死窗格不进计数。
+const batchPaneTargetIds = computed(() =>
+  splitPaneTargetIds(
+    batchTargets.value.map((target) => target.sessionId),
+    splitPaneRecords.value.map((pane) => pane.sessionId),
+  ),
+);
+function pickBatchPaneTargets(mode: "include" | "exclude" | "only") {
+  batchSelected.value = applyPaneSelection(batchSelected.value, batchPaneTargetIds.value, mode);
+}
+
 // 多行批量命令（issue #310）：命令输入为自增高 textarea，草稿含换行时给
 // 底部条让出更高空间，避免盖住终端末行；高度跟随草稿内容变化。
 const batchDraftInput = ref<HTMLTextAreaElement | null>(null);
@@ -8259,6 +8286,17 @@ const batchUploadBytesLabel = computed(() => formatBytes(uploadTotalBytes.value)
 // 避免底部条盖住终端末行；上载模式/单行草稿回落常态高度。
 const batchBarTall = computed(() => batchBarOpen.value && batchMode.value === "command" && batchDraft.value.includes("\n"));
 
+// #327 监控面板「分屏打开」：主连接就绪后把 context.plugin.splitConnections 里的其余
+// 连接并入本窗格组（一次性；restored 的 tab 不重开整组）。
+let splitGroupOpened = false;
+watch(connected, (value) => {
+  if (!value || splitGroupOpened || restored.value) return;
+  const targets = readSplitConnections(hostContext.value);
+  if (!targets.length) return;
+  splitGroupOpened = true;
+  void splitPane.openConnectionPanes(targets);
+}, { flush: "post" });
+
 // 连接建立后刷新 AI 模式；断开时收起模式弹出层。
 watch(connected, (value) => {
   if (value) {
@@ -8306,7 +8344,8 @@ function toggleConnectionInfo() {
   closeToolbarPopovers();
   connectionInfoOpen.value = next;
   if (next) {
-    void measureLatency();
+    if (latencyUnsupported.value) void measureLatency();
+    else refreshLatencyNow();
     void refreshConnectionAuthMethod();
     // 发行版徽标数据源是 metrics 快照：未拉过时补拉一次（一次 exec，约 0.4s），
     // 否则从未开过指标浮层的会话在连接信息里永远看不到徽标。
@@ -8345,11 +8384,13 @@ const {
   connectionLatencyBusy,
   connectionLatencyFailed,
   connectionAuthMethod,
+  connectionTimings,
   refreshConnectionAuthMethod,
   measureLatency,
 } = useConnectionInfo({ t, session, connectionReadOnly });
 
-
+// #328 连接延迟自动检测（每 5s，SSH 层 keepalive，不碰终端）；断线/失败/无 transport 显示「—」。
+const { currentLatencyRow, latencyRowFor, latencyUnsupported, refreshLatencyNow } = useConnectionLatencyView({ connectionId, shellMenuOpen: localShellSurfaceOpen, dockConnections });
 
 // 录制目标会话：SSH 连接优先（与既有语义一致）；本地终端（运行中的 shell）
 // 走 local/recording 家族——sidecar 侧与 ssh/recording 同形同目录。
@@ -9309,7 +9350,7 @@ watch(sftpPaneOpen, (open) => {
   // 首次手动打开面板同样回落到服务器主目录。
   if (sftpInitialPathPending.value) {
     sftpInitialPathPending.value = false;
-    void loadHome().catch(() => loadDirectory("/"));
+    void loadHomeQuiet().catch(() => loadDirectory("/", false, true));
   } else void loadDirectory();
 });
 
@@ -9628,12 +9669,7 @@ function flagHintsSource(command: string): string {
             <dt>{{ t("connectionInfoAuth") }}</dt><dd>{{ connectionAuthMethodLabel }}</dd>
             <template v-if="connectionNoteText"><dt>{{ t("connectionInfoNote") }}</dt><dd class="connection-note">{{ connectionNoteText }}</dd></template>
             <template v-if="connection.readOnly || connectionReadOnly"><dt>{{ t("readOnly") }}</dt><dd>{{ t("yes") }}</dd></template>
-            <dt>{{ t("connectionInfoLatency") }}</dt>
-            <dd>
-              <span class="mono">{{ connectionLatencyBusy ? t("connectionInfoMeasuring") : formatLatency(connectionLatency) }}</span>
-              <span v-if="connectionLatencyFailed && !connectionLatencyBusy" class="task-error">{{ t("connectionInfoFailed") }}</span>
-              <button class="link-button" :disabled="connectionLatencyBusy || !connected" @click="measureLatency">{{ t("connectionInfoMeasure") }}</button>
-            </dd>
+            <ConnectionLatencyInfoRows :row="currentLatencyRow" :unsupported="latencyUnsupported" :legacy-text="connectionLatencyBusy ? t('connectionInfoMeasuring') : formatLatency(connectionLatency)" :legacy-failed="connectionLatencyFailed && !connectionLatencyBusy" :can-measure="!connectionLatencyBusy && connected" :phases="connectionTimings" :t="t" @measure="measureLatency" />
           </dl>
           </PopoverContent>
         </Popover>
@@ -9862,6 +9898,7 @@ function flagHintsSource(command: string): string {
                         <p class="shell-surface-header">{{ t("localTerminal.connectionTerminals") }}</p>
                         <button v-for="connection in dockConnections" :key="`conn-${connection.id}`" class="shell-surface-item" @click="openConnectionSurface(connection)">
                           <TerminalIcon class="h-3.5 w-3.5" />{{ connection.name }}
+                          <ConnectionLatencyBadge class="shell-surface-latency" :row="latencyRowFor(connection.id)" :t="t" />
                         </button>
                       </template>
                     </PopoverContent>
@@ -10188,8 +10225,35 @@ function flagHintsSource(command: string): string {
              .split-active 收窄右缘让位。窗格纵向堆叠，副屏各自独立 xterm。 -->
         <template v-if="splitPaneOpen && splitPaneRecords.length">
           <div class="split-divider" :class="{ 'split-divider-row': splitPaneDirection === 'row' }" :aria-orientation="splitPaneDirection === 'row' ? 'horizontal' : 'vertical'" role="separator" @pointerdown.prevent="onSplitDividerPointerDown" />
-          <div class="split-column" :class="{ 'split-row': splitPaneDirection === 'row' }" :style="splitPaneDirection === 'row' ? { height: `${splitPaneHeight}px` } : { width: `${splitPaneWidth}px` }">
-            <SplitTerminalPane v-for="entry in splitPaneRecords" :key="entry.id" :pane="entry" :split="splitPane" :t="t" :no-wrap="terminalBehavior.noWrap" />
+          <div
+            class="split-column"
+            :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid, 'split-grid-fixed': splitPaneGrid && splitPaneGroupColumns > 0 }"
+            :style="splitPaneDirection === 'row'
+              ? { height: `${splitPaneHeight}px` }
+              : { width: `${splitPaneEffectiveWidth}px`, '--dbx-split-grid-cols': splitPaneGroupColumns || undefined }"
+          >
+            <div v-if="splitPaneGrid" class="split-grid-bar">
+              <span class="split-grid-bar-label">{{ t("splitGroupColumns") }}</span>
+              <button
+                v-for="choice in SPLIT_GROUP_COLUMN_CHOICES"
+                :key="choice"
+                type="button"
+                class="link-button"
+                :class="{ 'is-active': splitPaneGroupColumns === choice }"
+                :aria-pressed="splitPaneGroupColumns === choice"
+                @click="splitPaneSetGroupColumns(choice)"
+              >{{ choice === 0 ? t("splitGroupColumnsAuto") : choice }}</button>
+            </div>
+            <SplitTerminalPane
+              v-for="entry in splitPaneRecords"
+              :key="entry.id"
+              :pane="entry"
+              :split="splitPane"
+              :t="t"
+              :no-wrap="terminalBehavior.noWrap"
+              :grid="splitPaneGrid"
+              @move="(delta) => splitPaneMovePane(entry.id, delta)"
+            />
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">
                 <h3>{{ t("splitPaneMirrorPick") }}</h3>
@@ -10772,6 +10836,15 @@ function flagHintsSource(command: string): string {
                   <button class="link-button" :disabled="batchLoading" @click="refreshBatchTargets">{{ t("refresh") }}</button>
                 </span>
               </div>
+              <!-- #327 遗留：分屏组窗格快捷目标（勾选/排除/仅窗格），括号内为即将命中的目标数 -->
+              <div v-if="batchPaneTargetIds.length" class="batch-pane-actions" data-testid="batch-pane-actions">
+                <span class="batch-pane-label">{{ t("batchPaneTargets", { count: batchPaneTargetIds.length }) }}</span>
+                <span class="batch-target-actions">
+                  <button class="link-button" data-testid="batch-pane-only" @click="pickBatchPaneTargets('only')">{{ t("batchPaneOnly") }}</button>
+                  <button class="link-button" data-testid="batch-pane-include" @click="pickBatchPaneTargets('include')">{{ t("batchPaneInclude") }}</button>
+                  <button class="link-button" data-testid="batch-pane-exclude" @click="pickBatchPaneTargets('exclude')">{{ t("batchPaneExclude") }}</button>
+                </span>
+              </div>
               <div v-if="batchLoading && !batchTargets.length" class="empty compact"><Loader2 class="spinning" /><span>{{ t("batchSendLoading") }}</span></div>
               <div v-else-if="!batchTargets.length" class="empty compact">{{ t("batchSendNoSessions") }}</div>
               <div v-else class="batch-target-list">
@@ -11063,6 +11136,8 @@ function flagHintsSource(command: string): string {
             :tree-root="sftpTree"
             :quick-paths="sideQuickPaths"
             :current-path="currentPath"
+            :connection-label="connectionId ? (connection.name || connectionIdentity) : ''"
+            :latency="currentLatencyRow"
             :t="t"
             @update:tab="setSftpSideTab"
             @update:collapsed="setSftpSideCollapsed"

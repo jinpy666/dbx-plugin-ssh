@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/okta.ts
+//#region fig-autocomplete/src/okta.ts
 var completionSpec = {
 	name: "okta",
 	description: "The Okta CLI is the easiest way to get started with Okta!",

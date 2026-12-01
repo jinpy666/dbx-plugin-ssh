@@ -7,7 +7,7 @@
  * 与窗格壳（标题/状态徽标/关闭）。
  */
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { X } from "@lucide/vue";
+import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import type { SplitPaneRecord, UseSplitPanes } from "../composables/useSplitPanes";
 
 const props = defineProps<{
@@ -16,7 +16,11 @@ const props = defineProps<{
   t: (key: string, values?: Record<string, string | number>) => string;
   /** #306 无折行模式：容器横向滚动承载宽列画布（权威态在 App 的 terminalBehavior）。 */
   noWrap: boolean;
+  /** #327 遗留：分屏组网格态——显示窗格顺序按钮（按 DOM 序前移/后移一格）。 */
+  grid?: boolean;
 }>();
+
+const emit = defineEmits<{ (event: "move", delta: -1 | 1): void }>();
 
 const host = ref<HTMLElement>();
 let resizeObserver: ResizeObserver | undefined;
@@ -64,6 +68,22 @@ onBeforeUnmount(() => {
         <span class="split-pane-dot" aria-hidden="true" />{{ pane.title }}<span v-if="pane.subtitle" class="split-pane-sub mono">{{ pane.subtitle }}</span>
       </span>
       <span v-if="pane.state === 'closed'" class="split-pane-badge" :title="pane.error">{{ pane.error }}</span>
+      <span v-if="grid" class="split-pane-order">
+        <button
+          type="button"
+          class="split-pane-order-btn"
+          :title="t('splitPaneMoveUp')"
+          :aria-label="t('splitPaneMoveUp')"
+          @click="emit('move', -1)"
+        ><ChevronLeft :size="13" aria-hidden="true" /></button>
+        <button
+          type="button"
+          class="split-pane-order-btn"
+          :title="t('splitPaneMoveDown')"
+          :aria-label="t('splitPaneMoveDown')"
+          @click="emit('move', 1)"
+        ><ChevronRight :size="13" aria-hidden="true" /></button>
+      </span>
       <button
         type="button"
         class="split-pane-close"

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/sagemaker-metrics.ts
+//#region fig-autocomplete/src/aws/sagemaker-metrics.ts
 var completionSpec = {
 	name: "sagemaker-metrics",
 	description: "Contains all data plane API operations and data types for Amazon SageMaker Metrics. Use these APIs to put and retrieve (get) features related to your training run.    BatchPutMetrics",

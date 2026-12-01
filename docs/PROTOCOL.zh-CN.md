@@ -119,6 +119,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `keys/discover/options` | 连接表单 `private_key_path` 的 `options_action` 数据源（设计取舍见「连接表单的私钥录入」节）：无参 → `{options: [{value, label}]}`，`value` 与 `label` 均为密钥绝对路径（label 即路径本身，避免下拉被算法/指纹撑长）；算法/指纹只进 `keys/discover`；仅元数据，绝不含私钥内容 |
 | `ssh/knownHosts/list`、`ssh/knownHosts/remove` | known_hosts 条目管理（含 `@cert-authority` / `@revoked` 标记条目） |
 | `ssh/sessions/list` | 只读会话清单：sidecar 当前跟踪的活跃会话 |
+| `ssh/latency/probe` | 连接延迟探测（#328）：对已建立的 SSH transport 发 SSH 层 keepalive 并计时，不开 channel、不碰 PTY；见同名小节 |
 | `ssh/status` | 健康自描述探针（无参）：`{ok: true, plugin: "io.dbx.ssh", maxTransferSize}`——`maxTransferSize` 即传输上限常量（16 GiB），无任何会话/连接副作用 |
 | `ssh/quickCommands/list`、`ssh/quickCommands/save`、`ssh/quickCommands/delete` | 全局快速命令管理（**legacy**：权威已迁宿主 `host.storage`，仅 `list` 作一次性搬迁种子，见下文） |
 | `ssh/terminal/batchInput` | 批量发送：把同一条命令写入多个已打开会话的交互终端（PTY 键盘语义），返回逐会话发送结果 |
@@ -315,7 +316,10 @@ sidecar 方法提供）。
 
 - 存储：复用 `local/preferences/*` 白名单键 `startup_commands`（`<plugin_data_dir>/preferences.json`），按 connectionId 分桶：`{ <connectionId>: { enabled: bool（默认 false）, commands: [{ command: string（≤4KiB，结尾 CR/LF 剥离）, delayMs: u64（0..=30000，缺省 300）, enabled: bool（默认 true） }] } }`；每连接最多 20 条、最多 512 个连接桶，桶/行级非法形状丢弃不报错（整体非对象由 set 报错）。前端「设置 → 终端 → 启动命令」列表编辑（增删/排序/启停/延迟毫秒，开关默认关），改动对之后新开的会话生效（`open_session` 时读取）。
 - 执行：shell 起来后 spawn 一次性顺序注入器；每条命令先等 `delayMs`（首条等待同时覆盖 shell 提示符就绪），再写入 `command + "\r"`；会话关闭（输入通道断开）注入即停。命令可能含敏感串——**永不进日志、审计或事件**。
-- 事件 `ssh/startup`：注入结束发一次 `{ sessionId, count, completed }`（`count` 为计划条数；`completed: false` 表示会话中途关闭、序列未走完），**不带任何命令内容**。
+- 连接表单字段 `startup_commands`（issue #343；manifest 字段，binding `config`，textarea，默认空串，SSH 高级项，七语齐备；0.7.18 起）：每行一条命令，空行忽略，最多 20 条、单条 ≤4KiB，每条前默认等 300ms；**含控制字符（ESC/Ctrl-C/NUL/DEL，Tab 除外）的行整行丢弃**，避免粘贴内容驱动 PTY 做「键入命令+回车」之外的事。与偏好列表叠加顺序：**表单字段在前、偏好列表在后**（偏好列表可在表单设定的目录基础上继续）。内容明文存于连接配置且会回显在终端，表单描述已警告勿放密码。
+- 执行时机：`open_session` 每次新建 PTY 都执行——含**重连、复制会话、工作台重开**（与 `remote_command` 同口径，属预期）；附着到已在运行的会话（replay）不重放。`remote_command` 非空或 `spawnCommand` 会话一律跳过。
+- 只读连接闸：`read_only` 连接上**两个来源的启动命令一律不键入**（与 0.7.17 起 MCP 在只读连接上禁止 `ssh_exec`/`ssh_terminal_input` 同口径——自动键入即命令注入，不依赖命令分类器以免重开重定向/进程替换穿透）。非只读连接不额外过滤（用户自己的配置）。此为对既有偏好列表行为的收紧。
+- 事件 `ssh/startup`：注入结束发一次 `{ sessionId, count, completed, skipped }`（`count` 为实际键入条数；`completed: false` 表示会话中途关闭、序列未走完；`skipped` 为被控制字符规则/条数上限/只读闸丢弃的条数），**不带任何命令内容**。
 
 ## Quick Sudo 远程执行
 
@@ -975,8 +979,40 @@ RDP 客户端（RDP-2，nyaterm-parity P3-4）：引擎为 RDP-1 vendored IronRD
 | `host` | string | 所属连接主机名/IP（连接不在注册表时为空串）；只读展示字段 |
 | `port` | number | 所属连接端口（连接不在注册表时回退 22） |
 | `username` | string | 所属连接登录用户（连接不在注册表时为空串） |
+| `connectTimings` | array | 连接耗时分解（#326）：`[{name, tookMs, atMs}]`，按发生顺序。串行阶段 `tookMs` = 自上一个标记起的区间耗时；并行事件（`first_remote_output` / `shell_detect_done` / `first_terminal_publish`）`tookMs` 恒为 0，只看 `atMs`（相对会话打开起点的毫秒）。阶段名：`dns_resolve`、`tcp_connect`、`tcp_kex_hostkey`（SSH 版本交换+KEX+主机密钥校验）、`auth_none_probe`、`auth_key_decode`、`auth_rsa_hash_probe`（仅 RSA/证书密钥出现）、`auth`、`channel_open`、以及上述三个并行事件；经跳板时跳板各跳的阶段按序追加。只含阶段名与毫秒数，**不含主机名/用户名/凭据**；会话复用已认证 transport（复制工作台）时只有 `channel_open` 起的阶段。新增阶段名向后兼容，前端对未知名回退展示原名 |
 
 内存态清单，sidecar 重启即清零；会话关闭（`ssh/session/close`、`workbench/close`、连接断开）后不再出现。
+
+### ssh/latency/probe
+
+连接延迟自动检测（#328）。工作台每 5 秒调用一次，把结果画在 SFTP 侧栏连接行、终端「连接信息」弹层与 dock 连接菜单里。
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `connectionIds` | string[] | 否 | 要探测的连接 id；缺省 = 当前所有已有存活会话的连接 |
+
+返回 `{ results: [{ connectionId, sessionId?, state, rttMs }] }`，按 `connectionId` 升序，重复 id 合并：
+
+| `state` | `rttMs` | 含义 |
+| --- | --- | --- |
+| `ok` | number（毫秒，保留 1 位小数） | 收到服务端应答（含「请求不识别」类失败应答，同样是一次有效往返） |
+| `timeout` | null | 3 秒内无应答（链路卡住/黑洞） |
+| `disconnected` | null | transport 已断开（含「应答通道被丢弃」这类 russh 会误返回成功的断线形态，不会误报成 0 ms） |
+| `noTransport` | null | 该连接当前没有存活会话（未连接）；`sessionId` 缺省 |
+
+- **探测方式**：对该连接最新且仍存活的会话的 SSH transport 发全局请求 keepalive（`want_reply=true`）并计时——**不开 channel、不碰 PTY、不执行命令**：终端里无任何可见输出/回显，不进 shell history，不触发 sudo/审计，不占 `MaxSessions`。数值是网络往返，不含 shell 启动或命令耗时。
+- **绝不拨号**：`noTransport` 的连接不会为了测延迟而新建连接/登录（会触发真实认证与服务器审计）；前端对 `ok` 以外的一切状态展示「—」。
+- 并发探测，总耗时 ≤ 3 秒；只读，不改会话状态。
+- 旧 sidecar 无此方法（`Method not found`）→ 前端回退到连接信息弹层里手动 `ssh/exec` echo 测量。
+- manifest 影响：无（方法不在 manifest 中枚举，也不新增权限/贡献点）。
+
+宿主侧状态槽（连接列表行尾徽标）仍待宿主提供贡献点与限流协议；该方法即为那时的数据源（宿主按 5s 轮询即可，调用只读且廉价）。
+
+### 连接建立路径的耗时与时序约定（#326）
+
+- **TCP 拨号**：直连目标先自行解析（`dns_resolve`）再连接（`tcp_connect`），多地址主机名按 RFC 8305 做 Happy Eyeballs——地址族交错排序，上一个地址失败立即、或 250ms 内未连上就并发启动下一个，先成功者胜出。此前依赖 tokio 串行逐地址尝试，IPv6 黑洞会先吃满系统连接超时再回退 IPv4。单地址/IP 字面量行为不变；`connect_timeout_secs` 仍约束整个拨号+握手。SSH 握手与认证语义不变。
+- **RSA 签名算法探测**：私钥/agent 认证前只对 RSA（含证书）密钥查询服务端 `server-sig-algs`；ed25519/ecdsa/dsa 直接跳过（其哈希参数本就被忽略）。russh 在服务端不发 EXT_INFO（Dropbear、老 OpenSSH、网络设备、部分堡垒机）时该查询会白等 1 秒。
+- **终端首屏提示符**：登录 shell 的启动输出在 hook 安装前被扣留（见 #287）。「提示符尾巴静默」判定由 250ms ticker 对齐改为精确定时唤醒；尾巴形似真提示符（`$ ` `# ` `% ` `> ` `❯ `，忽略其后控制序列）时静默窗口 40ms，否则仍为 150ms。扣留/安装 hook 的其余语义不变。
 
 ### ssh/quickCommands/list、ssh/quickCommands/save、ssh/quickCommands/delete
 
@@ -1286,6 +1322,15 @@ optional `multistream: true`，下载启用并发预读窗口——供给第 N �
 `{ success, taskId, localPath, fileCount, failedCount, skippedCount, failedFiles: [{ path, error }] }`
 （`failedFiles` 内联上限 50 条，完整计数始终随行）。`sftp/transfer/progress` 事件为聚合进度，
 树任务额外携带 `fileCount`/`fileIndex`/`currentFile`。
+
+**并行车道（无协议变更）**：`autonomous: true` 的普通树（非 latin-1、未限速、未走 gzip 暂存）不再由
+单文件分块循环逐文件逐片推进（旧路径每片「重新 open + read + close」三个往返、文件间不重叠，50 ms RTT
+下大文件仅 ~2.3 MB/s、小文件 ~8 个/s），而由 sidecar 在最多 4 条额外 SFTP 通道（占用车道许可，拿不到
+就回退旧路径）上并行：每条通道 4 个文件工作线程，读侧保持滑动窗口，≥ 8 MiB 的文件跨全部通道条带化读取，
+`close` 不等待应答。进度事件形状不变（`fileCount`/`fileIndex`/`currentFile`），暂停/取消照旧在 150 ms 内生效，
+取消后本地根目录整棵清除。**树扫描**按层并发列目录（每批 16 个目录），扫描顺序仍与串行 BFS 一致。
+压缩树（`compression=gzip`）的逐片回放不再对 staging 根做二次落盘（此前同一路径被写第二遍，撞名后产生
+`name (1).ext` 副本并使磁盘用量/耗时翻倍），现在只做进度回放。
 
 语义约定：
 

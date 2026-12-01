@@ -1,5 +1,5 @@
 use super::state::EarlyPush;
-use super::transfer_paths::remote_transfer_paths;
+use super::transfer_paths::{preserved_target_permissions, remote_transfer_paths, CommitProbe};
 use super::*;
 use russh_sftp::protocol::OpenFlags;
 use tokio::io::SeekFrom;
@@ -45,7 +45,7 @@ impl SshRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn push_spool(
         self: &Arc<Self>,
-        sftp: &Arc<AsyncMutex<SftpSession>>,
+        sftp: &Arc<SharedSftp>,
         session_id: &str,
         task_id: &str,
         local_path: &Path,
@@ -57,7 +57,8 @@ impl SshRuntime {
         cancel_reason: &Arc<Mutex<Option<String>>>,
         emitter: &PluginEmitter,
         tail: Option<TailSource>,
-    ) -> Result<(), String> {
+        probe_target: Option<&str>,
+    ) -> Result<Option<CommitProbe>, String> {
         // Early push: nothing to write until the first chunk lands, and an
         // upload abandoned before that must not touch the remote at all.
         if let Some(tail) = tail.as_ref() {
@@ -69,14 +70,33 @@ impl SshRuntime {
             )
             .await?;
         }
-        let primary = sftp
-            .lock()
-            .await
-            .create(push_target.to_string())
-            .await
-            .map_err(sftp_error)?;
-        let mut lanes = vec![(primary, None)];
         let compat = crate::preferences::sftp_compat_mode(&self.data_dir);
+        // Never in compat mode, which exists to keep requests from overlapping.
+        // Otherwise: the commit needs the target's attributes anyway, and that
+        // STAT does not depend on the create, so it rides the same round trip
+        // instead of costing one of its own at commit time. A target that
+        // appears or vanishes while the push runs is re-derived at commit time
+        // from the speculative aside rename (see `commit_remote_file_probed`),
+        // so a stale probe can never commit over unseen content.
+        let (primary, target_probe) = match probe_target {
+            Some(target) if !compat && tail.is_none() => {
+                let guard = sftp.lock().await;
+                let (created, attributes) = tokio::join!(
+                    guard.create(push_target.to_string()),
+                    guard.metadata(target.to_string())
+                );
+                (created.map_err(sftp_error)?, Some(attributes.ok()))
+            }
+            _ => (
+                sftp.lock()
+                    .await
+                    .create(push_target.to_string())
+                    .await
+                    .map_err(sftp_error)?,
+                None,
+            ),
+        };
+        let mut lanes = vec![(primary, None)];
         if !compat && expected_size >= PARALLEL_MIN_SIZE {
             let wanted = UPLOAD_LANES.min(expected_size.div_ceil(PARALLEL_SEGMENT) as usize);
             // Opened concurrently: each open is several RTTs (channel open,
@@ -128,7 +148,21 @@ impl SshRuntime {
             crate::progress_throttle::ProgressThrottle::default(),
         ));
         let mut workers = Vec::with_capacity(lanes.len());
+        // A single lane finishes with one pipelined batch (FSYNC + FSTAT +
+        // optional FSETSTAT) and an awaited CLOSE instead of flush + a separate
+        // path STAT; see `finish_sole_lane`. Multi-lane pushes keep per-lane
+        // flush and the path STAT below.
+        let sole = lanes.len() == 1;
+        let sole_permissions = target_probe
+            .as_ref()
+            .and_then(|attributes| attributes.as_ref())
+            .and_then(preserved_target_permissions);
+        let permissions_applied = sole && sole_permissions.is_some();
         for (target, permit) in lanes {
+            let finish = sole.then(|| SoleFinish {
+                expected_size,
+                permissions: sole_permissions.clone(),
+            });
             workers.push(tokio::spawn(push_lane(
                 target,
                 // Held until the lane ends: the channel stays open that long.
@@ -146,6 +180,7 @@ impl SshRuntime {
                 compression,
                 emitter.clone(),
                 tail.clone(),
+                finish,
             )));
         }
         let mut outcome: Result<(), String> = Ok(());
@@ -160,7 +195,7 @@ impl SshRuntime {
                 outcome = result;
             }
         }
-        if outcome.is_ok() {
+        if outcome.is_ok() && !sole {
             // Every lane flushed, so the file must be complete. A size
             // mismatch means a server that dropped or reordered writes —
             // refuse to commit a truncated file over the user's target.
@@ -182,8 +217,88 @@ impl SshRuntime {
         if outcome.is_err() {
             let _ = sftp.lock().await.remove_file(push_target.to_string()).await;
         }
-        outcome
+        outcome.map(|()| {
+            target_probe.map(|target| CommitProbe {
+                target,
+                permissions_applied,
+            })
+        })
     }
+}
+
+/// How a sole lane closes out the push (see [`finish_sole_lane`]).
+#[derive(Clone)]
+struct SoleFinish {
+    expected_size: u64,
+    /// Mode bits to carry over from the replaced target, applied through the
+    /// open handle (FSETSTAT) so the commit needs no SETSTAT of its own.
+    permissions: Option<russh_sftp::protocol::FileAttributes>,
+}
+
+/// Verdict on the remote size reported by FSTAT. A server that reports no size
+/// (or failed the FSTAT) is tolerated exactly like the former path STAT
+/// (`.ok().and_then(size)`); a size that differs is a dropped or reordered
+/// write and must never be committed over the user's target.
+fn check_remote_size(expected_size: u64, remote_size: Option<u64>) -> Result<(), String> {
+    match remote_size {
+        Some(remote_size) if remote_size != expected_size => Err(format!(
+            "SFTP upload size mismatch: expected {expected_size}, remote has {remote_size}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Finishes a push that used a single lane in two round trips instead of four.
+///
+/// Before: `flush` (drain write acks, then FSYNC: 2 RTT), then a path STAT for
+/// the size check (1 RTT), then a fire-and-forget CLOSE. Now FSYNC, FSTAT and
+/// the optional FSETSTAT go out together right behind the writes (1 RTT; the
+/// server executes a channel's requests in order, so the FSTAT sees every
+/// write), and the CLOSE is awaited (1 RTT) — which also drains and checks
+/// every write acknowledgement and the CLOSE status itself, both of which the
+/// old fire-and-forget close silently discarded.
+///
+/// Nothing is weakened: every write ack, the FSYNC (durability) and the size
+/// are still checked before the caller may commit. The size comes from FSTAT
+/// on the very handle that was written rather than from a path STAT, which is
+/// at least as strong (it cannot be fooled by a path that was swapped).
+async fn finish_sole_lane(
+    mut target: russh_sftp::client::fs::File,
+    finish: SoleFinish,
+) -> Result<(), String> {
+    let SoleFinish {
+        expected_size,
+        permissions,
+    } = finish;
+    let mode = permissions
+        .as_ref()
+        .and_then(|attributes| attributes.permissions)
+        .unwrap_or_default();
+    let (synced, stat, preset) = {
+        let handle = &target;
+        tokio::join!(handle.sync_all(), handle.metadata(), async {
+            match permissions {
+                Some(attributes) => handle.set_metadata(attributes).await,
+                None => Ok(()),
+            }
+        })
+    };
+    // Drains every outstanding write ack (errors surface here) and awaits CLOSE.
+    target
+        .shutdown()
+        .await
+        .map_err(|error| format!("SFTP upload failed: {error}"))?;
+    synced.map_err(|error| format!("SFTP upload flush failed: {error}"))?;
+    preset.map_err(|error| {
+        format!(
+            "SFTP save failed while preserving permissions {}: {error}; original file left unchanged",
+            format_permissions(mode),
+        )
+    })?;
+    check_remote_size(
+        expected_size,
+        stat.ok().and_then(|attributes| attributes.size),
+    )
 }
 
 /// One upload lane: claims 8 MiB segments of the spool until none are left,
@@ -205,6 +320,7 @@ async fn push_lane(
     compression: CompressionMode,
     emitter: PluginEmitter,
     tail: Option<TailSource>,
+    finish: Option<SoleFinish>,
 ) -> Result<(), String> {
     // Dropped when the lane returns, which is when its channel closes.
     let _permit = permit;
@@ -287,10 +403,13 @@ async fn push_lane(
                 }
             }
         }
-        target
-            .flush()
-            .await
-            .map_err(|error| format!("SFTP upload flush failed: {error}"))
+        match finish {
+            Some(finish) => finish_sole_lane(target, finish).await,
+            None => target
+                .flush()
+                .await
+                .map_err(|error| format!("SFTP upload flush failed: {error}")),
+        }
     }
     .await;
     if result.is_err() {
@@ -411,8 +530,10 @@ impl SshRuntime {
                         &cancel_reason,
                         &emitter,
                         Some(tail),
+                        None,
                     )
                     .await
+                    .map(|_| ())
                 }
                 .await;
                 if let Err(error) = &result {

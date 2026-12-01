@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/forge.ts
+//#region fig-autocomplete/src/forge.ts
 var completionSpec = {
 	name: "@forge/cli",
 	description: "A command line interface for managing Atlassian-hosted apps",

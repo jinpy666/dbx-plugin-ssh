@@ -20,9 +20,9 @@ export type MonitorCardState = (typeof MONITOR_CARD_STATES)[number];
 
 export type MonitorStatusFilter = "all" | "live" | "issues";
 export const MONITOR_FILTER_KEYS: Record<MonitorStatusFilter, string> = {
-  all: "monitorFilterAll",
-  live: "monitorFilterLive",
-  issues: "monitorFilterIssues",
+  all: "monitor.filterAll",
+  live: "monitor.filterLive",
+  issues: "monitor.filterIssues",
 };
 export const MONITOR_REFRESH_OPTIONS = [2000, 5000, 10000, 30000, 60000] as const;
 

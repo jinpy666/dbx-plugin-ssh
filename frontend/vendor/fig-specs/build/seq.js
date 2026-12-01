@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/seq.ts
+//#region fig-autocomplete/src/seq.ts
 var completionSpec = {
 	name: "seq",
 	description: "Print sequences of numbers. (Defaults to increments of 1)",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/php/please.ts
+//#region fig-autocomplete/src/php/please.ts
 var completionSpec = {
 	name: "please",
 	description: "Statamic Please command",

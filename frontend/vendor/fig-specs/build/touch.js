@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/touch.ts
+//#region fig-autocomplete/src/touch.ts
 var completionSpec = {
 	name: "touch",
 	description: "Change file access and modification times",

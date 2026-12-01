@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/mkdir.ts
+//#region fig-autocomplete/src/mkdir.ts
 var completionSpec = {
 	name: "mkdir",
 	description: "Make directories",

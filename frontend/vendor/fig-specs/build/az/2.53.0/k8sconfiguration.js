@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/k8sconfiguration.ts
+//#region fig-autocomplete/src/az/2.53.0/k8sconfiguration.ts
 var completion = {
 	name: "k8sconfiguration",
 	description: "Commands to manage Kubernetes configuration",

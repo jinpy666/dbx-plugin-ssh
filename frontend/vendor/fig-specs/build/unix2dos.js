@@ -1,5 +1,5 @@
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/unix2dos.ts
+//#region fig-autocomplete/src/unix2dos.ts
 var completionSpec = {
 	name: "dos2unix",
 	description: "DOS to Unix file format converter",

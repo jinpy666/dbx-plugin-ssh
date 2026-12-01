@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/trash.ts
+//#region fig-autocomplete/src/trash.ts
 var completionSpec = {
 	name: "trash",
 	description: "Trash, move files/folders to the trash",

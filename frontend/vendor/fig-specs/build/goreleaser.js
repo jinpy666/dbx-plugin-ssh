@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/goreleaser.ts
+//#region fig-autocomplete/src/goreleaser.ts
 var completionSpec = {
 	name: "goreleaser",
 	description: "Deliver Go binaries as fast and easily as possible",

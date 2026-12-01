@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/z.ts
+//#region fig-autocomplete/src/z.ts
 async function getZHistory(execute) {
 	const { stdout } = await execute({
 		command: "zsh",

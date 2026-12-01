@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/elastic-inference.ts
+//#region fig-autocomplete/src/aws/elastic-inference.ts
 var completionSpec = {
 	name: "elastic-inference",
 	description: "Amazon Elastic Inference is no longer available.   Elastic Inference public APIs",

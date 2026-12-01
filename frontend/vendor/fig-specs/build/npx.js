@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/autocannon.ts
+//#region fig-autocomplete/src/autocannon.ts
 var completionSpec$1 = {
 	name: "autocannon",
 	description: "Fast HTTP/1.1 benchmarking tool written in Node.js",
@@ -258,7 +258,7 @@ var completionSpec$1 = {
 	]
 };
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/npx.ts
+//#region fig-autocomplete/src/npx.ts
 var npxSuggestions = [
 	{
 		name: completionSpec$1.name,

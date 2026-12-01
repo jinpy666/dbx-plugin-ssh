@@ -45,9 +45,11 @@ mod sftp_ext;
 mod sftp_name;
 mod sftp_raw;
 mod sftp_tree;
+mod shared_sftp;
 mod ssh;
 mod ssh_algorithms;
 mod startup_commands;
+mod startup_form;
 mod sudo_allowlist;
 mod sudo_download;
 mod sudo_fs;
@@ -2159,6 +2161,20 @@ impl Plugin {
                     .block_on(self.ssh.check_host_key(connection_id))
             }
             "ssh/sessions/list" => Ok(self.runtime.block_on(self.ssh.list_sessions())),
+            // #328：SSH 层 keepalive 往返计时，不开 channel、不碰 PTY；
+            // 未建立 transport 的连接如实返回 noTransport（绝不为测延迟而拨号）。
+            "ssh/latency/probe" => {
+                let ids = params
+                    .get("connectionIds")
+                    .and_then(Value::as_array)
+                    .map(|rows| {
+                        rows.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    });
+                Ok(self.runtime.block_on(self.ssh.probe_latency(ids)))
+            }
             "ssh/status" => Ok(json!({
                 "ok": true,
                 "plugin": "io.dbx.ssh",

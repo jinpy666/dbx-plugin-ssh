@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/uniq.ts
+//#region fig-autocomplete/src/uniq.ts
 var completionSpec = {
 	name: "uniq",
 	description: "Report or omit repeated line",

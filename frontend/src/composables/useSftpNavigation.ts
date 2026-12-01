@@ -62,12 +62,17 @@ export function useSftpNavigation(options: {
 }) {
   const { t, showNotice, showError, session, sudoMode, connected, canWrite, currentPath, entries, loadingFiles, sftpError, sftpErrorOpen, sftpErrorKey, sftpHomePath, visibleColumns, followDirectory, directoryParser, selectedPath, directoryTrackingSupported, clearRowSelection, parentPath, normalizeRemotePath, getPendingTerminalInput, persistState, refreshDiskUsage, persistDirectoryFollowPref, resetLinkTargets, hydrateLinkTargets, rememberPathHistory, closePathHistoryMenu, onListingLoaded, openPathBarFile } = options;
 
-async function loadHome() {
+async function loadHomeWith(quiet: boolean) {
   if (!session.value) return;
   const result = await window.dbxPlugin.invoke<{ path: string }>("sftp/home", { sessionId: session.value.sessionId });
   sftpHomePath.value = normalizeRemotePath(result.path);
-  await loadDirectory(result.path);
+  await loadDirectory(result.path, false, quiet);
 }
+// 手动「主目录」按钮（@click 会传入事件对象，故不接收参数）。
+const loadHome = () => loadHomeWith(false);
+// #209：连接后自动首拉/首次打开面板的主目录加载——sftp/home 成功但列目录失败（堡垒机
+// 停在会话列表、MFA 刚通过会话未就绪）只落面板内软提示条，不弹全局「SFTP 操作失败」。
+const loadHomeQuiet = () => loadHomeWith(true);
 
 /** 会话接通后探测一次主目录：quick tab 置顶项（失败静默隐藏，不阻塞浏览）。 */
 async function refreshSftpHomePath() {
@@ -265,6 +270,7 @@ function submitPathInput() {
 
   return {
     loadHome,
+    loadHomeQuiet,
     refreshSftpHomePath,
     loadDirectory,
     sftpSoftError,

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-vite.ts
+//#region fig-autocomplete/src/create-vite.ts
 var FAVICONS = {
 	vanilla: "https://upload.wikimedia.org/wikipedia/commons/6/6a/JavaScript-logo.png?20120221235433",
 	"vanilla-ts": "https://www.typescriptlang.org/favicon-32x32.png",

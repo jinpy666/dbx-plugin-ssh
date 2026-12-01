@@ -16,15 +16,20 @@
  * - 控制帧（stream===2）携带会话状态文本（ssh-session-exited 等），副屏按
  *   同语义落到断开态。
  */
-import { ref, type Ref } from "vue";
+import { computed, ref, type Ref } from "vue";
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { randomUUID } from "../lib/uuid";
+import { SPLIT_GROUP_MAX, splitPaneScrollback } from "../lib/splitGroup";
+import { useSplitGroupLayout } from "./useSplitGroupLayout";
+import { openSplitGroupPanes, type SplitConnectionTarget } from "./useSplitGroup";
 import { normalizeTerminalInputBytes } from "../lib/terminalInput";
 import { applyNoWrapWidth, registerAltScreenWatch } from "../lib/terminalNoWrap";
 
 export const SPLIT_PANE_MAX = 3;
-
+// #327 分屏组上限（含主窗格，即最多 SPLIT_GROUP_MAX-1 个副屏）：常量在 lib/splitGroup，开窗逻辑在 useSplitGroup。
+export { SPLIT_GROUP_MAX };
+export type { SplitConnectionTarget, SplitGroupOpenResult } from "./useSplitGroup";
 export interface SplitPaneRecord {
   id: string;
   sessionId: string;
@@ -80,9 +85,11 @@ export interface UseSplitPanesDeps {
   invoke: <T = unknown>(method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<T>;
   /** #306 无折行偏好（权威态在 App 的 terminalBehavior）。 */
   noWrapPrefs: () => { enabled: boolean; columns: number };
+  /** #327 回推宿主连接凭据（未连接的目标连接开会话前使用）；缺省则不重试。 */
+  reopenConnection?: (connectionId: string) => Promise<boolean>;
 }
 
-interface SplitPaneInternal {
+export interface SplitPaneInternal {
   record: SplitPaneRecord;
   runtime: SplitPaneRuntime;
 }
@@ -141,6 +148,12 @@ function readStoredSplitDirection(): "column" | "row" {
   return "column";
 }
 
+/** 分屏组网格默认占宽：视口 60%，低于 480 时取 480（多列网格的最小可用宽度）。 */
+function defaultGroupWidth(): number {
+  const viewport = typeof window !== "undefined" ? window.innerWidth : 0;
+  return Math.max(480, Math.round(viewport * 0.6));
+}
+
 export function useSplitPanes(deps: UseSplitPanesDeps) {
   const panes = ref<SplitPaneRecord[]>([]) as Ref<SplitPaneRecord[]>;
   const splitOpen = ref(false);
@@ -152,7 +165,15 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   // 在上、副屏全宽在下，对标 CRT 的上下 tiled）。方向与两个轴向的尺寸独立记忆。
   const splitDirection = ref<"column" | "row">(readStoredSplitDirection());
   const splitHeight = ref<number>(readStoredSplitHeight());
+  // #327 分屏组（>SPLIT_PANE_MAX 个副屏）切网格布局；宽度单独记（不落盘、不污染 3 窗格偏好）。
+  const splitGrid = computed(() => panes.value.length > SPLIT_PANE_MAX);
+  const groupWidth = ref<number | null>(null);
+  const effectiveWidth = computed(() =>
+    splitGrid.value ? (groupWidth.value ?? defaultGroupWidth()) : splitWidth.value,
+  );
   const internals = new Map<string, SplitPaneInternal>();
+  // #327 遗留：网格列数 + 窗格顺序记忆（只记排布，不记目标/命令）。
+  const groupLayout = useSplitGroupLayout(panes);
 
   function runtimeFor(paneId: string): SplitPaneRuntime | undefined {
     return internals.get(paneId)?.runtime;
@@ -163,6 +184,10 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   }
 
   function setWidth(width: number): void {
+    if (splitGrid.value) {
+      groupWidth.value = Math.min(Math.max(Math.round(width), 320), 4000);
+      return;
+    }
     const clamped = Math.min(Math.max(Math.round(width), 220), 1200);
     splitWidth.value = clamped;
     try {
@@ -291,6 +316,11 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     await Promise.all(Array.from({ length: quota }, () => addPane()));
   }
 
+  /** #327 多连接分屏组（逻辑见 useSplitGroup）。 */
+  function openConnectionPanes(targets: SplitConnectionTarget[]) {
+    return openSplitGroupPanes({ deps, panes, splitOpen, internals, markPaneClosed }, groupLayout.orderTargets(targets));
+  }
+
   /** 镜像副屏：挂载任意存活会话（含其他连接/其他 tab）。 */
   async function openPicker(): Promise<void> {
     pickOpen.value = true;
@@ -411,6 +441,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     const internal = internals.get(paneId);
     if (!internal || internal.runtime.terminal) return;
     const { terminal, fit } = deps.createPaneTerminal();
+    // 分屏组（>3 窗格）按总预算均摊 scrollback：19 副屏灌满默认 25000 行曾 +~510MB RSS。
+    terminal.options.scrollback = splitPaneScrollback(terminal.options.scrollback ?? 0, panes.value.length);
     internal.runtime.terminal = terminal;
     internal.runtime.fit = fit;
     terminal.onData((data) => {
@@ -528,6 +560,11 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     splitWidth,
     splitHeight,
     splitDirection,
+    splitGrid,
+    effectiveWidth,
+    groupColumns: groupLayout.columns,
+    setGroupColumns: groupLayout.setColumns,
+    movePane: groupLayout.movePane,
     pickOpen,
     pickLoading,
     pickRows,
@@ -536,6 +573,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     toggleDirection,
     addPane,
     addPanes,
+    openConnectionPanes,
     openPicker,
     closePicker,
     attachPane,

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/who.ts
+//#region fig-autocomplete/src/who.ts
 var completionSpec = {
 	name: "who",
 	description: "Display who is logged in",

@@ -106,6 +106,40 @@ describe("useSftpNavigation quiet failure mode (issue #209)", () => {
     expect(h.sftpSoftError.value?.path).toBe("/srv");
   });
 
+  it("主目录自动加载（loadHomeQuiet）：sftp/home 成功但列目录失败也只落软条（MFA 刚通过/堡垒机列表）", async () => {
+    const h = setupHarness();
+    h.invoke.mockResolvedValueOnce({ path: "/root" });
+    h.invoke.mockRejectedValueOnce(new Error("SFTP operation failed: No such file"));
+
+    await h.nav.loadHomeQuiet();
+
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "sftp/home", { sessionId: "s1" });
+    expect(h.sftpError.value).toBe("");
+    expect(h.sftpErrorOpen.value).toBe(false);
+    expect(h.showError).not.toHaveBeenCalled();
+    expect(h.notices).toEqual([]);
+    expect(h.sftpSoftError.value?.path).toBe("/root");
+  });
+
+  it("主目录探测本身失败（sftp/home reject）仍抛出，由调用方回落根目录安静重试", async () => {
+    const h = setupHarness();
+    h.invoke.mockRejectedValueOnce(new Error("subsystem not ready"));
+
+    await expect(h.nav.loadHomeQuiet()).rejects.toThrow("subsystem not ready");
+    expect(h.sftpError.value).toBe("");
+  });
+
+  it("手动「主目录」按钮（loadHome）失败保持全局横幅；点击事件参数不会被误当 quiet", async () => {
+    const h = setupHarness();
+    h.invoke.mockResolvedValueOnce({ path: "/root" });
+    h.invoke.mockRejectedValueOnce(new Error("SFTP operation failed: No such file"));
+
+    await (h.nav.loadHome as unknown as (event: unknown) => Promise<void>)({ type: "click" });
+
+    expect(h.sftpErrorOpen.value).toBe(true);
+    expect(h.sftpSoftError.value).toBeNull();
+  });
+
   it("手动导航失败仍走全局错误横幅（既有语义不变）", async () => {
     const h = setupHarness();
     h.invoke.mockRejectedValueOnce(new Error("SFTP operation failed: No such file"));

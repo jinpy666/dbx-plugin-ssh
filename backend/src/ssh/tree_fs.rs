@@ -1,4 +1,8 @@
+use super::sftp_helpers::join_all_local;
 use super::state::{DownloadSink, TreeDownloadState};
+
+/// Directories listed concurrently per scan round.
+const SCAN_DIR_BATCH: usize = 16;
 use super::*;
 
 pub(super) async fn publish_terminal(
@@ -8,6 +12,9 @@ pub(super) async fn publish_terminal(
     replay: &Arc<AsyncMutex<ReplayBuffer>>,
     emitter: &PluginEmitter,
 ) {
+    if matches!(stream, TerminalStream::Stdout) {
+        mark_once_current("first_terminal_publish");
+    }
     let frame = replay.lock().await.push(stream, data);
     if let Err(error) = emitter.binary(&format!("ssh/terminal/out/{session_id}"), &frame.encode()) {
         eprintln!(
@@ -18,7 +25,7 @@ pub(super) async fn publish_terminal(
 }
 
 pub(super) async fn delete_directory_tree(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     root: String,
 ) -> Result<(), String> {
     // Defense in depth: the caller already refuses "/" — keep the guard at
@@ -67,7 +74,7 @@ pub(super) async fn delete_directory_tree(
 /// recorded and the walk goes on.
 /// Symlinks are never followed, so server-side cycles cannot loop the walk.
 pub(super) async fn scan_remote_tree(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     root: &str,
 ) -> Result<sftp_tree::TreeScan, String> {
     let metadata = sftp
@@ -89,85 +96,104 @@ pub(super) async fn scan_remote_tree(
 
 /// 高层客户端的树遍历主体（根预检已由 [`scan_remote_tree`] 完成）。
 async fn scan_remote_tree_walk(
-    sftp: &Arc<AsyncMutex<SftpSession>>,
+    sftp: &Arc<SharedSftp>,
     root: &str,
 ) -> Result<sftp_tree::TreeScan, String> {
     let mut scan = sftp_tree::TreeScan::new();
     let mut pending: VecDeque<(String, String, String)> = VecDeque::new();
     pending.push_back((root.to_string(), String::new(), String::new()));
-    while let Some((dir_remote, dir_relative, raw_dir_relative)) = pending.pop_front() {
-        let entries = sftp.lock().await.read_dir(dir_remote.clone()).await;
-        let entries = match entries {
-            Ok(entries) => entries,
-            Err(error) => {
-                if dir_relative.is_empty() {
-                    return Err(sftp_error(error));
-                }
-                scan.record_failure(
-                    &dir_relative,
-                    format!("directory is not readable: {}", sftp_error(error)),
-                );
-                continue;
-            }
+    while !pending.is_empty() {
+        // Directories are listed in level batches: a listing is several round
+        // trips (open, read until EOF, close) and walking one directory at a
+        // time made the scan alone take seconds on a 50 ms link. Results are
+        // consumed in queue order, so the scan order is the serial BFS order.
+        let batch: Vec<(String, String, String)> =
+            pending.drain(..pending.len().min(SCAN_DIR_BATCH)).collect();
+        let listings = {
+            let session = sftp.lock().await;
+            join_all_local(
+                batch
+                    .iter()
+                    .map(|(dir_remote, _, _)| session.read_dir(dir_remote.clone()))
+                    .collect(),
+            )
+            .await
         };
-        for entry in entries {
-            let name = entry.file_name();
-            let child_relative = if dir_relative.is_empty() {
-                name.clone()
-            } else {
-                format!("{dir_relative}/{name}")
-            };
-            let raw_child = if raw_dir_relative.is_empty() {
-                name.clone()
-            } else {
-                format!("{raw_dir_relative}/{name}")
-            };
-            match entry.file_type() {
-                FileType::Dir => {
-                    let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
-                        scan.record_failure(
-                            &raw_child,
-                            "directory name is not usable on the local filesystem",
-                        );
-                        continue;
-                    };
-                    match scan.push_dir(&relative) {
-                        Ok(true) => {
-                            scan.raw_dirs.push(raw_child.clone());
-                            pending.push_back((
-                                format!("{dir_remote}/{name}"),
-                                relative,
-                                raw_child,
-                            ));
-                        }
-                        Ok(false) => {}
-                        Err(capacity) => return Err(capacity.to_string()),
+        for ((dir_remote, dir_relative, raw_dir_relative), entries) in
+            batch.into_iter().zip(listings)
+        {
+            let entries = match entries {
+                Ok(entries) => entries,
+                Err(error) => {
+                    if dir_relative.is_empty() {
+                        return Err(sftp_error(error));
                     }
+                    scan.record_failure(
+                        &dir_relative,
+                        format!("directory is not readable: {}", sftp_error(error)),
+                    );
+                    continue;
                 }
-                FileType::File => {
-                    let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
-                        scan.record_failure(
-                            &raw_child,
-                            "file name is not usable on the local filesystem",
-                        );
-                        continue;
-                    };
-                    let remote_child = format!("{dir_remote}/{name}");
-                    let size = match entry.metadata().size {
-                        Some(size) => size,
-                        None => {
+            };
+            for entry in entries {
+                let name = entry.file_name();
+                let child_relative = if dir_relative.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{dir_relative}/{name}")
+                };
+                let raw_child = if raw_dir_relative.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{raw_dir_relative}/{name}")
+                };
+                match entry.file_type() {
+                    FileType::Dir => {
+                        let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
                             scan.record_failure(
                                 &raw_child,
-                                "directory listing did not report the file size",
+                                "directory name is not usable on the local filesystem",
                             );
                             continue;
+                        };
+                        match scan.push_dir(&relative) {
+                            Ok(true) => {
+                                scan.raw_dirs.push(raw_child.clone());
+                                pending.push_back((
+                                    format!("{dir_remote}/{name}"),
+                                    relative,
+                                    raw_child,
+                                ));
+                            }
+                            Ok(false) => {}
+                            Err(capacity) => return Err(capacity.to_string()),
                         }
-                    };
-                    if let Err(capacity) = scan.push_file(relative, remote_child, size) {
-                        return Err(capacity.to_string());
                     }
+                    FileType::File => {
+                        let Some(relative) = sftp_tree::sanitize_relative(&child_relative) else {
+                            scan.record_failure(
+                                &raw_child,
+                                "file name is not usable on the local filesystem",
+                            );
+                            continue;
+                        };
+                        let remote_child = format!("{dir_remote}/{name}");
+                        let size = match entry.metadata().size {
+                            Some(size) => size,
+                            None => {
+                                scan.record_failure(
+                                    &raw_child,
+                                    "directory listing did not report the file size",
+                                );
+                                continue;
+                            }
+                        };
+                        if let Err(capacity) = scan.push_file(relative, remote_child, size) {
+                            return Err(capacity.to_string());
+                        }
+                    }
+                    _ => scan.skip(),
                 }
-                _ => scan.skip(),
             }
         }
     }
@@ -365,9 +391,27 @@ pub(super) fn discard_tree_current(tree: &mut TreeDownloadState) {
     tree.current_offset = 0;
 }
 
-/// Completes the in-flight tree file: the staging `.part` is flushed and
-/// renamed into place. Failures are recorded and the file simply vanishes
-/// from the local tree (no partial bytes) while the walk continues.
+/// Completes the in-flight tree file. A staged (compressed) tree file is
+/// already in place, so it only counts; a streamed one is renamed from its
+/// `.part`.
+pub(super) async fn finish_tree_file(
+    runtime: &SshRuntime,
+    tree: &mut TreeDownloadState,
+    staged: bool,
+) {
+    if staged {
+        if tree.current.take().is_some() {
+            tree.files_done += 1;
+        }
+        tree.current_offset = 0;
+        return;
+    }
+    finalize_tree_current(runtime, tree).await;
+}
+
+/// The streamed case: the staging `.part` is flushed and renamed into place.
+/// Failures are recorded and the file simply vanishes from the local tree
+/// (no partial bytes) while the walk continues.
 pub(super) async fn finalize_tree_current(runtime: &SshRuntime, tree: &mut TreeDownloadState) {
     if let Some(sink) = tree.sink.take() {
         if let Some(file) = tree.current.clone() {

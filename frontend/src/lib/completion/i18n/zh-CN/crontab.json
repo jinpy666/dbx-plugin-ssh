@@ -1,0 +1,6 @@
+{
+  "-e": "编辑当前 crontab",
+  "-l": "显示当前 crontab",
+  "-r": "删除当前 crontab",
+  "-u": "指定要操作其 crontab 的用户名"
+}

@@ -31,6 +31,7 @@ function setup(rows: MonitorConnectionRow[]) {
   const group: MonitorGroupView = { id: "g", name: "Group", rows };
   const toggleWatch = vi.fn(async (_connectionId: string, _on: boolean) => {});
   const openTerminal = vi.fn((_row: MonitorConnectionRow) => {});
+  const openSplitGroup = vi.fn((_main: MonitorConnectionRow, _rest: MonitorConnectionRow[]) => {});
   const actions = useMonitorBulkActions({
     connections,
     snapshots,
@@ -43,11 +44,12 @@ function setup(rows: MonitorConnectionRow[]) {
     stateOf: () => "live",
     toggleWatch,
     openTerminal,
+    openSplitGroup,
     t,
     healthFor: () => ({ level: "ok", reasons: [], cpuPct: null, memPct: null, diskPct: null }),
     terminalConfirmThreshold: 2,
   });
-  return { actions, toggleWatch, openTerminal, privacy };
+  return { actions, toggleWatch, openTerminal, openSplitGroup, privacy };
 }
 
 describe("useMonitorBulkActions", () => {
@@ -97,5 +99,52 @@ describe("useMonitorBulkActions", () => {
     actions.selectAllVisible();
     actions.requestBulkTerminals();
     expect(openTerminal.mock.calls.map((call) => call[0].id)).toEqual(["a"]);
+  });
+
+  it("tells the user how many disconnected hosts were skipped when opening terminals", () => {
+    const { actions, openTerminal } = setup([row("a"), row("b", false)]);
+    actions.selectAllVisible();
+    actions.requestBulkTerminals();
+    expect(openTerminal).toHaveBeenCalledTimes(1);
+    expect(actions.bulkNotice.value).toBe('monitor.bulkTerminalsSkipped:{"count":1}');
+  });
+
+  it("gives feedback instead of silence when no selected host is connected", () => {
+    const { actions, openTerminal } = setup([row("a", false), row("b", false)]);
+    actions.selectAllVisible();
+    actions.requestBulkTerminals();
+    expect(openTerminal).not.toHaveBeenCalled();
+    expect(actions.bulkNotice.value).toBe('monitor.bulkTerminalsSkipped:{"count":2}');
+  });
+
+  // #327 多选分屏打开
+  it("opens the selection as one split group with a connected host as the main pane", () => {
+    const { actions, openSplitGroup, openTerminal } = setup([row("a", false), row("b"), row("c")]);
+    actions.selectAllVisible();
+    actions.requestSplitGroup();
+    expect(openTerminal).not.toHaveBeenCalled();
+    expect(openSplitGroup).toHaveBeenCalledTimes(1);
+    const [main, rest] = openSplitGroup.mock.calls[0];
+    expect(main.id).toBe("b");
+    expect(rest.map((entry) => entry.id)).toEqual(["c", "a"]);
+    expect(actions.bulkNotice.value).toContain("monitor.bulkSplitOpening");
+  });
+
+  it("refuses more than 20 hosts with an explicit message and opens nothing", () => {
+    const rows = Array.from({ length: 23 }, (_, i) => row(`h${i}`));
+    const { actions, openSplitGroup } = setup(rows);
+    actions.selectAllVisible();
+    actions.requestSplitGroup();
+    expect(openSplitGroup).not.toHaveBeenCalled();
+    expect(actions.bulkNotice.value).toBe('monitor.bulkSplitLimit:{"max":20,"count":23,"over":3}');
+  });
+
+  it("accepts exactly 20 hosts", () => {
+    const rows = Array.from({ length: 20 }, (_, i) => row(`h${i}`));
+    const { actions, openSplitGroup } = setup(rows);
+    actions.selectAllVisible();
+    actions.requestSplitGroup();
+    expect(openSplitGroup).toHaveBeenCalledTimes(1);
+    expect(openSplitGroup.mock.calls[0][1]).toHaveLength(19);
   });
 });

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/wc.ts
+//#region fig-autocomplete/src/wc.ts
 var completionSpec = {
 	name: "wc",
 	description: "World, line, character, and byte count",

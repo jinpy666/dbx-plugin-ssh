@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/make.ts
+//#region fig-autocomplete/src/make.ts
 var listTargets = { custom: async (tokens, executeShellCommand) => {
 	const { stdout } = await executeShellCommand({
 		command: "bash",

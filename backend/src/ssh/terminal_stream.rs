@@ -5,6 +5,11 @@ pub(super) const REMOTE_SHELL_DETECTION_TIMEOUT: Duration = Duration::from_secs(
 /// 让「横幅分片之间的毫秒级间隔、流式输出」都不被误判，而真提示符在下一跳
 /// 就会命中（用户感知上仍是即时安装）。
 pub(super) const PROMPT_TAIL_SETTLE: Duration = Duration::from_millis(150);
+/// #326：尾巴形似「真提示符」（以 `$ ` `# ` `% ` `> ` `❯ ` 收尾，忽略其后的
+/// 终端控制序列）时的静默窗口。banner 被 SSH 拆包恰好停在这类字符上的概率
+/// 极低，而这一档能把首屏提示符的固定等待从 150ms 压到 40ms；花哨提示符
+/// （powerline 字形等）识别不了，仍走 [`PROMPT_TAIL_SETTLE`]。
+pub(super) const PROMPT_TAIL_SETTLE_FAST: Duration = Duration::from_millis(40);
 /// #287：未换行尾巴的长度上限。提示符远短于此；只有横幅长行被 SSH 拆包时
 /// 才会出现更长的尾巴，那不算就绪。
 pub(super) const PROMPT_TAIL_LIMIT: usize = 512;
@@ -243,6 +248,102 @@ pub(super) fn session_disconnected_event(
 /// [`strip_trailing_prompt`].
 pub(super) fn ends_with_prompt_tail(output: &[u8]) -> bool {
     !output.is_empty() && !output.ends_with(b"\n") && !output.ends_with(b"\r")
+}
+
+/// #326：按尾巴形状选择静默窗口：形似提示符用 [`PROMPT_TAIL_SETTLE_FAST`]，
+/// 否则 [`PROMPT_TAIL_SETTLE`]。
+pub(super) fn prompt_settle_for(output: &[u8]) -> Duration {
+    if tail_looks_like_prompt(output) {
+        PROMPT_TAIL_SETTLE_FAST
+    } else {
+        PROMPT_TAIL_SETTLE
+    }
+}
+
+/// 未换行尾巴去掉终端控制序列（CSI / OSC / 两字节 ESC）后是否以常见提示符
+/// 结束符加空格收尾。只看最后一行的末尾 256 字节。
+pub(super) fn tail_looks_like_prompt(output: &[u8]) -> bool {
+    if !ends_with_prompt_tail(output) {
+        return false;
+    }
+    let line_start = output
+        .iter()
+        .rposition(|byte| matches!(byte, b'\n' | b'\r'))
+        .map_or(0, |index| index + 1);
+    let window_start = line_start.max(output.len().saturating_sub(256));
+    let tail = &output[window_start..];
+    let mut visible: Vec<u8> = Vec::with_capacity(tail.len());
+    let mut index = 0;
+    while index < tail.len() {
+        if tail[index] != 0x1b {
+            visible.push(tail[index]);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        match tail.get(index) {
+            // CSI：参数/中间字节后跟一个 0x40..=0x7e 终止字节。
+            Some(b'[') => {
+                index += 1;
+                while index < tail.len() && !(0x40..=0x7e).contains(&tail[index]) {
+                    index += 1;
+                }
+                index += 1;
+            }
+            // OSC：以 BEL 或 ST（ESC \）终止。
+            Some(b']') => {
+                index += 1;
+                while index < tail.len() {
+                    if tail[index] == 0x07 {
+                        index += 1;
+                        break;
+                    }
+                    if tail[index] == 0x1b && tail.get(index + 1) == Some(&b'\\') {
+                        index += 2;
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            // ESC ( B 之类的字符集选择：三字节。
+            Some(b'(' | b')') => index += 2,
+            // ESC = / ESC > 等两字节序列。
+            Some(_) => index += 1,
+            None => {}
+        }
+    }
+    const TERMINATORS: [&[u8]; 5] = [b"$ ", b"# ", b"% ", b"> ", "\u{276f} ".as_bytes()];
+    TERMINATORS.iter().any(|suffix| visible.ends_with(suffix))
+}
+
+/// #326：何时该醒来检查「提示符尾巴已静默」。仅当「若已静默则会 flush」成立时
+/// 才返回时刻，避免条件不满足时已过期的 deadline 让 select 空转。
+pub(super) fn prompt_settle_deadline(
+    pending: Option<RemoteShell>,
+    buffer: Option<&[u8]>,
+    since: Option<Instant>,
+) -> Option<Instant> {
+    match (pending, buffer, since) {
+        (Some(shell), Some(buffer), Some(at))
+            if should_flush_pending_hook(Some(shell), buffer, true) =>
+        {
+            Some(at + prompt_settle_for(buffer))
+        }
+        _ => None,
+    }
+}
+
+/// 尾巴自 `since` 起是否已静默满对应窗口。
+pub(super) fn prompt_tail_settled(since: Option<Instant>, buffer: Option<&[u8]>) -> bool {
+    since.is_some_and(|at| at.elapsed() >= buffer.map_or(PROMPT_TAIL_SETTLE, prompt_settle_for))
+}
+
+/// 睡到 `deadline`；`None` 永不醒（select 里的可选闹钟）。
+pub(super) async fn wake_at(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending::<()>().await,
+    }
 }
 
 /// #287: decides whether the deferred shell-integration hook may be written

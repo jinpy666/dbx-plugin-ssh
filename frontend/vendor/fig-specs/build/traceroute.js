@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/traceroute.ts
+//#region fig-autocomplete/src/traceroute.ts
 var completionSpec = {
 	name: "traceroute",
 	description: "Print the route packets take to network host",

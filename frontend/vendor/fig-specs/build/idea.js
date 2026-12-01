@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/idea.ts
+//#region fig-autocomplete/src/idea.ts
 var generateInteliJCompletionSpec = (name, editorName) => {
 	return {
 		name,

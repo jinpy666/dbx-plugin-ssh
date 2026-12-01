@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-web3-frontend.ts
+//#region fig-autocomplete/src/create-web3-frontend.ts
 var completionSpec = {
 	name: "create-web3-frontend",
 	description: "Quickly create a Next.js project with wagmi and TailwindCSS ready to go",

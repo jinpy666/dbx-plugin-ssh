@@ -31,6 +31,7 @@ import { useMonitorBulkActions } from "../composables/useMonitorBulkActions";
 import { useMonitorTransferPanel } from "../composables/useMonitorTransferPanel";
 import { useMonitorBulkCommand } from "../composables/useMonitorBulkCommand";
 import { monitorHealth, type MonitorHealth } from "../lib/monitorHealth";
+import { useMonitorLatency } from "../composables/useMonitorLatency";
 
 defineProps<{ context: Record<string, unknown> }>();
 
@@ -66,6 +67,7 @@ const {
   toggleWatch,
   retry,
   openTerminal,
+  openSplitGroup,
 } = useMonitorPanel({ api: window.dbxPlugin, storage: pluginStore });
 
 // 阈值偏好（V2 §12.3）：只驱动卡片色点/对比表/issues 过滤。
@@ -77,6 +79,8 @@ function healthFor(connectionId: string): MonitorHealth {
   const state = task?.state ?? snapshots.value[connectionId]?.state ?? "";
   return monitorHealth(state, snapshots.value[connectionId], thresholds.value);
 }
+
+const { latencyRowFor } = useMonitorLatency(connections); // 复用既有探测，不新增轮询
 
 /** 工具栏摘要：等级 ≠ ok 的主机数（与 issues 过滤同一口径）。 */
 const issueCount = computed(() => connections.value.filter((row) => healthFor(row.id).level !== "ok").length);
@@ -130,22 +134,12 @@ const {
   openTerminalFromCompare,
   locateCard,
   bulkWatch,
-  requestBulkTerminals,
+  requestBulkTerminals, requestSplitGroup,
   confirmBulkTerminals,
   dispose: disposeBulkActions,
 } = useMonitorBulkActions({
-  connections,
-  snapshots,
-  tasks,
-  privacy,
-  thresholds,
-  visibleGroups,
-  cardEntries,
-  stateOf,
-  toggleWatch,
-  openTerminal,
-  t,
-  healthFor,
+  connections, snapshots, tasks, privacy, thresholds, visibleGroups, cardEntries,
+  stateOf, toggleWatch, openTerminal, openSplitGroup, t, healthFor,
 });
 
 // —— 跨主机互传（V2 §13）：编排在 useMonitorTransferPanel ——
@@ -233,7 +227,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
       <h1 class="monitor-title">{{ t("monitor.title") }}</h1>
       <!-- 服务器计数摘要：列表来源就绪后的直观规模感（列表空时不显示） -->
       <span v-if="connections.length" class="monitor-summary" data-testid="monitor-summary">
-        {{ connections.length }} · {{ tasks.filter((task: { state: string }) => task.state === "live").length }} live
+        {{ t("monitor.summary", { total: connections.length, live: tasks.filter((task: { state: string }) => task.state === "live").length }) }}
       </span>
       <button type="button" class="monitor-icon-btn" :aria-label="t('monitor.refresh')" :title="t('monitor.refresh')" data-testid="monitor-refresh" @click="() => refresh()">
         <RefreshCw :size="14" aria-hidden="true" />
@@ -320,6 +314,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
       @watch-on="bulkWatch(true)"
       @watch-off="bulkWatch(false)"
       @open-terminals="requestBulkTerminals"
+      @open-split="requestSplitGroup"
       @compare="openCompare"
       @send-to-host="openTransferDialog(selectedRows[0]?.id)"
       @bulk-exec="openBulkExec"
@@ -425,6 +420,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
             :t="t"
             :selected="isSelected(entry.row.id)"
             :health="healthFor(entry.row.id)"
+            :latency="latencyRowFor(entry.row.id)"
             @toggle-watch="(connectionId, on) => toggleWatch(connectionId, on)"
             @open-terminal="(row) => openTerminal(row)"
             @retry="(connectionId) => retry(connectionId)"

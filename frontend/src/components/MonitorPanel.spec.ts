@@ -32,7 +32,7 @@ function snapshot(state: MonitorSnapshot["state"], history: MonitorHistoryEntry[
   return { state, live: state === "live" ? samples[samples.length - 1] ?? null : null, history, details };
 }
 
-function fakeApi(options: { rows?: Row[]; samples?: Record<string, MonitorSnapshot> } = {}) {
+function fakeApi(options: { rows?: Row[]; samples?: Record<string, MonitorSnapshot>; latency?: Record<string, { state: string; rttMs: number | null }> } = {}) {
   const invokeCalls: string[] = [];
   const terminals: Array<{ contributionId: string; context: Row; options: Row }> = [];
   const api = {
@@ -43,6 +43,10 @@ function fakeApi(options: { rows?: Row[]; samples?: Record<string, MonitorSnapsh
         return { tasks: Object.keys(options.samples ?? {}).map((connectionId) => ({ connectionId, state: options.samples![connectionId].state, since: 1 })) };
       }
       if (method === "monitor/snapshot") return { samples: options.samples ?? {} };
+      if (method === "ssh/latency/probe") {
+        const ids = ((params as { connectionIds?: string[] } | undefined)?.connectionIds ?? []);
+        return { results: ids.map((id) => ({ connectionId: id, ...(options.latency?.[id] ?? { state: "noTransport", rttMs: null }) })) };
+      }
       if (method === "monitor/start") return { state: "connecting", since: 1 };
       if (method === "monitor/stop") return { state: "stopped" };
       return {};
@@ -60,7 +64,7 @@ function fakeApi(options: { rows?: Row[]; samples?: Record<string, MonitorSnapsh
   return { api, invokeCalls, terminals };
 }
 
-async function mountPanel(options: { rows?: Row[]; samples?: Record<string, MonitorSnapshot> } = {}): Promise<{ wrapper: VueWrapper; invokeCalls: string[]; terminals: Array<{ contributionId: string; context: Row; options: Row }> }> {
+async function mountPanel(options: { rows?: Row[]; samples?: Record<string, MonitorSnapshot>; latency?: Record<string, { state: string; rttMs: number | null }> } = {}): Promise<{ wrapper: VueWrapper; invokeCalls: string[]; terminals: Array<{ contributionId: string; context: Row; options: Row }> }> {
   const ctx = fakeApi(options);
   vi.stubGlobal("dbxPlugin", ctx.api);
   const wrapper = mount(MonitorPanel, { props: { context: {} } });
@@ -180,6 +184,29 @@ describe("MonitorPanel", () => {
         options: { forceNew: true, target: "tab" },
       },
     ]);
+    mounted.wrapper.unmount();
+  });
+
+  it("shows connection latency on the card meta row and falls back to the em dash (#327 leftover)", async () => {
+    const mounted = await mountPanel({
+      rows: [connectionRow("c1"), connectionRow("c2")],
+      samples: { c1: snapshot("live", [sample(10)]), c2: snapshot("live", [sample(10)]) },
+      latency: { c1: { state: "ok", rttMs: 12 } },
+    });
+    const meta = (id: string) => mounted.wrapper.find(`article[data-connection-id='${id}'] .monitor-card-meta`);
+    // 第二行承载：状态徽标 + 健康点 + 延迟徽标；头部第一行不再有徽标
+    expect(meta("c1").find(".monitor-badge").exists()).toBe(true);
+    expect(mounted.wrapper.find("article[data-connection-id='c1'] .monitor-card-head .monitor-badge").exists()).toBe(false);
+    expect(meta("c1").find(".latency-badge").text()).toBe("12 ms");
+    expect(meta("c1").find(".latency-badge").classes()).toContain("latency-good");
+    // 无 transport / 未探测 → 「—」，且不带档位色
+    expect(meta("c2").find(".latency-badge").text()).toBe("—");
+    expect(meta("c2").find(".latency-badge").classes()).toContain("latency-none");
+    // 探测走面板唯一轮询器：一条 ssh/latency/probe，携带全部连接 id
+    const probes = mounted.invokeCalls.filter((call) => call.startsWith("ssh/latency/probe:"));
+    expect(probes.length).toBeGreaterThanOrEqual(1);
+    expect(probes[0]).toContain("c1");
+    expect(probes[0]).toContain("c2");
     mounted.wrapper.unmount();
   });
 

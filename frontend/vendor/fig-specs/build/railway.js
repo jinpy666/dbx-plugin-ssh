@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/railway.ts
+//#region fig-autocomplete/src/railway.ts
 var completionSpec = {
 	name: "railway",
 	description: "CLI for managing Railway Apps",

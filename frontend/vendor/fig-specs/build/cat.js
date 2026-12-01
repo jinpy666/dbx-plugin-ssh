@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cat.ts
+//#region fig-autocomplete/src/cat.ts
 var completionSpec = {
 	name: "cat",
 	description: "Concatenate and print files",

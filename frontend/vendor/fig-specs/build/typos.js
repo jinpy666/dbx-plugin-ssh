@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/typos.ts
+//#region fig-autocomplete/src/typos.ts
 var completionSpec = {
 	name: "typos",
 	description: "Source code spelling correction",

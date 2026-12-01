@@ -480,6 +480,30 @@ export function useMonitorPanel(deps: { api: MonitorApi; storage: KvBacking; tim
     );
   }
 
+  /** #327 多选分屏打开：一个工作台 tab（main 为主窗格）+ rest 并入同一窗格组。
+   * 额外连接经 `context.plugin.splitConnections` 传给工作台（App 在主连接就绪后
+   * 消费一次，见 useSplitPanes.openConnectionPanes）；plugin 是插件私有载荷槽，
+   * 宿主不解释。 */
+  function openSplitGroup(main: MonitorConnectionRow, rest: MonitorConnectionRow[]) {
+    void api.openWorkbench?.(
+      "io.dbx.ssh.workbench",
+      {
+        connectionId: main.id,
+        providerId: main.providerId,
+        connectionType: main.connectionType,
+        connection: { id: main.id, name: main.name, readOnly: main.readOnly === true },
+        plugin: {
+          splitConnections: rest.map((row) => ({
+            id: row.id,
+            name: row.name,
+            connected: row.connected === true || row.isConnected === true,
+          })),
+        },
+      },
+      { forceNew: true, target: "tab" },
+    );
+  }
+
   // —— 生命周期 ——
 
   async function start() {
@@ -531,5 +555,6 @@ export function useMonitorPanel(deps: { api: MonitorApi; storage: KvBacking; tim
     toggleWatch,
     retry,
     openTerminal,
+    openSplitGroup,
   };
 }

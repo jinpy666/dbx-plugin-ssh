@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ampx.ts
+//#region fig-autocomplete/src/ampx.ts
 var completionSpec = {
 	name: "ampx",
 	description: "CLI for Amplify Gen 2",
