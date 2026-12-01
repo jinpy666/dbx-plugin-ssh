@@ -32,6 +32,11 @@ use crate::exec::shell_quote;
 
 /// 公共前导：临时目录、陷阱、心跳与监工。调用方已设置 `A D Z I`。
 ///
+/// 等 tar 退出看的是 tar 进程本身（`kill -0`），**不是** `$T/code`：写 code 的监工
+/// 子 shell 可能先于 tar 被信号带走（macOS sshd 在客户端断开时会把 HUP 发给整个
+/// 会话进程组，子 shell 默认处置即死，永远不会写 code——旧写法会白等满 10 s 才走
+/// kill -9，实测 smoke 里清理比 12 s 观察窗口还慢）。
+///
 /// 读 pid/退出码一律用 `read` 内建而非 `$(cat …)`：管道断开后失败的 `echo`
 /// 会把那行心跳留在 bash 的 stdio 缓冲里，随后 fork 的命令替换子进程会把它
 /// 当输出刷出来，污染 `$(…)` 的结果（pid 变成 `123\nP -`，kill 失败、远端
@@ -50,8 +55,8 @@ rm -rf "$T";
 stop() {
 if [ -s "$T/pid" ]; then read -r PD <"$T/pid"; kill "$PD" 2>/dev/null; kill -CONT "$PD" 2>/dev/null; fi;
 W=0;
-while [ ! -f "$T/code" ] && [ "$W" -lt 100 ]; do nap; W=$((W+U)); done;
-if [ ! -f "$T/code" ] && [ -n "$PD" ]; then kill -9 "$PD" 2>/dev/null; sleep 1; fi;
+while [ -n "$PD" ] && kill -0 "$PD" 2>/dev/null && [ "$W" -lt 100 ]; do nap; W=$((W+U)); done;
+if [ -n "$PD" ] && kill -0 "$PD" 2>/dev/null; then kill -9 "$PD" 2>/dev/null; sleep 1; fi;
 };
 abort() {
 trap - PIPE HUP INT TERM;

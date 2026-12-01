@@ -18,6 +18,8 @@ What it proves (docs/PERF_SFTP_TRANSFER.zh-CN.md §8):
   cancel      user cancel mid-extract => tar killed, staging gone, archive kept
   netcut      connection killed mid-extract => remote self-cleans; retry works
   longslow    >120 s progressing extraction (the old fixed limit) completes
+  sudo        sftp/extract with sudo:true (pipe + PTY): staging, cancel, stall
+  gz          .tar.gz archive: byte-position progress through gzip, cancel reaps tar+gzip
 
 Usage (see the doc for the container recipe):
     DBX_PLUGIN_SIDECAR=.target/release/dbx-plugin-ssh \
@@ -401,7 +403,9 @@ def install_slow_tar(container: str, rate: str) -> None:
     script = f"""#!/bin/bash
 REAL=$(cat /usr/local/share/real-tar)
 case "$1" in
-  -x*) exec -a tar "$REAL" "$@" < <(pv -q -L {rate}) ;;
+  # new sidecar: archive arrives on stdin (shared fd); old sidecar: `tar -xf FILE` — throttle both.
+  -x*) if [ "$2" = "-" ]; then exec -a tar "$REAL" "$@" < <(pv -q -L {rate})
+       else F="$2"; shift 2; exec -a tar "$REAL" -xf - "$@" < <(pv -q -L {rate} "$F"); fi ;;
   *) exec -a tar "$REAL" "$@" ;;
 esac
 """
@@ -461,12 +465,13 @@ def freeze_tar(container: str, signal_name: str) -> None:
 class Throttled:
     """Context manager: install the pv-throttled tar for the duration of a case."""
 
-    def __init__(self, env: "Env") -> None:
+    def __init__(self, env: "Env", case: str = "") -> None:
         self.env = env
+        self.case = case
 
     def __enter__(self) -> None:
         if self.env.expect != "bsd":
-            install_slow_tar(self.env.container, self.env.args.mid_rate)
+            install_slow_tar(self.env.container, self.env.args.big_rate if self.case == "big" else self.env.args.mid_rate)
 
     def __exit__(self, *exc) -> None:
         if self.env.expect != "bsd":
@@ -724,13 +729,59 @@ def case_sudo(env: "Env") -> None:
     dx(c, f"rm -rf {root}")
 
 
+def case_gz(env: "Env") -> None:
+    """A gzip-compressed archive: byte-position progress works through gzip (shared fd), cancel reaps tar + gzip."""
+    session, report, c = env.session, env.report, env.container
+    path, hashes = prepare_big(env, f"mid-{env.args.mid_gib}", env.args.mid_gib)
+    gz = DATA_DIR / f"mid-{env.args.mid_gib}.tar.gz"
+    if not gz.exists():
+        subprocess.run(f"gzip -1 -c {path} > {gz}", shell=True, check=True)
+    size = gz.stat().st_size
+    dest = f"{REMOTE_ROOT}/gz-out"
+    dx(c, f"rm -rf {dest} {REMOTE_ROOT}/gz.tar.gz && mkdir -p {REMOTE_ROOT} && {CHOWN} {REMOTE_ROOT}")
+    session.upload_file(gz, f"{REMOTE_ROOT}/gz.tar.gz")
+    progress: list[dict] = []
+    started = time.monotonic()
+    result = session.request("sftp/extract", {"archivePath": f"{REMOTE_ROOT}/gz.tar.gz", "destinationPath": dest, "overwrite": True,
+                                              "archiveSize": size, "execId": "gz-1"}, timeout=3600,
+                             on_event=lambda m: progress.append(m["params"]) if m.get("method") == "sftp/extract/progress" else None)
+    took = time.monotonic() - started
+    done = [p["doneBytes"] for p in progress if p.get("doneBytes") is not None]
+    report.check("gz: progress heartbeats arrived", len(done) >= 3, f"{len(done)} events")
+    report.check("gz: progress monotonic and reaches the compressed size", all(a <= b for a, b in zip(done, done[1:])) and bool(done) and done[-1] >= size * 0.99, f"{done[-1] if done else None}/{size}")
+    remote = remote_hashes(c, dest)
+    bad = [name for name, digest in hashes.items() if remote.get(name) != digest]
+    report.check("gz: all bytes identical (SHA-256)", result.get("success") is True and not bad, f"{len(hashes)} files, {len(bad)} bad")
+    print(f"BENCH tar-extract-gz target={env.name} gz_mib={size / 1048576:.0f} extract_s={took:.1f} heartbeats={len(done)}")
+    # cancel mid-way: neither tar nor its gzip child may survive
+    dest_c = f"{REMOTE_ROOT}/gz-cancel"
+    fired = threading.Event()
+
+    def on_event(message: dict):
+        if message.get("method") == "sftp/extract/progress" and message["params"].get("phase") == "extracting" and not fired.is_set():
+            if (message["params"].get("doneBytes") or 0) > size * 0.10:
+                fired.set()
+                return {"method": "ssh/exec/cancel", "params": {"execId": "gz-c"}}
+        return None
+    try:
+        session.request("sftp/extract", {"archivePath": f"{REMOTE_ROOT}/gz.tar.gz", "destinationPath": dest_c, "overwrite": True,
+                                         "archiveSize": size, "execId": "gz-c"}, timeout=300, on_event=on_event)
+        report.check("gz: cancel", False, "extract unexpectedly succeeded")
+    except SidecarError as error:
+        report.check("gz: cancelled mid-extract", "cancelled" in str(error), str(error)[:80])
+    state = wait_clean(c, dest_c)
+    gzip_left = dx(c, "ps -o pid,args | grep -E '[g]zip' || true")
+    report.check("gz: tar + gzip reaped, staging + temp removed", not any(state.values()) and not gzip_left, f"{state} gzip={gzip_left!r}")
+    report.check("gz: nothing in the destination", dx(c, f"ls -A {dest_c} 2>/dev/null") == "")
+
+
 # Cases that need an extraction slow enough to interrupt (heartbeats are ~2 s apart).
-THROTTLED_CASES = {"stall", "cancel", "netcut", "sudo"}
+THROTTLED_CASES = {"stall", "cancel", "netcut", "sudo", "big", "gz"}
 
 CASES = {
     "probe": case_probe, "roundtrip": case_roundtrip, "merge": case_merge, "safety": case_safety,
     "big": case_big, "slow": case_slow, "stall": case_stall, "cancel": case_cancel,
-    "netcut": case_netcut, "longslow": case_longslow, "sudo": case_sudo,
+    "netcut": case_netcut, "longslow": case_longslow, "sudo": case_sudo, "gz": case_gz,
 }
 
 
@@ -785,6 +836,7 @@ def main() -> None:
     parser.add_argument("--local-root", default="/tmp/tar-lane-robust/remote", help="remote root when the target container is 'local' (macOS sshd)")
     parser.add_argument("--big-gib", type=float, default=1.5)
     parser.add_argument("--mid-gib", type=float, default=0.6)
+    parser.add_argument("--big-rate", default="100m", help="pv rate limit for the big case (tar read throughput; real disk is far faster)")
     parser.add_argument("--mid-rate", default="30m", help="pv rate limit for the stall/cancel/netcut/sudo cases (tar read throughput)")
     args = parser.parse_args()
     report = Report()
@@ -804,7 +856,7 @@ def main() -> None:
                     continue
                 print(f"  -- {case}", flush=True)
                 if case in THROTTLED_CASES:
-                    with Throttled(env):
+                    with Throttled(env, case):
                         CASES[case](env)
                 else:
                     CASES[case](env)

@@ -617,18 +617,19 @@ fn failed_extraction_leaves_no_half_unpacked_folder() {
 }
 
 /// 假 tar：记录 pid 后卡住（或自我暂停），模拟慢盘/挂死的服务器。
-fn fake_tar_dir(sandbox: &Sandbox, stop_self: bool) -> PathBuf {
+fn fake_tar_dir(sandbox: &Sandbox, stop_self: bool, kill_parent: bool) -> PathBuf {
     let bin = sandbox.path("bin");
     fs::create_dir_all(&bin).unwrap();
     let pid_file = sandbox.path("fake-tar.pid");
+    let kill_parent = if kill_parent { "kill -9 $PPID\n" } else { "" };
     let body = if stop_self {
         format!(
-            "#!/bin/sh\necho $$ >{}\nkill -STOP $$\nsleep 300\n",
+            "#!/bin/sh\necho $$ >{}\n{kill_parent}kill -STOP $$\nsleep 300\n",
             pid_file.display()
         )
     } else {
         format!(
-            "#!/bin/sh\necho $$ >{}\nexec sleep 300\n",
+            "#!/bin/sh\necho $$ >{}\n{kill_parent}exec sleep 300\n",
             pid_file.display()
         )
     };
@@ -680,9 +681,15 @@ impl Drop for ProcessGuard {
 }
 
 fn abort_scenario(shell: &str, stop_self: bool) {
+    abort_scenario_with(shell, stop_self, false);
+}
+
+/// `kill_parent`：假 tar 起来就把监工子 shell（它的父进程）KILL 掉——复现 macOS sshd
+/// 断开时整组收 HUP、写 code 的子 shell 先死的情形；脚本不得因此白等 10 s。
+fn abort_scenario_with(shell: &str, stop_self: bool, kill_parent: bool) {
     let sandbox = Sandbox::new();
     let archive = make_tar(&sandbox, "pack.tar", &[("top/a.txt", "A")]);
-    let bin = fake_tar_dir(&sandbox, stop_self);
+    let bin = fake_tar_dir(&sandbox, stop_self, kill_parent);
     let command = build_extract_command(
         archive.to_str().unwrap(),
         sandbox.dest().to_str().unwrap(),
@@ -744,6 +751,12 @@ fn abort_scenario(shell: &str, stop_self: bool) {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(!status.success(), "abort 路径退出码非 0");
+    // 心跳 ≤2 s + 杀 tar 的几百 ms；旧的「等 $T/code」写法在子 shell 先死时要白等 10 s+。
+    assert!(
+        waited.elapsed() < Duration::from_secs(8),
+        "{shell}: abort 耗时 {:?}，不该等满 10 s",
+        waited.elapsed()
+    );
     assert!(
         !process_alive(pid),
         "{shell}: 远端 tar 必须被杀掉（stop_self={stop_self}）"
@@ -763,6 +776,13 @@ fn abort_scenario(shell: &str, stop_self: bool) {
 fn broken_pipe_kills_tar_and_removes_staging() {
     for shell in shells() {
         abort_scenario(shell, false);
+    }
+}
+
+#[test]
+fn broken_pipe_still_cleans_up_fast_when_the_supervisor_subshell_died_first() {
+    for shell in shells() {
+        abort_scenario_with(shell, false, true);
     }
 }
 
