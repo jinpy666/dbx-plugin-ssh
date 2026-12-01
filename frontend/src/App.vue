@@ -299,7 +299,8 @@ import { useConnectionInfo } from "./composables/useConnectionInfo";
 import { useConnectionLatencyView } from "./composables/useConnectionLatencyView";
 import ConnectionLatencyInfoRows from "./components/ConnectionLatencyInfoRows.vue";
 import { useSftpArchive } from "./composables/useSftpArchive";
-import { applyExtractProgress, cancelExtractJob, extractPercent, extractProgress } from "./composables/useExtractJob";
+import { applyExtractProgress, cancelExtractJob, extractProgress } from "./composables/useExtractJob";
+import ExtractProgressCard from "./components/ExtractProgressCard.vue";
 import { useSftpPathHistory } from "./composables/useSftpPathHistory";
 import { useSymlink } from "./composables/useSymlink";
 import { useZmodem } from "./composables/useZmodem";
@@ -10119,19 +10120,7 @@ function flagHintsSource(command: string): string {
         <PopoverContent class="popover transfer-popover" align="end" :side-offset="5">
             <h3>{{ t("transfers") }}</h3>
             <div v-if="!transferList.length && !folderUploadProgress && !extractProgress" class="empty compact">{{ t("noTransfers") }}</div>
-            <!-- 远端解包（整包车道 / 右键解压）：后端每 ~2 s 一次心跳，字节为已读归档位置；
-                 服务器无 /proc 时字节未知，只显示「进行中」。可取消——远端脚本杀 tar 并清暂存。 -->
-            <article v-if="extractProgress" class="transfer-card" data-testid="extract-progress-card">
-              <div class="transfer-title"><PackageOpen /><span>{{ t("folderArchive.extracting") }}</span><strong v-if="extractPercent(extractProgress) !== undefined">{{ extractPercent(extractProgress) }}%</strong></div>
-              <progress v-if="extractPercent(extractProgress) !== undefined" :value="extractPercent(extractProgress)" max="100" />
-              <progress v-else />
-              <div class="transfer-meta">
-                <span>{{ extractProgress.phase === "finalizing" ? t("folderArchive.phaseFinalizing") : extractProgress.phase === "extracting" ? t("folderArchive.phaseExtracting") : t("folderArchive.phaseListing") }}</span>
-                <span v-if="extractProgress.doneBytes !== undefined && extractProgress.totalBytes">{{ formatBytes(extractProgress.doneBytes) }} / {{ formatBytes(extractProgress.totalBytes) }}</span>
-                <span v-else>{{ t("folderArchive.running", { seconds: Math.floor(extractProgress.elapsedMs / 1000) }) }}</span>
-              </div>
-              <button class="icon-button" type="button" :title="t('cancel')" :aria-label="t('cancel')" @click="cancelExtractJob()"><X /></button>
-            </article>
+            <ExtractProgressCard v-if="extractProgress" :locale="locale" :progress="extractProgress" @cancel="cancelExtractJob()" />
             <!-- 文件夹批量上传（issue #78）：聚合进度卡——目录 X/Y · 文件 N/M · 字节。
                  逐文件的任务卡仍会正常出现在下方（uploadSource 注册 transferTasks）。 -->
             <article v-if="folderUploadProgress" class="transfer-card">
