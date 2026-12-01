@@ -54,6 +54,8 @@ import { computed, ref } from "vue";
 import { CheckCircle2, Loader2, PlusCircle, Send, SquareTerminal } from "@lucide/vue";
 import { sparklineSegments } from "../lib/metricsSparkline";
 import { formatHealthReasons, type MonitorHealth } from "../lib/monitorHealth";
+import type { LatencyRow } from "../lib/connectionLatency";
+import ConnectionLatencyBadge from "./ConnectionLatencyBadge.vue";
 import type { MonitorConnectionRow, MonitorSnapshot, MonitorState } from "../lib/monitorProtocol";
 
 const props = withDefaults(defineProps<{
@@ -71,11 +73,14 @@ const props = withDefaults(defineProps<{
   showSelect?: boolean;
   /** 阈值健康等级（§12.3）；ok 时不渲染色点。 */
   health?: MonitorHealth | null;
+  /** 连接延迟行（#328 复用同一 useConnectionLatency 探测）；缺省/失败显示「—」。 */
+  latency?: LatencyRow | null;
 }>(), {
   // Boolean prop 缺省会被 Vue 强转为 false；显式默认 true 才能让复选框默认出现。
   selected: false,
   showSelect: true,
   health: null,
+  latency: null,
 });
 
 const emit = defineEmits<{
@@ -162,16 +167,8 @@ function formatUptime(seconds: number): string {
         @click.stop="onSelect"
       />
       <strong class="monitor-card-name" :title="displayName">{{ displayName }}</strong>
-      <span v-if="badgeKey" class="monitor-badge" :data-state="state">{{ t(badgeKey) }}</span>
-      <span
-        v-if="health && health.level !== 'ok'"
-        class="monitor-health-dot"
-        :class="`is-${health.level}`"
-        :title="formatHealthReasons(health.reasons, t)"
-        :aria-label="health.level === 'critical' ? t('monitor.healthCritical') : t('monitor.healthWarn')"
-        data-testid="monitor-card-health"
-      ></span>
       <span class="monitor-card-spacer" aria-hidden="true"></span>
+      <!-- 状态徽标/健康点/延迟挪到第二行（头部一行放不下名称+徽标+3 按钮） -->
       <!-- 开关收敛为单一 icon-toggle：on=实色勾（title 承载移出文案），off=线框加号 -->
       <button
         type="button"
@@ -207,6 +204,20 @@ function formatUptime(seconds: number): string {
         <SquareTerminal :size="15" aria-hidden="true" />
       </button>
     </header>
+    <!-- 第二行：状态徽标 + 阈值健康点 + 连接延迟（#328 复用；无探测数据显示「—」） -->
+    <div class="monitor-card-meta">
+      <span v-if="badgeKey" class="monitor-badge" :data-state="state">{{ t(badgeKey) }}</span>
+      <span
+        v-if="health && health.level !== 'ok'"
+        class="monitor-health-dot"
+        :class="`is-${health.level}`"
+        :title="formatHealthReasons(health.reasons, t)"
+        :aria-label="health.level === 'critical' ? t('monitor.healthCritical') : t('monitor.healthWarn')"
+        data-testid="monitor-card-health"
+      ></span>
+      <ConnectionLatencyBadge :row="connected ? latency : null" :t="t" class="monitor-card-latency" />
+      <span class="monitor-card-spacer" aria-hidden="true"></span>
+    </div>
 
     <!-- 未连接：灰色占位替代 sparkline 区（开关在头部，说明落位） -->
     <div v-if="!connected" class="monitor-placeholder">
@@ -342,6 +353,17 @@ function formatUptime(seconds: number): string {
   align-items: center;
   gap: 0.4rem;
   min-width: 0;
+}
+/* 第二行：状态徽标 + 健康点 + 延迟（头部重排后徽标/延迟不再挤占名称行）。 */
+.monitor-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  margin-top: -0.25rem;
+}
+.monitor-card-latency {
+  flex: none;
 }
 .monitor-card-name {
   font-size: 0.8125rem;
