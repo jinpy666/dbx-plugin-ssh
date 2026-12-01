@@ -7,6 +7,7 @@
 // 运行期经 @vite-ignore 的动态 import 加载（scripts/ 在 vitest root 之外）。
 
 import { describe, expect, it } from "vitest";
+import snapshot from "../../../../vendor/fig-specs/snapshot.json";
 
 // frontend/src/lib/completion/i18n/ → 仓库根（上溯 5 级）。
 // 前端 tsconfig 无 @types/node（types: ["vite/client"]），node 内建模块仅在
@@ -19,6 +20,7 @@ interface CommandReport {
   bundled: boolean;
   total: number;
   translated: number;
+  missing: unknown[];
   invalid: { key: string; why: string }[];
 }
 
@@ -45,6 +47,32 @@ describe("zh-CN 译表与 vendored 语料一致性", () => {
       if (report.translated === 0) problems.push(`${command}: 译表未覆盖任何描述`);
       for (const invalid of report.invalid) {
         problems.push(`${command}: 键 "${invalid.key}" 失效 — ${invalid.why}`);
+      }
+    }
+    expect(problems, problems.join("\n")).toEqual([]);
+  });
+
+  // 运维优先名单（sync_fig_specs.mjs OPS_PRIORITY_SPECS，issue #263 A 路）：这些命令是为了
+  // 中文化才从体积贪心里「捞」进语料的，纳入即承诺有译表且覆盖率不低于下限；alias 包装
+  // （pip3）经 TABLE_ALIASES 复用目标命令译表，不单列。
+  it("运维优先名单内的命令均有译表且覆盖率 ≥ 95%", { timeout: 120_000 }, async () => {
+    const lib = await loadLib();
+    const snap = snapshot as { opsPriority?: string[]; aliasWrappers?: Record<string, string> };
+    const ops = snap.opsPriority ?? [];
+    expect(ops.length).toBeGreaterThan(0);
+    const aliases = new Set(Object.keys(snap.aliasWrappers ?? {}));
+    const tables = new Set(lib.listTables("zh-CN"));
+    const problems: string[] = [];
+    for (const command of ops) {
+      if (aliases.has(command)) continue;
+      if (!tables.has(command)) {
+        problems.push(`${command}: 缺少 zh-CN 译表`);
+        continue;
+      }
+      const report = await lib.commandReport("zh-CN", command);
+      const ratio = report.total === 0 ? 1 : report.translated / report.total;
+      if (ratio < 0.95) {
+        problems.push(`${command}: 覆盖率 ${(ratio * 100).toFixed(1)}% < 95%（缺 ${report.missing.length} 条）`);
       }
     }
     expect(problems, problems.join("\n")).toEqual([]);
