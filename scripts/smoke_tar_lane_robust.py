@@ -746,9 +746,17 @@ def case_gz(env: "Env") -> None:
                                               "archiveSize": size, "execId": "gz-1"}, timeout=3600,
                              on_event=lambda m: progress.append(m["params"]) if m.get("method") == "sftp/extract/progress" else None)
     took = time.monotonic() - started
-    done = [p["doneBytes"] for p in progress if p.get("doneBytes") is not None]
-    report.check("gz: progress heartbeats arrived", len(done) >= 3, f"{len(done)} events")
-    report.check("gz: progress monotonic and reaches the compressed size", all(a <= b for a, b in zip(done, done[1:])) and bool(done) and done[-1] >= size * 0.99, f"{done[-1] if done else None}/{size}")
+    # A gzip archive is read twice (listing validates every member, then extraction), so the byte
+    # position restarts at 0 when the phase changes: monotonic *per phase*, and the UI labels the phase.
+    by_phase: dict[str, list[int]] = {}
+    for p in progress:
+        if p.get("doneBytes") is not None:
+            by_phase.setdefault(p["phase"], []).append(p["doneBytes"])
+    done = by_phase.get("extracting", []) + by_phase.get("finalizing", [])  # last beat precedes the end by <= ~2 s
+    report.check("gz: progress heartbeats arrived", len(done) >= 3, f"{ {k: len(v) for k, v in by_phase.items()} } events")
+    report.check("gz: progress monotonic per phase; extraction reaches the compressed size",
+                 all(all(a <= b for a, b in zip(v, v[1:])) for v in by_phase.values()) and bool(done) and done[-1] >= size * 0.99,
+                 f"{done[-1] if done else None}/{size}")
     remote = remote_hashes(c, dest)
     bad = [name for name, digest in hashes.items() if remote.get(name) != digest]
     report.check("gz: all bytes identical (SHA-256)", result.get("success") is True and not bad, f"{len(hashes)} files, {len(bad)} bad")
