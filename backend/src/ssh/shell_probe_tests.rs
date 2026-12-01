@@ -453,3 +453,26 @@ async fn serial_switch_restores_the_old_probe_after_terminal_confirm_ordering() 
     );
     server.abort();
 }
+
+/// #108：是否发探测的判定真值表。「禁用自动键入」必须压住探测——否则堡垒机类
+/// 连接虽然不装 hook，仍会白开一个 exec 通道去探测 shell。
+#[test]
+fn shell_probe_is_skipped_when_auto_input_is_disabled() {
+    // 普通交互式 shell 会话：探测。
+    assert!(shell_probe::wants_shell_probe(None, "", false));
+    // 勾选「禁用自动键入」：不探测，即使是交互式 shell 会话。
+    assert!(!shell_probe::wants_shell_probe(None, "", true));
+    // spawn exec / 连接级 remote_command 本就替换 shell，无论开关如何都不探测。
+    assert!(!shell_probe::wants_shell_probe(
+        Some("tail -f log"),
+        "",
+        false
+    ));
+    assert!(!shell_probe::wants_shell_probe(None, "exec zsh", false));
+    assert!(!shell_probe::wants_shell_probe(
+        Some("tail -f log"),
+        "",
+        true
+    ));
+    assert!(!shell_probe::wants_shell_probe(None, "exec zsh", true));
+}

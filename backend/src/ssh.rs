@@ -95,7 +95,7 @@ use phase_clock::{mark_current, mark_once_current, PhaseClock};
 mod key_prefetch;
 use key_prefetch::{KeyPrefetch, PrefetchedKey};
 mod shell_probe;
-use shell_probe::open_terminal_channel_with_probe;
+use shell_probe::{open_terminal_channel_with_probe, wants_shell_probe};
 mod port_forward;
 mod probe;
 mod prompt;

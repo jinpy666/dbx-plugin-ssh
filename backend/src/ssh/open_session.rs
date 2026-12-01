@@ -124,8 +124,11 @@ impl SshRuntime {
             // #108：禁用自动键入的连接不探测 shell（探测结果只用于装 hook）。
             let (opened, probe) = open_terminal_channel_with_probe(
                 &handle,
-                !connection.disable_auto_input
-                    && interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command),
+                wants_shell_probe(
+                    spawn_exec.as_deref(),
+                    &connection.remote_command,
+                    connection.disable_auto_input,
+                ),
                 &phase_clock,
                 reused_transport,
             )

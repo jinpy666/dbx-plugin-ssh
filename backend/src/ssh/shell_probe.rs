@@ -66,6 +66,17 @@ impl Drop for ShellProbe {
     }
 }
 
+/// 是否要为这个会话探测远端 shell：仅「真正的交互式 shell 会话」且连接未勾选
+/// 「禁用自动键入」。探测结果只用于装 prompt hook，禁用自动键入的连接（堡垒机
+/// 等，#108）既不装 hook，也不应多发一个 exec 通道去探测。
+pub(super) fn wants_shell_probe(
+    spawn_exec: Option<&str>,
+    remote_command: &str,
+    disable_auto_input: bool,
+) -> bool {
+    !disable_auto_input && interactive_shell_session(spawn_exec, remote_command)
+}
+
 /// 打开终端 session channel；`probe` 为真时在终端 `CHANNEL_OPEN` 入队之后立刻起
 /// shell 探测。返回终端 channel 的打开结果与在途探测。
 ///
