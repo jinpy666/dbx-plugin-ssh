@@ -8,8 +8,13 @@
 //      不覆盖）经 vite JS API（rolldown，零新增依赖）打出
 //      frontend/vendor/autocomplete-engine/parser.js（单文件 browser-safe ESM）。
 //   3. 语料逐 spec 编译为 ESM（允许含函数：generator 声明/自定义代码保留），
-//      依预算（默认总量 5MB / 单 spec 500KB，env 可覆写）生成确定性 allowlist，
+//      依预算生成确定性 allowlist（优先级：MOST_USED_SPECS → 插件自有「运维优先
+//      名单」OPS_PRIORITY_SPECS → 体积升序贪心；通用预算 5040KiB + 运维预留 560KiB，
+//      单 spec 500KB，env 可覆写），
 //      写 frontend/vendor/fig-specs/{build/,spec-manifest.generated.ts,snapshot.json}。
+//      产物对环境不敏感：编译输出里的 `//#region <绝对/相对临时路径>` 注释会被
+//      规范化为 `//#region fig-autocomplete/src/<name>.ts`（否则不同机器/临时
+//      目录重跑会让全部 build/*.js 与 snapshot.sizes 出 diff，幂等不成立）。
 //   4. 打印全量体积表（降序）与 skipped 清单。
 //
 // 幂等：同 pin 二次运行 diff 为空（generatedAt 取 parser pin 的提交时间，
@@ -51,13 +56,47 @@ const NPM_PACKAGES = [
   { name: "semver", version: "7.7.2", keepDirs: ["classes", "functions", "internal", "ranges"], entry: "index.js", keepRootFiles: ["index.js", "package.json"] },
 ];
 
-// 体积预算（默认值；可用环境变量覆写）。5MB 为契约初值，单 spec 上限按首测
-// 调整为 500KB（git spec bundled ~400KB，300KB 会把最常用命令裁掉——写进
-// docs/fig-specs-size-report.md）。
-const DEFAULT_TOTAL_BUDGET_BYTES = 5 * 1024 * 1024;
+// 体积预算（默认值；可用环境变量覆写）。通用预算（MOST_USED + 体积贪心共用）原为
+// 契约初值 5MB（5120KiB）；产物 region 路径规范化后每个 spec 平均少约 100B（全量
+// 约 -74KB），为让原 724 个 spec 的入包集合保持不变（不因规范化顺带多收 4 个无关
+// 小 spec），通用预算按规范化后的实际体积折算为 5040KiB（原集合合计 5037.4KiB，
+// 下一个候选 18.7KB 放不下）。单 spec 上限按首测调整为 500KB（git spec bundled
+// ~400KB，300KB 会把最常用命令裁掉——写进 docs/fig-specs-size-report.md）。
+// 运维预留（OPS_RESERVE）：issue #263 A 路——kubectl/systemctl/tar/pip 等常用运维
+// 命令被贪心裁掉。不挤占现有 spec，而是在通用预算之外单列预留，仅供
+// OPS_PRIORITY_SPECS 使用（当前 12 项合计 555.4KiB，预留 560KiB）；总量硬上限 =
+// 通用预算 + 运维预留 = 5600KiB（≈5.47MB，对应「5MB→5.5MB 小幅上调」）。
+const DEFAULT_GENERAL_BUDGET_BYTES = 5040 * 1024;
+const DEFAULT_OPS_RESERVE_BYTES = 560 * 1024;
 const DEFAULT_SINGLE_BUDGET_BYTES = 500 * 1024;
-const TOTAL_BUDGET_BYTES = Number(process.env.FIG_SPEC_BUDGET_TOTAL_BYTES ?? DEFAULT_TOTAL_BUDGET_BYTES);
+const GENERAL_BUDGET_BYTES = Number(process.env.FIG_SPEC_BUDGET_TOTAL_BYTES ?? DEFAULT_GENERAL_BUDGET_BYTES);
+const OPS_RESERVE_BYTES = Number(process.env.FIG_SPEC_OPS_RESERVE_BYTES ?? DEFAULT_OPS_RESERVE_BYTES);
+const TOTAL_BUDGET_BYTES = GENERAL_BUDGET_BYTES + OPS_RESERVE_BYTES;
 const SINGLE_BUDGET_BYTES = Number(process.env.FIG_SPEC_BUDGET_SINGLE_BYTES ?? DEFAULT_SINGLE_BUDGET_BYTES);
+
+// 插件自有「运维优先名单」（优先级介于 MOST_USED_SPECS 与体积贪心之间）：SSH 终端里
+// 高频出现、但被体积贪心裁掉的运维/开发命令。名单顺序即入包顺序（确定性）；
+// 不在语料中的名字被静默忽略并在日志里提示（上游无 yum/journalctl/awk/ufw/iptables/
+// redis-cli spec，无法纳入）。增删条目属契约性改动（allowlist/体积预算），须评审。
+const OPS_PRIORITY_SPECS = [
+  "kubectl",
+  "systemctl",
+  "tmux",
+  "tar",
+  "apt",
+  "docker-compose",
+  "rsync",
+  "go",
+  "pip",
+  "pip3",
+  "python3",
+  "ansible-playbook",
+];
+
+// 上游 pip3.ts 只是 `{ ...pipSpec, name: "pip3" }`，编译时会把整份 pip（含 ~16k 行
+// 包名列表）再内联一遍（pip 194KB → pip3 258KB）。入包时改写为极小的包装模块，
+// 复用 pip 产物，避免重复体积；manifest/verify 仍是 1:1 的 build 文件。
+const OPS_ALIAS_WRAPPERS = { pip3: { of: "pip", name: "pip3" } };
 
 const SPEC_COMPILE_CONCURRENCY = 6;
 
@@ -215,6 +254,44 @@ const noForeignBareImports = (allowed) => ({
   },
 });
 
+/**
+ * 编译产物的 `//#region <path>` 注释含机器相关路径（临时目录绝对路径 + 相对 root
+ * 的 ../ 深度）。规范化为与环境无关的稳定形式，使同 pin 重跑跨机器 diff 为空。
+ */
+const normalizeRegionPaths = (text) =>
+  text.replace(
+    /^\/\/#region [^\n]*?dbx-fig-sync\/fig-autocomplete-[0-9a-f]{12}\/src\/([^\n]+)$/gm,
+    "//#region fig-autocomplete/src/$1",
+  );
+
+/**
+ * 本地补丁（非上游）：parser.js 里的调试钩子只在有 window 的线程挂载。该文件经
+ * engine.worker（?worker&inline）在模块顶层求值，Worker 作用域没有 window，直接赋值会
+ * 抛 ReferenceError 让整个补全 worker 起不来。此补丁此前是手改 parser.js，重跑 sync
+ * 会被还原；这里机械化重放（找不到锚点即失败，防上游/打包形态漂移后静默丢补丁）。
+ */
+const PARSER_WINDOW_GUARD_COMMENT = `// 本地补丁（非上游）：调试钩子只在有 window 的线程挂载。本文件经
+// engine.worker（?worker&inline）在模块顶层求值，Worker 作用域没有 window，
+// 直接赋值会抛 ReferenceError 让整个补全 worker 起不来（宿主控制台可见
+// \`blob: ... window is not defined\`）。
+`;
+const patchParserBundle = (text) => {
+  const resetRaw = "window.resetCaches = resetCaches;\n";
+  const listRaw =
+    "window.listCache = () => {\n\tconsole.log(specCache);\n\tconsole.log(generateSpecCache);\n};\n";
+  if (!text.includes(resetRaw) || !text.includes(listRaw)) {
+    throw new Error("parser.js 本地补丁锚点缺失（window.resetCaches/listCache），请人工核对打包形态");
+  }
+  const resetPatched =
+    PARSER_WINDOW_GUARD_COMMENT +
+    'if (typeof window !== "undefined") {\n\twindow.resetCaches = resetCaches;\n}\n';
+  const listPatched =
+    'if (typeof window !== "undefined") {\n' +
+    "\twindow.listCache = () => {\n\t\tconsole.log(specCache);\n\t\tconsole.log(generateSpecCache);\n\t};\n" +
+    "}\n";
+  return text.replace(resetRaw, () => resetPatched).replace(listRaw, () => listPatched);
+};
+
 const buildWithVite = async (vite, { entry, outDir, fileName, alias, plugins, minify = false }) => {
   await rmrf(outDir);
   await vite.build({
@@ -332,7 +409,10 @@ const main = async () => {
     alias: parserAlias,
     plugins: [noForeignBareImports(new Set(["@fig/autocomplete-shared", "@fig/autocomplete-generators"]))],
   });
-  await fsp.copyFile(parserOut, path.join(engineDir, "parser.js"));
+  await fsp.writeFile(
+    path.join(engineDir, "parser.js"),
+    patchParserBundle(await fsp.readFile(parserOut, "utf8")),
+  );
 
   // ---- 5. 语料逐 spec 编译 ---------------------------------------------------
   console.log("fig:sync: compile corpus …");
@@ -363,16 +443,42 @@ const main = async () => {
       const { name, file } = item;
       const outDir = path.join(specBuildRoot, name);
       try {
-        const outFile = await buildWithVite(vite, {
-          entry: file,
-          outDir,
-          fileName: "spec.js",
-          alias: figAlias,
-          plugins: [noForeignBareImports(allowedBare)],
-        });
-        const bytes = fs.statSync(outFile).size;
-        const mod = await import(pathToFileURL(outFile).href);
-        const def = mod.default;
+        // 冷缓存/新临时目录首跑偶发 ENOENT / Cannot find module（并发 vite 写盘竞态，
+        // 实测集中在 aws/ 前几个 spec）：确定性失败（foreign bare import 等）重试仍失败，
+        // 竞态则重试通过——避免 snapshot.sizes/skipped 随环境抖动。
+        let outFile;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            outFile = await buildWithVite(vite, {
+              entry: file,
+              outDir,
+              fileName: "spec.js",
+              alias: figAlias,
+              plugins: [noForeignBareImports(allowedBare)],
+            });
+            await fsp.access(outFile);
+            break;
+          } catch (err) {
+            if (attempt >= 2) throw err;
+          }
+        }
+        const normalized = normalizeRegionPaths(await fsp.readFile(outFile, "utf8"));
+        if (normalized.includes("dbx-fig-sync")) {
+          throw new Error("产物仍含临时目录路径，region 规范化未覆盖");
+        }
+        await fsp.writeFile(outFile, normalized);
+        const bytes = Buffer.byteLength(normalized);
+        let def;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            // 带 query 绕过 ESM 缓存，重试时重新求值
+            ({ default: def } = await import(`${pathToFileURL(outFile).href}?a=${attempt}`));
+            break;
+          } catch (err) {
+            if (attempt >= 2) throw err;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
         if (typeof def !== "object" && typeof def !== "function") {
           throw new Error(`default export is ${typeof def}`);
         }
@@ -410,20 +516,51 @@ const main = async () => {
     .flatMap((m) => constArrays[m[1]] ?? []);
 
   const byName = new Map(compiled.map((c) => [c.name, c]));
+  // alias 包装模块（pip3 → pip）：体积按包装模块计，复用 pip 产物。
+  const aliasText = new Map();
+  for (const [alias, { of, name }] of Object.entries(OPS_ALIAS_WRAPPERS)) {
+    if (alias.includes("/") || of.includes("/")) die(`OPS_ALIAS_WRAPPERS 仅支持顶层 spec: ${alias} -> ${of}`);
+    if (!byName.has(of)) {
+      console.warn(`fig:sync: alias ${alias} 的目标 ${of} 不在语料中，忽略`);
+      continue;
+    }
+    const text = `import base from "./${of}.js";\nexport default { ...base, name: ${JSON.stringify(name)} };\n`;
+    aliasText.set(alias, text);
+  }
   const allow = [];
-  let total = 0;
-  const consider = (c) => {
-    if (!c || allow.includes(c)) return;
-    if (c.bytes > SINGLE_BUDGET_BYTES) return;
-    if (total + c.bytes > TOTAL_BUDGET_BYTES) return;
+  let generalTotal = 0; // MOST_USED + 体积贪心，受通用预算约束
+  let opsTotal = 0; // OPS_PRIORITY_SPECS，受运维预留约束
+  const sizeOf = (c) => (aliasText.has(c.name) ? Buffer.byteLength(aliasText.get(c.name)) : c.bytes);
+  const admit = (c, tier) => {
+    if (!c || allow.includes(c)) return false;
+    const bytes = sizeOf(c);
+    if (bytes > SINGLE_BUDGET_BYTES) return false;
+    if (tier === "ops") {
+      if (opsTotal + bytes > OPS_RESERVE_BYTES) return false;
+      opsTotal += bytes;
+    } else {
+      if (generalTotal + bytes > GENERAL_BUDGET_BYTES) return false;
+      generalTotal += bytes;
+    }
     allow.push(c);
-    total += c.bytes;
+    return true;
   };
-  for (const name of mostUsed) consider(byName.get(name));
+  for (const name of mostUsed) admit(byName.get(name), "general");
+  const opsMissing = [];
+  const opsRejected = [];
+  for (const name of OPS_PRIORITY_SPECS) {
+    const c = byName.get(name);
+    if (!c) opsMissing.push(name);
+    else if (!admit(c, "ops") && !allow.includes(c)) opsRejected.push(name);
+  }
+  if (opsMissing.length) console.warn(`fig:sync: 运维优先名单中语料不存在，已忽略: ${opsMissing.join(", ")}`);
+  if (opsRejected.length) die(`运维优先名单超出运维预留/单 spec 上限，未能纳入: ${opsRejected.join(", ")}`);
+  const opsSet = new Set(OPS_PRIORITY_SPECS);
   const rest = compiled
-    .filter((c) => c.bytes <= SINGLE_BUDGET_BYTES)
+    .filter((c) => c.bytes <= SINGLE_BUDGET_BYTES && !opsSet.has(c.name))
     .sort((a, b) => a.bytes - b.bytes || a.name.localeCompare(b.name));
-  for (const c of rest) consider(c);
+  for (const c of rest) admit(c, "general");
+  const total = generalTotal + opsTotal;
   const allowlist = allow.map((c) => c.name).sort((a, b) => a.localeCompare(b));
 
   // ---- 7. 落盘 vendor/fig-specs --------------------------------------------
@@ -431,10 +568,13 @@ const main = async () => {
   const buildDir = path.join(specsVendorDir, "build");
   await rmrf(buildDir);
   for (const name of allowlist) {
-    const src = path.join(specBuildRoot, name, "spec.js");
     const dest = path.join(buildDir, `${name}.js`);
     await fsp.mkdir(path.dirname(dest), { recursive: true });
-    await fsp.copyFile(src, dest);
+    if (aliasText.has(name)) {
+      await fsp.writeFile(dest, aliasText.get(name));
+    } else {
+      await fsp.copyFile(path.join(specBuildRoot, name, "spec.js"), dest);
+    }
   }
   await fsp.copyFile(path.join(specCheckout, "LICENSE"), path.join(specsVendorDir, "LICENSE"));
 
@@ -466,7 +606,10 @@ const main = async () => {
 
   const sizes = {};
   // 并发编译完成顺序不定；按 name 排序写入，保证同 pin 幂等。
-  for (const c of [...compiled].sort((a, b) => a.name.localeCompare(b.name))) sizes[c.name] = c.bytes;
+  for (const c of [...compiled].sort((a, b) => a.name.localeCompare(b.name))) {
+    // allowlist 内的 alias 包装模块以真实入包体积计（预算/verify 以 sizes 汇总）。
+    sizes[c.name] = aliasText.has(c.name) && allowlist.includes(c.name) ? sizeOf(c) : c.bytes;
+  }
   const snapshot = {
     specs: { repo: SPEC_REPO, commit: SPEC_COMMIT, path: SPEC_SRC_DIR },
     parser: {
@@ -479,9 +622,19 @@ const main = async () => {
     generatedAt: parserCommitDate,
     budget: {
       totalBytes: TOTAL_BUDGET_BYTES,
+      generalBytes: GENERAL_BUDGET_BYTES,
+      opsReserveBytes: OPS_RESERVE_BYTES,
       singleSpecBytes: SINGLE_BUDGET_BYTES,
-      source: "契约初值；单 spec 上限按首测调整（git ~400KB），见 docs/fig-specs-size-report.md",
+      source:
+        "通用预算原契约初值 5MB，region 路径规范化后按实际体积折算为 5040KiB（保持原 724 spec 集合不变）；" +
+        "单 spec 上限按首测调整（git ~400KB），见 docs/fig-specs-size-report.md。" +
+        "总量上限 = 通用预算 + 运维预留 560KiB（issue #263 A 路：kubectl/systemctl/tar/pip 等被贪心裁掉的常用运维命令，" +
+        "不挤占现有 spec，单列预留仅供 opsPriority 名单使用；总计 5600KiB ≈ 5.47MB）",
     },
+    opsPriority: OPS_PRIORITY_SPECS.filter((n) => allowlist.includes(n)),
+    aliasWrappers: Object.fromEntries(
+      [...aliasText.keys()].filter((n) => allowlist.includes(n)).map((n) => [n, OPS_ALIAS_WRAPPERS[n].of]),
+    ),
     allowlist,
     sizes,
     skipped: skipped.sort((a, b) => a.name.localeCompare(b.name)),
