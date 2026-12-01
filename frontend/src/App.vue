@@ -1090,6 +1090,7 @@ const {
   sendTerminalBytes,
   getPendingTerminalInput: () => pendingTerminalInput,
   isInputLineTrusted: () => !wordEditedLineUntrusted,
+  getLocale: () => locale.value,
   setPendingTerminalInput: (value) => {
     pendingTerminalInput = value;
     wordEditedLineUntrusted = false;

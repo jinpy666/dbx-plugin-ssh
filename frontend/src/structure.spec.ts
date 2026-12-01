@@ -24,11 +24,11 @@ const MAX_SPEC_LINES = 1_200;
 
 /** 迁移期白名单：路径 → 当前允许的行数。 */
 const LINE_ALLOWLIST: Record<string, number> = {
-  "./App.vue": 12668,
+  "./App.vue": 12669,
   "./lib/i18n.ts": 4960,
-  "./mockDbxHost.ts": 2415,
+  "./mockDbxHost.ts": 2414,
   "./components/SettingsDialog.vue": 1881,
-  "./composables/useCommandSuggestions.ts": 663,
+  "./composables/useCommandSuggestions.ts": 671,
 };
 
 /**
