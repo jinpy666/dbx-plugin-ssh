@@ -4,6 +4,19 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.18-beta.3] — 2026-12-01
+
+### 修复
+
+- **Docker 面板终端配色与日志布局**：修复 Docker 终端与日志面板未识别 `data-dbx-theme` / `data-theme` 导致深色宿主下误选浅色配色方案、以及同窗口调整插件配色/字体/行为时不实时联动的问题；修复容器日志页签首次在隐藏态挂载导致网格错乱、缺少 `\n` 换行转换出现阶梯错位，以及快速切换页签时异步停止竞态误销毁新终端的问题。
+  **Docker terminal colours and log layout.** Fixed the Docker terminal and log panes misdetecting the host theme (`data-dbx-theme` / `data-theme`) and failing to follow live plugin colour-scheme, font and terminal-behaviour changes; fixed the container Logs tab opening at `0×0` while hidden, staircase line breaks from missing EOL conversion, and a tab-switch race where stopping the previous stream disposed the newly opened terminal.
+
+- **监控面板字号与字体联动**：修复监控面板受全局 `12px` 根字号影响默认正文偏小（`8.25px–9px`）且不跟随插件字体设置的问题；现默认 `13px` 插件字号对齐 `16px` 监控设计基准，随插件字号等比缩放并联动自定义字体族。
+  **Monitor panel font scaling.** Fixed the monitor panel rendering undersized text (`8.25px–9px` under the `12px` root) and ignoring plugin font settings; the default `13px` plugin font size now maps to the `16px` design grid, scaling proportionally with font-size overrides and following custom font families.
+
+- **MCP 可视终端发送与回显**：修复 `--mcp` stdio 下 `ssh_terminal_input` 未纳入桥接转发列表导致无法向打开的 DBX 终端发送输入，以及 `dbx mcp`（无头 sidecar）下未动态重读 `agent-modes.json` 且未将 `ssh_terminal_input` 与可见终端路由的 `ssh_exec` / `ssh_exec_sudo` 转发至 `DBX.app` 终端 UI 的问题。
+  **MCP visible-terminal input and echo.** Fixed `ssh_terminal_input` missing from `--mcp` stdio app-bridge forwarding, and fixed headless `dbx mcp` sidecars neither reloading `agent-modes.json` on toolbar toggles nor relaying `ssh_terminal_input` and terminal-routed `ssh_exec` / `ssh_exec_sudo` calls into the open `DBX.app` terminal UI.
+
 ## [0.7.18-beta.2] — 2026-12-01
 
 - **SFTP 传输提速与健壮性（预发布）**。目录下载改为并行车道（2000 个小文件 260s → 16s，含 100MiB 文件的目录 44s → 2s），树扫描逐层并发，会话级 SFTP 去互斥后并发上传不再互相排队；修复自动 gzip 的目录下载会在本地多出 `name (1).ext` 重复副本；单个小文件上传由约 6 个往返降到约 4.2 个（尺寸校验改为同句柄 FSTAT，完整性不减）；≥200 个文件的整包车道解包改为带心跳的监工作业，按「无进展」而非总时长判停，3GiB 归档实测通过，传输面板新增解包进度卡片，失败/取消会清理暂存，BusyBox 与无 tar 的服务器自动回退逐文件车道。
