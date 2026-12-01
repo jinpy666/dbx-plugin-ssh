@@ -1,0 +1,16 @@
+{
+  "A": "查询域名 A 记录",
+  "MX": "查询域名 MX 记录",
+  "CNAME": "查询域名 CNAME 记录",
+  "TXT": "查询域名 TXT 记录",
+  "NS": "查询 NS 记录",
+  "SOA": "查询 SOA 记录",
+  "TTL": "查询 TTL 记录",
+  "A +short|": "只输出简要结果",
+  "MX +short|": "只输出简要结果",
+  "CNAME +short|": "只输出简要结果",
+  "TXT +short|": "只输出简要结果",
+  "NS +short|": "只输出简要结果",
+  "SOA +short|": "只输出简要结果",
+  "TTL +short|": "只输出简要结果"
+}
