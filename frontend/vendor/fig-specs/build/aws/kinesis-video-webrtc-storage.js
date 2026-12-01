@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/kinesis-video-webrtc-storage.ts
+//#region fig-autocomplete/src/aws/kinesis-video-webrtc-storage.ts
 var completionSpec = {
 	name: "kinesis-video-webrtc-storage",
 	description: "Webrtc",

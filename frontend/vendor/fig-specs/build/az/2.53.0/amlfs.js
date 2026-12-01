@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/amlfs.ts
+//#region fig-autocomplete/src/az/2.53.0/amlfs.ts
 var completion = {
 	name: "amlfs",
 	description: "Manage lustre file system",

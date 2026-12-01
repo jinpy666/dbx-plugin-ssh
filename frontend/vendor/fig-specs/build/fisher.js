@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/fisher.ts
+//#region fig-autocomplete/src/fisher.ts
 var pluginList = [
 	{
 		name: "IlanCosman/tide@v5",

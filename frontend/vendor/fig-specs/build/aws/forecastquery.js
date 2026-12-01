@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/forecastquery.ts
+//#region fig-autocomplete/src/aws/forecastquery.ts
 var completionSpec = {
 	name: "forecastquery",
 	description: "Provides APIs for creating and managing Amazon Forecast resources",

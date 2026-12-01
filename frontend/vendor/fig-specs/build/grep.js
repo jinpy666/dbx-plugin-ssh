@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/grep.ts
+//#region fig-autocomplete/src/grep.ts
 var completionSpec = {
 	name: "grep",
 	description: "Matches patterns in input text. Supports simple patterns and regular expressions",

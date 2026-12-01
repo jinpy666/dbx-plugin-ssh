@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tsuru.ts
+//#region fig-autocomplete/src/tsuru.ts
 var formatTsuruOutput = (output) => {
 	return output.split("\n").filter((line) => line.startsWith("|")).map((line) => line.split("|")[1].trim()).slice(1);
 };

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/hexo.ts
+//#region fig-autocomplete/src/hexo.ts
 var completionSpec = {
 	name: "hexo",
 	description: "Command line interface for Hexo, a static site generator",

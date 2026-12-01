@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/passwd.ts
+//#region fig-autocomplete/src/passwd.ts
 var completionSpec = {
 	name: "passwd",
 	description: "Modify a user's password",

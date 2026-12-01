@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/scarb.ts
+//#region fig-autocomplete/src/scarb.ts
 var completionSpec = {
 	name: "scarb",
 	description: "Scarb, The build toolchain and package manager for Cairo and Starknet ecosystems",

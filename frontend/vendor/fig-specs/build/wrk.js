@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/wrk.ts
+//#region fig-autocomplete/src/wrk.ts
 var completionSpec = {
 	name: "wrk",
 	description: "Wrk - a HTTP benchmarking tool",

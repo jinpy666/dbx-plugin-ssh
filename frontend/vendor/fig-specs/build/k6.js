@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/k6.ts
+//#region fig-autocomplete/src/k6.ts
 var completionSpec = {
 	name: "k6",
 	description: "Grafana k6 is an open-source load testing tool that makes performance testing easy",

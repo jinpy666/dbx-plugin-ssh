@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/iotevents-data.ts
+//#region fig-autocomplete/src/aws/iotevents-data.ts
 var completionSpec = {
 	name: "iotevents-data",
 	description: "IoT Events monitors your equipment or device fleets for failures or changes in operation, and triggers actions when such events occur. You can use IoT Events Data API commands to send inputs to detectors, list detectors, and view or update a detector's status.  For more information, see What is IoT Events? in the IoT Events Developer Guide",

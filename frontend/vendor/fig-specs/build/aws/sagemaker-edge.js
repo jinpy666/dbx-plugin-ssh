@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/sagemaker-edge.ts
+//#region fig-autocomplete/src/aws/sagemaker-edge.ts
 var completionSpec = {
 	name: "sagemaker-edge",
 	description: "SageMaker Edge Manager dataplane service for communicating with active agents",

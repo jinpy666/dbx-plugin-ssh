@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gcloud.ts
+//#region fig-autocomplete/src/gcloud.ts
 var completionSpec = {
 	name: "gcloud",
 	description: "Manage Google Cloud Platform resources and developer workflow",

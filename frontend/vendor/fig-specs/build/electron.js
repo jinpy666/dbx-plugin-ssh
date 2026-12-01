@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/electron.ts
+//#region fig-autocomplete/src/electron.ts
 var completionSpec = {
 	name: "electron",
 	description: "Build cross platform desktop apps with JavaScript, HTML and CSS",

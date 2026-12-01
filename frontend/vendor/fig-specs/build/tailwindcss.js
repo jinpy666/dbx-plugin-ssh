@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tailwindcss.ts
+//#region fig-autocomplete/src/tailwindcss.ts
 var commonOptions = [{
 	name: ["--help", "-h"],
 	description: "Display usage information"

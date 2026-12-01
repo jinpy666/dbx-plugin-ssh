@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sort.ts
+//#region fig-autocomplete/src/sort.ts
 var completionSpec = {
 	name: "sort",
 	description: "Sort or merge records (lines) of text and binary files",

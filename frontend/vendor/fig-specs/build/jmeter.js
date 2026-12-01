@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/jmeter.ts
+//#region fig-autocomplete/src/jmeter.ts
 var completionSpec = {
 	name: "jmeter",
 	description: "Apache JMeter - 100% Java Load Testing Tool",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/rm.ts
+//#region fig-autocomplete/src/rm.ts
 var completionSpec = {
 	name: "rm",
 	description: "Remove directory entries",

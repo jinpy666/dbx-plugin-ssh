@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/xcrun.ts
+//#region fig-autocomplete/src/xcrun.ts
 var completionSpec = {
 	name: "xcrun",
 	description: "Find and execute the named command line tool from the active xCode developer directory",

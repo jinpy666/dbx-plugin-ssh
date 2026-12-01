@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-redwood-app.ts
+//#region fig-autocomplete/src/create-redwood-app.ts
 var spec = {
 	name: "create-redwood-app",
 	icon: "https://avatars.githubusercontent.com/u/45050444?s=48&v=4",

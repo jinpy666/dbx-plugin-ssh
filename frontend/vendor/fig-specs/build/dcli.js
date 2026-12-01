@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dcli.ts
+//#region fig-autocomplete/src/dcli.ts
 function unixToDateString(unix) {
 	return (/* @__PURE__ */ new Date(unix * 1e3)).toLocaleString();
 }

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ansible.ts
+//#region fig-autocomplete/src/ansible.ts
 var completionSpec = {
 	name: "ansible",
 	description: "Define and run a single Ansible task 'playbook' against a set of hosts",

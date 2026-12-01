@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/composer.ts
+//#region fig-autocomplete/src/composer.ts
 var composerIcon = "https://getcomposer.org/img/logo-composer-transparent5.png";
 var PACKAGE_REGEXP = /* @__PURE__ */ new RegExp("^.*/.*$");
 var searchGenerator = {

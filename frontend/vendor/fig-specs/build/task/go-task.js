@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/task/go-task.ts
+//#region fig-autocomplete/src/task/go-task.ts
 var TASKS_PRIORITY = 80;
 var TASKFILE_FLAGS = ["-t", "--taskfile"];
 var DIRECTORY_FLAGS = ["-d", "--dir"];

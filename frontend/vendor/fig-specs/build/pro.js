@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/pro.ts
+//#region fig-autocomplete/src/pro.ts
 var completionSpec = {
 	name: "pro",
 	description: "Manage Ubuntu Pro services from Canonical",

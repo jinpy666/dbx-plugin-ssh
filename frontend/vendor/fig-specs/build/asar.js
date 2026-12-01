@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/asar.ts
+//#region fig-autocomplete/src/asar.ts
 var completionSpec = {
 	name: "asar",
 	description: "A simple extensive tar-like archive format with indexing",

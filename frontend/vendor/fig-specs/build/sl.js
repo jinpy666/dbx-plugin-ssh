@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sl.ts
+//#region fig-autocomplete/src/sl.ts
 var completionSpec = {
 	name: "sl",
 	description: "A highly advanced animation program for curing your bad habit of mistyping",

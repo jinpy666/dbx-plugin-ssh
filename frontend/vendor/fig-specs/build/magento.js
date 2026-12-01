@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/magento.ts
+//#region fig-autocomplete/src/magento.ts
 var getEnvConfig = async (executeShellCommand) => {
 	const out = await executeShellCommand("php -r 'print(json_encode(require \"app/etc/env.php\"));'");
 	return JSON.parse(out);

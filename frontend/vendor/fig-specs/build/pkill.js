@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/pkill.ts
+//#region fig-autocomplete/src/pkill.ts
 var completionSpec = {
 	name: "pkill",
 	description: "Send  the  specified  signal  (by default SIGTERM) to each specified process",

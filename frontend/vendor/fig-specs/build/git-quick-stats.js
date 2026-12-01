@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/git-quick-stats.ts
+//#region fig-autocomplete/src/git-quick-stats.ts
 var completionSpec = {
 	name: "git-quick-stats",
 	description: "Git quick statistics is a simple and efficient way to access various statistics in git repository",

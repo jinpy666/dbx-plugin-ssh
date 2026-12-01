@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/pg_dump.ts
+//#region fig-autocomplete/src/pg_dump.ts
 var completionSpec = {
 	name: "pg_dump",
 	description: "Dumps a database as a text file or to other formats",

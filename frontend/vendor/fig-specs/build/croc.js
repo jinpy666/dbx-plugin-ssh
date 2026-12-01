@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/croc.ts
+//#region fig-autocomplete/src/croc.ts
 var completionSpec = {
 	name: "croc",
 	description: "Croc is a tool that allows any two computers to simply and securely transfer files and folders",

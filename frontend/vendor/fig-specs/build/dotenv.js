@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dotenv.ts
+//#region fig-autocomplete/src/dotenv.ts
 var completionSpec = {
 	name: "dotenv",
 	description: "Loads environment variables from .env",

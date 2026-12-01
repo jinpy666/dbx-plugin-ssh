@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gcloud/survey.ts
+//#region fig-autocomplete/src/gcloud/survey.ts
 var completionSpec = {
 	name: "survey",
 	description: "Invoke a customer satisfaction survey for Cloud SDK",

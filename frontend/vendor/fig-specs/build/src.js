@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/src.ts
+//#region fig-autocomplete/src/src.ts
 var icon = "https://sourcegraph.com/.assets/img/sourcegraph-mark.svg";
 var completionSpec = {
 	name: "src",

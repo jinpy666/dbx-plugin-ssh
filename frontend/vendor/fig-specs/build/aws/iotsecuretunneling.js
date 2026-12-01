@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/iotsecuretunneling.ts
+//#region fig-autocomplete/src/aws/iotsecuretunneling.ts
 var completionSpec = {
 	name: "iotsecuretunneling",
 	description: "IoT Secure Tunneling IoT Secure Tunneling creates remote connections to devices deployed in the field. For more information about how IoT Secure Tunneling works, see IoT Secure Tunneling",

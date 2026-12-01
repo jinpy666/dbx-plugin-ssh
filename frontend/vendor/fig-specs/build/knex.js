@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/knex.ts
+//#region fig-autocomplete/src/knex.ts
 var completionSpec = {
 	name: "knex",
 	description: "SQL query builder for JavaScript",

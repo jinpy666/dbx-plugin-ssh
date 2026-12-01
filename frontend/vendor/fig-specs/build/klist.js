@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/klist.ts
+//#region fig-autocomplete/src/klist.ts
 var completionSpec = {
 	name: "klist",
 	description: "Reads and displays the current tickets in the credential cache (also known as the ticket file)",

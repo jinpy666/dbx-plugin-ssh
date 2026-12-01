@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/plutil.ts
+//#region fig-autocomplete/src/plutil.ts
 var completionSpec = {
 	name: "plutil",
 	description: "Check the syntax of property list files, or convert a plist file from one format to another. Specifying - as an input file reads from stdin",

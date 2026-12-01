@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gcloud/cheat-sheet.ts
+//#region fig-autocomplete/src/gcloud/cheat-sheet.ts
 var completionSpec = {
 	name: "cheat-sheet",
 	description: "Display gcloud cheat sheet",

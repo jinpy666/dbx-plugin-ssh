@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-react-native-app.ts
+//#region fig-autocomplete/src/create-react-native-app.ts
 var ICONS = {
 	help: "https://raw.githubusercontent.com/expo/expo-cli/master/assets/fig/help.png",
 	version: "https://raw.githubusercontent.com/expo/expo-cli/master/assets/fig/info.png",

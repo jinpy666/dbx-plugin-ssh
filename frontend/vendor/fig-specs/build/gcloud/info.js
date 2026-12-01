@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gcloud/info.ts
+//#region fig-autocomplete/src/gcloud/info.ts
 var completionSpec = {
 	name: "info",
 	description: "Display information about the current gcloud environment",

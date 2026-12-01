@@ -519,7 +519,7 @@ var require_ai = /* @__PURE__ */ __commonJSMin(((exports) => {
 	exports.ai = ai;
 }));
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/git.ts
+//#region fig-autocomplete/src/git.ts
 var import_lib = (/* @__PURE__ */ __commonJSMin(((exports) => {
 	var __createBinding = exports && exports.__createBinding || (Object.create ? (function(o, m, k, k2) {
 		if (k2 === void 0) k2 = k;

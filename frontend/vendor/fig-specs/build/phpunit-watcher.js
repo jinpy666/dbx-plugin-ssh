@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/phpunit-watcher.ts
+//#region fig-autocomplete/src/phpunit-watcher.ts
 var completionSpec = {
 	name: "phpunit-watcher",
 	description: "Automatically rerun PHPUnit tests when source code changes",

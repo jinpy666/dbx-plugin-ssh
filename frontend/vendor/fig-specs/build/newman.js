@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/newman.ts
+//#region fig-autocomplete/src/newman.ts
 var completionSpec = {
 	name: "newman",
 	description: "Newman is a command-line collection runner for Postman",

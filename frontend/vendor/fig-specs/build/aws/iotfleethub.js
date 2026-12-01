@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/iotfleethub.ts
+//#region fig-autocomplete/src/aws/iotfleethub.ts
 var completionSpec = {
 	name: "iotfleethub",
 	description: "With Fleet Hub for IoT Device Management you can build stand-alone web applications for monitoring the health of your device fleets",

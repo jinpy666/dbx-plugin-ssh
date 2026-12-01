@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/create-nx-workspace.ts
+//#region fig-autocomplete/src/create-nx-workspace.ts
 var boolArg = (name, isOptional) => ({
 	name,
 	isOptional,

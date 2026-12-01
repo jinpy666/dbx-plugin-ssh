@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/surreal.ts
+//#region fig-autocomplete/src/surreal.ts
 var authOptions = [{
 	name: ["--pass", "-p"],
 	description: "Database authentication password to use when connecting [default: root]",

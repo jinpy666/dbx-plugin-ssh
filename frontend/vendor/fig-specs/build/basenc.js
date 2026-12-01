@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/basenc.ts
+//#region fig-autocomplete/src/basenc.ts
 var completionSpec = {
 	name: "basenc",
 	description: "Encode/decode data and print to standard output",

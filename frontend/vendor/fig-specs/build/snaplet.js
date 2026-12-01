@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/snaplet.ts
+//#region fig-autocomplete/src/snaplet.ts
 function parseSnapshotList(output) {
 	const result = [];
 	const outputSplit = output.replace(/ +/g, " ").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").split("\n");

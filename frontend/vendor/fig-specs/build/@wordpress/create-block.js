@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/@wordpress/create-block.ts
+//#region fig-autocomplete/src/@wordpress/create-block.ts
 var completionSpec = {
 	name: "@wordpress/create-block",
 	description: "Generates PHP, JS and CSS code for registering a WordPress plugin with blocks",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ncal.ts
+//#region fig-autocomplete/src/ncal.ts
 var monthSuggestions = [
 	"january",
 	"february",
@@ -60,7 +60,7 @@ var monthSuggestions = [
 	type: "arg"
 }));
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cal.ts
+//#region fig-autocomplete/src/cal.ts
 var completionSpec = {
 	name: "cal",
 	parserDirectives: { optionsMustPrecedeArguments: true },

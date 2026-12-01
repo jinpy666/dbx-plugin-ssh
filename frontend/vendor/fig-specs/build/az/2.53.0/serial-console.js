@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/serial-console.ts
+//#region fig-autocomplete/src/az/2.53.0/serial-console.ts
 var completion = {
 	name: "serial-console",
 	description: "Connect to the Serial Console of a Linux/Windows Virtual Machine or VMSS Instance",

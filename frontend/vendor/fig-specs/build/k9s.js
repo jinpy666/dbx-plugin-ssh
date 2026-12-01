@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/k9s.ts
+//#region fig-autocomplete/src/k9s.ts
 var completionSpec = {
 	name: "k9s",
 	description: "K9s is a terminal based UI to interact with your Kubernetes clusters",

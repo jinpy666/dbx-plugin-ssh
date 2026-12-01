@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/prisma.ts
+//#region fig-autocomplete/src/prisma.ts
 var commonOptions$1 = {
 	name: ["-h", "--help"],
 	description: "Display this help message"
@@ -19,7 +19,7 @@ var skipOptions = [{
 	description: "Skip triggering generators (e.g. Prisma Client)"
 }];
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/blitz.ts
+//#region fig-autocomplete/src/blitz.ts
 var prismaCommands = {
 	name: "prisma",
 	description: "Prisma is a modern DB toolkit to query, migrate and model your database",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tldr.ts
+//#region fig-autocomplete/src/tldr.ts
 var tldrRc = `~/.tldrc/tldr`;
 var android = `${tldrRc}/pages/android/`;
 var common = `${tldrRc}/pages/common/`;

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/df.ts
+//#region fig-autocomplete/src/df.ts
 var completionSpec = {
 	name: "df",
 	description: "Display free disk space",

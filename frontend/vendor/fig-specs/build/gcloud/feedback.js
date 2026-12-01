@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gcloud/feedback.ts
+//#region fig-autocomplete/src/gcloud/feedback.ts
 var completionSpec = {
 	name: "feedback",
 	description: "Provide feedback to the Google Cloud SDK team",

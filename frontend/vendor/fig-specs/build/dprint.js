@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dprint.ts
+//#region fig-autocomplete/src/dprint.ts
 var helpSubcommand = {
 	name: "help",
 	description: "Prints the help of the given subcommand(s)",
