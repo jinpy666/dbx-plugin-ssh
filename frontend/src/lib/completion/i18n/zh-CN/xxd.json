@@ -1,0 +1,19 @@
+{
+  "-help|-h": "显示 xxd 的帮助",
+  "-autoskip|-a": "切换自动跳过：用单个 '*' 代替全零行（默认关）",
+  "-bits|-b": "改为二进制位（binary digits）转储，而非十六进制转储",
+  "-cols|-c": "每行输出 <cols> 个字节，默认 16",
+  "-capitalize|-C": "使用 -i 时，C include 文件风格的变量名大写",
+  "-EBCDIC|-E": "将右侧列的字符编码由 ASCII 改为 EBCDIC",
+  "-e": "改为小端序十六进制转储",
+  "-groupsize|-g": "每 <bytes> 字节分隔一组输出",
+  "-include|-i": "以 C include 文件风格输出",
+  "-len|-l": "写入 <len> 字节后停止",
+  "-name|-n": "使用 -i 时覆盖输出的变量名",
+  "-o": "为显示的文件位置加上 <offset>",
+  "-postscript|-plain|-ps|-p": "以 postscript 连续十六进制转储风格输出",
+  "-revert|-r": "反向操作：将十六进制转储转换（或补丁）为二进制",
+  "-seek": "在 -r 之后使用：还原时给十六进制转储中的文件位置加上 <offset>",
+  "-u": "使用大写十六进制字母（默认小写）",
+  "-version|-v": "显示版本字符串"
+}

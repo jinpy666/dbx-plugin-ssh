@@ -1,0 +1,14 @@
+{
+  "--help|-h": "显示 htop 的帮助",
+  "--no-color|-C": "使用单色配色方案",
+  "--delay|-d": "两次刷新的间隔，单位为十分之一秒",
+  "--filter|-F": "过滤命令",
+  "--highlight-changes|-H": "高亮新增和已结束的进程",
+  "--no-mouse|-M": "禁用鼠标",
+  "--pid|-p": "仅显示指定的 PID",
+  "--sort-key|-s": "在列表视图中按 COLUMN 排序",
+  "--tree|-t": "显示树状视图",
+  "--user|-u": "仅显示指定用户（或 $USER）的进程",
+  "--no-unicode|-U": "不使用 unicode，改用纯 ASCII",
+  "--version|-V": "打印版本信息"
+}
