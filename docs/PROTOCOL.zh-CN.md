@@ -93,7 +93,8 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `sftp/download/tree/start` | 递归目录下载启动：远端 `read_dir` 走树扫描（有界），本地镜像目录布局后复用 `sftp/download/next`/`finish`/`sftp/transfer/cancel` 分块管线（见「递归目录下载」节）。`remotePath` 路径形态契约同 `sftp/download/start`（M27-A：列表回传的 wire 形式）。响应附 `compression`（M33：满足压缩条件时改走「远端 tar.gz 单流 → 本地解包 staging 树」通道，见「压缩传输（gzip 混合方案）」节） |
 | `sftp/stat`、`sftp/exists`、`sftp/touch`、`sftp/write` | 扩展文件操作：元信息单查、存在性检查、空文件创建、小文件直写；latin-1 下 `sftp/stat` 整条 wire 还原走裸包 LSTAT，`sftp/exists` 按 `form` 参数分工还原（缺省「wire 前缀 + 显示末段」、`form: "wire"` 整条），均走裸包 LSTAT（M17，见 `sftp/exists` 节） |
 | `sftp/symlink-create`、`sftp/symlink-read`、`sftp/symlink-update` | 符号链接三命令（路径来源分工详见 `sftp/list` 节 M16 段）：`create {target, linkPath}` 与 `update {linkPath, target}` 过 `ensure_writable` 只读门禁，`target` 允许相对路径（symlink 语义，仅清洗不归一）；SFTPv3 无 re-link 原语，update 为「读现指向比对——一致即 no-op，否则先删旧链再重建」；`read {linkPath}` → `{linkPath, target}`。latin-1 车道：linkPath 整条 wire 还原、target/指向文本按显示编码回字节，读↔写闭环（裸包建立失败回退高层，读侧任何失败即回退） |
-| `sftp/archive`、`sftp/extract` | 远端 tar.gz 打包与解压；extract 可选 `sudo: true`（文件夹整包上传车道：列档/解包经 sudo 编排、跳过撞名预检恒覆盖），见「文件夹整包上传（folderArchive）」节 |
+| `sftp/archive`、`sftp/extract` | 远端 tar.gz 打包与解压；extract 可选 `sudo: true`（文件夹整包上传车道：列档/解包经 sudo 编排、跳过撞名预检恒覆盖）。**extract 是带心跳的远端监工作业**：可选 `execId`（`ssh/exec/cancel` 取消句柄）、`archiveSize`（进度分母/无 /proc 预算提示）、`stallTimeoutSecs`（无进展判停，缺省 120，范围 5–3600）；返回 `{success, mode: "staged"\|"direct", entries, elapsedMs}`；解包期间发 `sftp/extract/progress` 事件。见「文件夹整包上传（folderArchive）」节「远端解包作业」 |
+| `sftp/extract/probe` | 整包车道上传**之前**的服务器能力探测：`{sessionId, destinationPath, archiveSize?, sudo?}` → `{supported, tar, selfTest, flavor: "gnu"\|"bsd"\|"busybox"\|"unknown", version, gzip, progress, freeBytes?, requiredBytes?, enoughSpace?, reason?}`。`selfTest` = 远端用与真实作业相同的 `-f - -C --` 形态完整走一遍建档/列档/解包；`enoughSpace` = 目标文件系统剩余 ≥ 2×归档 + 32 MiB。`supported=false`（无 tar、自检失败或空间不足）时前端无声回退逐文件车道；探测 exec 本身失败返回 `{supported: false, reason}` 而非报错 |
 | `sftp/copy`、`sftp/move` | 服务器内复制 / 剪切（逐项执行，目标存在需 `overwrite`）；latin-1 下覆盖预检与同目录 move rename 快路径走裸包字节保真（M17，shell 执行层边界见 `sftp/list` 节） |
 | `sftp/relay/start`、`sftp/relay/cancel`、`sftp/relay/list`、`sftp/relay/history` | **跨主机** SFTP 直传（监控面板「互传」）：双端会话在 sidecar 内流式泵送，字节不经 webview；支持单文件/整目录、进度事件、取消、持久化历史，见「sftp/relay/*」节 |
 | `filesystem/list`、`filesystem/read`、`filesystem/write`、`filesystem/delete`、`filesystem/rename`、`filesystem/createDirectory` | 宿主 filesystem-provider 面（manifest 贡献点）：会话归属 `sessionId` 可省、改传 `connectionId` 自动解析到该连接的存活会话；路径参数统一为 `uri`（`sftp:` scheme，归一化剥 `.`/`..`，**无 `..` 逃逸**）。`list {uri}` → `{entries}`（同 `sftp/list` 形状，固定 auto 编码、不支持 `includeOwner`）；`read {uri, offset?, maxBytes?（缺省 256KiB，钳 1–1MiB）}` → `{dataBase64, contentType, truncated}`；`write {uri, dataBase64, create?=false, overwrite?=false}` 过 `ensure_writable` 只读门禁、≤1 MiB（超限提示改走传输槽）、`.dbx-part` 暂存原子落位；`delete {uri, recursive?=false}`；`rename {sourceUri, targetUri}`。宿主面固定 auto：latin-1 裸包车道不适用（编码容错只面向 SFTP 面板） |
@@ -1491,9 +1492,43 @@ sudo 模式下向登录用户不可写目录（如 `/root`）上传（对标 sud
 - **远端解包**：复用 `sftp/extract` 新增可选 `sudo: true`——列档（`tar -t` 校验坏档/空档）与
   解包（`mkdir -p` + `tar -x[z]f`）都经 sudo 编排；sudo 分支跳过 SFTP 撞名预检（整包语义就是
   解包覆盖，逐文件的 rename/ask 策略作用于归档文件名本身，由上传预检承担）。解包成功后前端
-  删除归档（sudo 车道 `sudo/remove`）；解包失败保留归档供手工处理。
-- **边界（登记）**：进度按归档字节（不再逐文件）；解包非原子（中途失败留部分文件，与逐文件
-  车道同类）；条目权限/属主统一（需要保留可执行位时用单文件/归档右键功能）；宿主桥拖拽清单
+  删除归档（sudo 车道 `sudo/remove`）；解包失败保留归档（报错里写明路径，可重试或右键手工解包，
+  重解幂等）；用户取消则连同归档一起删除。详见下一条「远端解包作业」。
+- **上传前探测**：前端在传归档之前调 `sftp/extract/probe`。无可用 tar（含 BusyBox 缺选项等自检失败）、
+  目标盘放不下「归档 + 解包产物」或探测本身失败，一律**无声回退逐文件车道**（只给一条提示，不报错、
+  不先传几个 GB 才发现解不了包）。
+- **远端解包作业**（`sftp/extract`，`backend/src/sftp_extract.rs` + `sftp_tar_job.rs`）：旧实现是
+  「一次 exec + 固定 120 s 总时长」，大归档/gzip/慢盘必超时，且超时只关 channel、远端 tar 仍在后台
+  继续写。现改为远端跑一个**静态** POSIX sh 监工脚本（用户可控值——路径、顶层条目名——只作为位置参数
+  经 `shell_quote` 传入，从不拼进脚本语法位；脚本折成单行，csh/tcsh 登录 shell 也可用）：
+  - 两阶段：**列档**（流式逐行校验越界成员 `/…`、`..`，失败关闭；不再受 exec 16 MiB 输出上限截断；
+    空档/坏档报错文案不变）→ **解包**。`overwrite=false`（仅非 sudo）的顶层撞名预检保持不变。
+  - **心跳与判停**：脚本每 ~2 s 输出 `P <pos>`——`pos` 是归档已读字节数（fd 3 与 tar/gzip 共享同一
+    open file description，读 `/proc/<pid>/fdinfo/3`；`.tar`/`.tar.gz` 都准）。sidecar 连续
+    `stallTimeoutSecs`（缺省 120 s）`pos` 不前进才取消作业（判据是**无进展而非总时长**，慢盘/大 gzip
+    只要在前进就不会超时）。服务器没有 /proc（macOS/BSD）时心跳里 `pos=-`，退化为随归档大小放宽的
+    总预算：`300 s + 归档字节 / 2 MiB/s`，封顶 4 h（大小未知 1 h）。心跳本身消失 60 s（链路失联）由
+    exec 空闲超时兜底。
+  - **暂存进位**：顶层条目都不存在时解到 `<dest>/.dbx-extract-<id>`，成功后 `mv` 进位（同文件系统
+    rename，O(1)）；失败/取消/判停/断管时脚本自行杀 tar（先 TERM+CONT——SIGSTOP 的进程收不到 TERM，
+    兜底 KILL）并 `rm -rf` 暂存与临时目录，目标里不会出现「半个文件夹」。已有同名顶层条目（合并覆盖
+    语义）无法原子化，退回直接解包（`mode: "direct"`）：中途失败残留已解出的文件，由「归档保留 +
+    幂等重解」兜底，错误文案会明说。
+  - **自我清理**：stdout 管道断开（sidecar 取消/判停/断网）→ 下一次心跳触发 SIGPIPE/HUP 陷阱，杀 tar、
+    清理后退出，≤ ~4 s；成败只认脚本自己的 `X <code>` 行（SSH 通道退出码在被信号杀死时缺失，旧实现会
+    `unwrap_or(0)` 当成功）。
+  - **事件** `sftp/extract/progress`：`{execId, sessionId, archivePath, phase: "listing"\|"extracting"\|
+    "finalizing", doneBytes?, totalBytes?, progressKnown, elapsedMs, mode}`，随心跳每 ~2 s 一条；
+    `doneBytes` 缺失 = 服务器无 /proc（只知道仍在运行）。取消用 `ssh/exec/cancel {execId}`（取消落在
+    列档与解包两段之间的毫秒空档会丢失，作业随后正常完成）。
+  - **错误类别**（文案前缀稳定）：`… cancelled`（用户取消）、`… stalled: no progress for Ns …`
+    （判停，含归档保留路径与暂存是否已清理）、`… interrupted: …`（断连/心跳失联，写明「远端在服务器察觉
+    断开后数秒内自行停止并清理，否则在后台跑完；重连后重试」）、`… exited with status N: …`。
+  - **不做**：暂停（tar 不可安全挂起）；解包中途续传（tar 无法从中间继续，重试从头解——归档已在远端，
+    只重付解包耗时，不重传）；`MAX_TRANSFER_SIZE`（16 GiB）整包上限与逐文件回退阈值不变（超时已与
+    大小解耦，不再需要「超过 X GB 回退」的时间理由）。
+- **边界（登记）**：进度按归档字节（不再逐文件）；解包在「目标无同名顶层条目」时原子（暂存进位），
+  合并覆盖时非原子（中途失败留部分文件，与逐文件车道同类）；条目权限/属主统一（需要保留可执行位时用单文件/归档右键功能）；宿主桥拖拽清单
   本身仍受宿主 2000 文件上限——整包车道只影响已交付清单的上传方式，截断提示由前端
   `hostDrop.truncated` 通知承担。
 
