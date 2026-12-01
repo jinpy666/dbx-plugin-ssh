@@ -23,7 +23,7 @@ const DEFAULT_MIN_LENGTH = 48;
 const DEFAULT_MIN_OCCURRENCES = 2;
 
 /** 取值位置判定：返回 true 表示该字面量不可被替换为标识符。 */
-function isNonValuePosition(parent, key) {
+export function isNonValuePosition(parent, key) {
   if (!parent) return true;
   switch (parent.type) {
     case "Property":
@@ -56,7 +56,7 @@ function isNonValuePosition(parent, key) {
 }
 
 /** 字面量节点 → 运行时字符串值；不适用则 undefined。 */
-function stringValueOf(node) {
+export function stringValueOf(node) {
   if (node.type === "Literal") return typeof node.value === "string" ? node.value : undefined;
   if (node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis.length === 1) {
     const cooked = node.quasis[0].value.cooked;

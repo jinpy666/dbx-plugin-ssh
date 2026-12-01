@@ -5,6 +5,7 @@ import { build } from "vite";
 import vue from "@vitejs/plugin-vue";
 import tailwindcss from "@tailwindcss/vite";
 import { internDuplicateLiterals } from "./buildPlugins/internDuplicateLiterals.mjs";
+import { decodeTextDataUrls } from "./buildPlugins/decodeTextDataUrls.mjs";
 import { assertCorpusInlinedOnce, pickCorpusCanary } from "./buildPlugins/corpusCanary.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -14,8 +15,10 @@ const output = path.resolve(root, "../ui");
 await build({
   root,
   configFile: false,
-  // internDuplicateLiterals：重复长字面量（rtf.js 码页表等）提取为单份常量，见插件头注释。
-  plugins: [vue(), tailwindcss(), internDuplicateLiterals()],
+  // 体积瘦身插件（均只作用于入口 chunk，顺序有意义，详见各插件头注释）：
+  // - decodeTextDataUrls：文本类 base64 data URL（pptx worker / 样式表）改为明文；
+  // - internDuplicateLiterals：重复长字面量（rtf.js 码页表等）提取为单份常量。
+  plugins: [vue(), tailwindcss(), decodeTextDataUrls(), internDuplicateLiterals()],
   base: "./",
   resolve: {
     alias: {
