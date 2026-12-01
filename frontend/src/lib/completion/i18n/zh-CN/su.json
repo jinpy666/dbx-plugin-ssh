@@ -1,0 +1,6 @@
+{
+  "-f": "若所调用的 shell 是 csh(1)，则阻止其读取 .cshrc 文件",
+  "-l": "模拟完整登录：除 HOME、SHELL、PATH、TERM 和 USER 外丢弃原环境；PATH 设为 ``/bin:/usr/bin''",
+  "-": "（不带字母）等同于 -l",
+  "-m": "保持环境不变；所调用的 shell 是你的登录 shell，且不切换目录；出于安全考虑，若目标用户的 shell 为非标准 shell 则失败"
+}
