@@ -431,6 +431,18 @@ const main = async () => {
   const skipped = [];
   const specBuildRoot = path.join(tmpRoot, "spec-build");
   await rmrf(specBuildRoot);
+  // 每个 spec 的 vite outDir 必须互不嵌套：父 spec（aws、az、gcloud…）的 emptyOutDir 会清掉
+  // 与其并发构建的子 spec（aws/acm…）已写出的产物，造成 ENOENT 竞态（snapshot.sizes/skipped
+  // 随调度顺序抖动，重试也无法稳定规避）。因此按「/ → __」展平。
+  const specOutDir = (name) => path.join(specBuildRoot, name.replace(/\//g, "__"));
+  {
+    const flat = new Map();
+    for (const { name } of candidates) {
+      const key = name.replace(/\//g, "__");
+      if (flat.has(key)) die(`spec 名展平后冲突: ${name} vs ${flat.get(key)}`);
+      flat.set(key, name);
+    }
+  }
   const figAlias = viteAliasForNpm(npmVendorDir);
   const allowedBare = new Set(NPM_PACKAGES.map((p) => p.name));
 
@@ -441,7 +453,7 @@ const main = async () => {
       const item = queue.shift();
       if (!item) return;
       const { name, file } = item;
-      const outDir = path.join(specBuildRoot, name);
+      const outDir = specOutDir(name);
       try {
         // 冷缓存/新临时目录首跑偶发 ENOENT / Cannot find module（并发 vite 写盘竞态，
         // 实测集中在 aws/ 前几个 spec）：确定性失败（foreign bare import 等）重试仍失败，
@@ -573,7 +585,7 @@ const main = async () => {
     if (aliasText.has(name)) {
       await fsp.writeFile(dest, aliasText.get(name));
     } else {
-      await fsp.copyFile(path.join(specBuildRoot, name, "spec.js"), dest);
+      await fsp.copyFile(path.join(specOutDir(name), "spec.js"), dest);
     }
   }
   await fsp.copyFile(path.join(specCheckout, "LICENSE"), path.join(specsVendorDir, "LICENSE"));

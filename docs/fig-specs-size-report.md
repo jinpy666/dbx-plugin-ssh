@@ -117,6 +117,7 @@ redis-cli / ss / ip / netstat 上游无 spec，无法纳入。
 目录重跑会让全部 build/*.js 与 snapshot.sizes 出 diff（本次为此一次性规范化为
 `//#region fig-autocomplete/src/<name>.ts`，已入包的 724 个 build 文件仅该行变化）。另：
 `parser.js` 的 window 守卫本地补丁此前是手改，重跑 sync 会被还原，现由 `patchParserBundle`
-机械重放（锚点缺失即失败）；冷缓存首跑偶发的并发写盘竞态（ENOENT）加了重试。
-实测：默认 TMPDIR 二次运行、两个不同 TMPDIR 冷启动运行，vendor 目录 diff 均为空。
+机械重放（锚点缺失即失败）；并发编译的 outDir 竞态（父 spec `aws`/`az`/`gcloud` 的 emptyOutDir 会清掉并发构建的子 spec 产物，
+表现为 aws/acm* 等偶发 ENOENT、snapshot.sizes/skipped 抖动）已按「/ → __」展平 outDir 根治，并保留 ≤2 次重试兜底。
+实测：默认 TMPDIR 连续多次运行、三个不同 TMPDIR 冷启动运行，vendor 目录 diff 均为空。
 
