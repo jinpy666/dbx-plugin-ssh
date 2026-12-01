@@ -1,0 +1,22 @@
+{
+  "--help|-h": "显示此帮助信息并退出",
+  "--no-download": "不执行下载测试",
+  "--no-upload": "不执行上传测试",
+  "--single": "只使用单个连接而非多个，模拟典型的文件传输",
+  "--bytes": "以字节而非比特显示数值；不影响 --share 生成的图片以及 --json 或 --csv 的输出",
+  "--share": "生成并给出 speedtest.net 结果分享图片的 URL；与 --csv 同用时不显示",
+  "--simple": "不输出详细信息，只显示基本信息",
+  "--csv": "不输出详细信息，仅以 CSV 格式显示基本信息；速度以 bit/s 为单位，不受 --bytes 影响",
+  "--csv-delimiter": "CSV 输出使用的单字符分隔符，默认 ','",
+  "--csv-header": "输出 CSV 表头",
+  "--json": "不输出详细信息，仅以 JSON 格式显示基本信息；速度以 bit/s 为单位，不受 --bytes 影响",
+  "--list": "按距离排序显示 speedtest.net 服务器列表",
+  "--server": "指定用于测试的服务器 ID；可多次指定",
+  "--exclude": "将某服务器从选择中排除；可多次指定",
+  "--mini": "Speedtest Mini 服务器的 URL",
+  "--source": "要绑定的源 IP 地址",
+  "--timeout": "HTTP 超时秒数，默认 10",
+  "--secure": "与 speedtest.net 运营的服务器通信时使用 HTTPS 而非 HTTP",
+  "--no-pre-allocate": "不预分配上传数据；默认启用预分配以提升上传性能，内存不足的系统可用此选项关闭",
+  "--version": "显示版本号并退出"
+}
