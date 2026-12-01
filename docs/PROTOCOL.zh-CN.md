@@ -20,7 +20,7 @@ Telnet/VNC/Serial/RDP 的 saved connection 生命周期也走同一入口，但�
 
 每个**交互 shell 会话**打开时，sidecar 在读循环外异步探测远端 shell（`printf '%s' "$SHELL"`，5s 超时判 Other），bash/zsh 会话即向 channel 键入一次 hook 安装行（与启动命令共用命令 FIFO，`interactive_shell_session` 门控——`spawnCommand`/`remote_command` 替代了 shell，绝不向其 stdin 键入 shell 语法）：
 
-- bash 在 `PROMPT_COMMAND` 前置 `__dbx_emit_cwd`，zsh 向 `precmd_functions` 前插同名函数，二者均在**每次提示符绘制前**发一帧 `ESC]7;file://<host><pwd>BEL`（与 SFTP 目录跟随共用同一信号源）；安装行带 `__DBX_CWD_ACTIVE` 幂等守卫与会话本地回滚保护，重复武装为远端 no-op。探测通常晚于首个 Prompt，sidecar 在探测期间短暂缓冲启动输出并扣住其中的首个 Prompt，只发布安装后的 Prompt，避免「先显示再清屏」造成首屏闪烁；探测失败或超时（探测预算 +1s）则原样放行。
+- bash 在 `PROMPT_COMMAND` 前置 `__dbx_emit_cwd`，zsh 向 `precmd_functions` 前插同名函数，二者均在**每次提示符绘制前**发一帧 `ESC]7;file://<host><pwd>BEL`（与 SFTP 目录跟随共用同一信号源）；安装行带 `__DBX_CWD_ACTIVE` 幂等守卫与会话本地回滚保护，重复武装为远端 no-op。探测与终端 channel **并发打开**（#326：终端 `CHANNEL_OPEN` 先入队、探测 channel 紧随其后，两者确认后分别发 PTY/shell 请求与探测 exec，探测结果与首个 Prompt 在同一个 RTT 窗口内到达；旧流程在终端就绪后才起探测，结果总晚约 1 个 RTT；服务端只放行一个 session channel 时被拒的是探测——降级为不装 hook，终端照常打开），探测结果仍可能略晚于首个 Prompt，sidecar 在探测期间短暂缓冲启动输出并扣住其中的首个 Prompt，只发布安装后的 Prompt，避免「先显示再清屏」造成首屏闪烁；探测失败或超时（探测预算 +1s）则原样放行。
 - 武装对会话全生命周期生效：SFTP「跟随目录」开关关闭只停前端导航，**不再拆除钩子**（`ssh/terminal/directoryTracking {enabled:false}` 现为纯前端语义）；开关开启遇已武装则跳过重复安装。
 - **前端提示符换行**（FinalShell/WindTerm 行为）：`lib/terminalPromptNewline.ts` 字节级变换器把 OSC 7 帧当"提示符即将绘制"信号——可见输出不在行首就在帧前补一帧 CRLF，命令无结尾换行的输出不再与下一个提示符粘连。变换器除插入外逐字节透传（不解码 UTF-8，zmodem 显示流/trzsz 嗅探不受影响）；备用屏（vim/top）与 zmodem/trzsz 传输期间只跟踪不插入；无钩子流（fish/nushell、命令会话、安装失败）恒等直通。会话切换/断开时随命令标记一并复位。
 
@@ -979,7 +979,7 @@ RDP 客户端（RDP-2，nyaterm-parity P3-4）：引擎为 RDP-1 vendored IronRD
 | `host` | string | 所属连接主机名/IP（连接不在注册表时为空串）；只读展示字段 |
 | `port` | number | 所属连接端口（连接不在注册表时回退 22） |
 | `username` | string | 所属连接登录用户（连接不在注册表时为空串） |
-| `connectTimings` | array | 连接耗时分解（#326）：`[{name, tookMs, atMs}]`，按发生顺序。串行阶段 `tookMs` = 自上一个标记起的区间耗时；并行事件（`first_remote_output` / `shell_detect_done` / `first_terminal_publish`）`tookMs` 恒为 0，只看 `atMs`（相对会话打开起点的毫秒）。阶段名：`dns_resolve`、`tcp_connect`、`tcp_kex_hostkey`（SSH 版本交换+KEX+主机密钥校验）、`auth_none_probe`、`auth_key_decode`、`auth_rsa_hash_probe`（仅 RSA/证书密钥出现）、`auth`、`channel_open`、以及上述三个并行事件；经跳板时跳板各跳的阶段按序追加。只含阶段名与毫秒数，**不含主机名/用户名/凭据**；会话复用已认证 transport（复制工作台）时只有 `channel_open` 起的阶段。新增阶段名向后兼容，前端对未知名回退展示原名 |
+| `connectTimings` | array | 连接耗时分解（#326）：`[{name, tookMs, atMs}]`，按发生顺序。串行阶段 `tookMs` = 自上一个标记起的区间耗时；并行事件（`first_remote_output` / `shell_detect_done` / `first_terminal_publish`）`tookMs` 恒为 0，只看 `atMs`（相对会话打开起点的毫秒）；`shell_detect_done` 与终端 channel 并发起步，典型值 ≈ `first_remote_output`（旧流程晚约 1 个 RTT）。口令加密私钥且连接里存了口令（`private-key` / `private-key-password`）时，`auth_key_decode` 的 bcrypt 解码与拨号/KEX/none 探测并行预取，该阶段只剩「取现成结果」，通常≈0（旧流程内联解码，约 140ms CPU）；认证请求序列与错误文案不变。阶段名：`dns_resolve`、`tcp_connect`、`tcp_kex_hostkey`（SSH 版本交换+KEX+主机密钥校验）、`auth_none_probe`、`auth_key_decode`、`auth_rsa_hash_probe`（仅 RSA/证书密钥出现）、`auth`、`channel_open`、以及上述三个并行事件；经跳板时跳板各跳的阶段按序追加。只含阶段名与毫秒数，**不含主机名/用户名/凭据**；会话复用已认证 transport（复制工作台）时只有 `channel_open` 起的阶段。新增阶段名向后兼容，前端对未知名回退展示原名 |
 
 内存态清单，sidecar 重启即清零；会话关闭（`ssh/session/close`、`workbench/close`、连接断开）后不再出现。
 
