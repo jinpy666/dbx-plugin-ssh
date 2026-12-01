@@ -399,19 +399,22 @@ pub(crate) async fn extract(
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let started = Instant::now();
 
-    // 归档大小：进度分母与无 /proc 预算的依据。sudo 车道的归档可能对登录用户
-    // 不可读，SFTP stat 失败就用调用方的提示。
-    let size = match runtime.sftp(session_id).await {
-        Ok(sftp) => sftp
-            .lock()
-            .await
-            .metadata(archive.clone())
-            .await
-            .ok()
-            .and_then(|metadata| metadata.size),
-        Err(_) => None,
-    }
-    .or(archive_size_hint);
+    // 归档大小：进度分母与无 /proc 预算的依据。调用方给了提示（整包车道恒给，
+    // 即刚传完的归档大小）就不再为它多花一个 SFTP 往返；否则 SFTP stat，sudo
+    // 车道的归档可能对登录用户不可读，stat 失败则大小未知。
+    let size = match archive_size_hint {
+        Some(hint) => Some(hint),
+        None => match runtime.sftp(session_id).await {
+            Ok(sftp) => sftp
+                .lock()
+                .await
+                .metadata(archive.clone())
+                .await
+                .ok()
+                .and_then(|metadata| metadata.size),
+            Err(_) => None,
+        },
+    };
 
     let progress = Progress {
         emitter,
