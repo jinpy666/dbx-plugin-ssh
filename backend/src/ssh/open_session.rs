@@ -120,21 +120,15 @@ impl SshRuntime {
         let terminal = async {
             let remote_shell = RemoteShell::Unknown;
             let directory_tracking_supported = true;
-            // #326：shell 探测与终端 channel 同时起步（见 shell_probe.rs），
-            // 探测结果不再晚于首个提示符约 1 个 RTT。
-            let (opened, shell_probe) = open_terminal_channel_with_probe(
+            // #326：shell 探测与终端 channel 同时起步（shell_probe.rs）。
+            let (opened, probe) = open_terminal_channel_with_probe(
                 &handle,
                 interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command),
                 &phase_clock,
+                reused_transport,
             )
             .await;
-            let mut channel = opened.map_err(|error| {
-                if reused_transport {
-                    format!("The authenticated SSH connection can no longer be reused; use New session to reconnect: {error}")
-                } else {
-                    format!("Failed to open terminal channel: {error}")
-                }
-            })?;
+            let mut channel = opened?;
             phase_clock.mark("channel_open");
             channel
                 .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
@@ -178,22 +172,16 @@ impl SshRuntime {
                     .await
                     .map_err(|error| format!("Failed to start remote command: {error}"))?;
             }
-            Ok::<_, String>((
-                remote_shell,
-                directory_tracking_supported,
-                channel,
-                shell_probe,
-            ))
+            Ok::<_, String>((remote_shell, directory_tracking_supported, channel, probe))
         }
         .await;
-        let (mut remote_shell, directory_tracking_supported, mut channel, shell_probe) =
-            match terminal {
-                Ok(terminal) => terminal,
-                Err(error) => {
-                    transport_lease.release().await;
-                    return Err(error);
-                }
-            };
+        let (mut remote_shell, directory_tracking_supported, mut channel, probe) = match terminal {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                transport_lease.release().await;
+                return Err(error);
+            }
+        };
 
         let mut session_id = request
             .requested_session_id
@@ -264,12 +252,10 @@ impl SshRuntime {
         // with the startup-commands input lines below. Only real shell
         // sessions: spawn exec / remote_command replace the shell, so typing
         // the hook line there would feed the command's stdin.
-        if let Some(shell_probe) = shell_probe {
+        if let Some(probe) = probe {
             let hook_tx = entry.terminal_tx.clone();
             tokio::spawn(async move {
-                // 探测已在终端 channel 打开时并发起步（shell_probe.rs）；这里只等
-                // 结果并经命令队列送进读循环。
-                let shell = shell_probe.finish().await;
+                let shell = probe.finish().await;
                 let _ = hook_tx
                     .send(TerminalCommand::InstallPromptHook { shell })
                     .await;

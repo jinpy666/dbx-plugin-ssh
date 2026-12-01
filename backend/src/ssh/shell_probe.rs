@@ -72,21 +72,27 @@ impl Drop for ShellProbe {
 /// 实现要点：先对终端的打开 future 轮询一次——`Handle::channel_open_session` 的第
 /// 一次 poll 就会把 `CHANNEL_OPEN` 放进 transport 的发送队列（bounded mpsc，空闲时
 /// 立即成功），之后再启动探测，队列 FIFO 保证终端的打开请求在线路上排在前面。
+///
+/// 打开失败时的错误文案（复用 transport 与否各一种）与改动前逐字一致。
 pub(super) async fn open_terminal_channel_with_probe(
     handle: &Arc<Handle<SshClient>>,
     probe: bool,
     clock: &Arc<PhaseClock>,
+    reused_transport: bool,
 ) -> (
-    Result<russh::Channel<client::Msg>, russh::Error>,
+    Result<russh::Channel<client::Msg>, String>,
     Option<ShellProbe>,
 ) {
-    open_terminal_channel_ordered(
-        handle,
-        probe,
-        clock,
-        std::env::var_os(SERIAL_PROBE_ENV).is_some(),
-    )
-    .await
+    let serial = std::env::var_os(SERIAL_PROBE_ENV).is_some();
+    let (opened, probe) = open_terminal_channel_ordered(handle, probe, clock, serial).await;
+    let opened = opened.map_err(|error| {
+        if reused_transport {
+            format!("The authenticated SSH connection can no longer be reused; use New session to reconnect: {error}")
+        } else {
+            format!("Failed to open terminal channel: {error}")
+        }
+    });
+    (opened, probe)
 }
 
 /// 降级开关的环境变量名，见模块注释。
