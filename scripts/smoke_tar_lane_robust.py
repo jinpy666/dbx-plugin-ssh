@@ -23,7 +23,17 @@ What it proves (docs/PERF_SFTP_TRANSFER.zh-CN.md §8):
   sudo        sftp/extract with sudo:true (pipe + PTY): staging, cancel, stall
   gz          .tar.gz archive: byte-position progress through gzip, cancel reaps tar+gzip
 
-Usage (see the doc for the container recipe):
+Container recipe (throwaway, 127.0.0.1 only, temp key; GNU variant adds `tar`, all add sudo/pv/bash):
+    Dockerfile:  FROM alpine:3.20
+                 ARG GNU_TAR=0
+                 RUN apk add --no-cache openssh-server bash coreutils sudo pv && [ "$GNU_TAR" = 1 ] && apk add --no-cache tar || true
+                 RUN adduser -D -s /bin/sh tester && ssh-keygen -A   # + authorized_keys for the temp key,
+                      # PasswordAuthentication no, AllowUsers tester, sudoers "tester ALL=(ALL) ALL" + a throwaway password
+                 CMD ["/usr/sbin/sshd","-D","-e"]
+    docker run -d -p 127.0.0.1:2461:22 <gnu image>   # busybox: same image without GNU_TAR; no-tar: rm /bin/tar
+    --target name:port:container   (name: gnu | busybox | notar | local; "local" = a macOS sshd, no /proc)
+
+Usage:
     DBX_PLUGIN_SIDECAR=.target/release/dbx-plugin-ssh \
       python3 scripts/smoke_tar_lane_robust.py --target gnu:2461:tar-lane-robust-gnu \
         --key /tmp/tar-lane-robust/keys/client --cases probe,roundtrip,merge,safety
