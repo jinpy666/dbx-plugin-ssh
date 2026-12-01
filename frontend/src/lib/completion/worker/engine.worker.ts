@@ -1,22 +1,29 @@
 // engine.worker（FIG 批次 2-2）：inline worker 入口。把真实 FigCompletionSource
-// 实现（manifest + vendored amazon-q parser，经冻结接缝 fig/source.ts）搬进
-// worker 线程执行。
+// 实现（vendored amazon-q parser，经冻结接缝 fig/source.ts）搬进 worker 线程执行。
 //
 // 纪律（roadmap 批次 2-2 / 方案 §43/§44）：
-// - 只 import 真实构造（figCompletionSource.ts），不修改其文件——并行 lane
-//   对该文件的后续改动随合并自动进入本 worker 包；
-// - 线协议 = engineRunner.ts 的 EngineWorkerRequest / EngineWorkerResponse
-//   （此处仅 type-only import，编译期擦除）；
+// - 只 import 引擎本体（figSourceEngine.ts）；**不 import 语料**——语料只在主 bundle
+//   里内联一份，worker 经 spec-request 按需向主线程取回（fig/specTransfer.ts，
+//   issue #326 单文件体积：此前语料在 worker 里又打包一份，~4.4MB raw / ~0.9MB gzip）；
+// - 线协议 = engineRunner.ts 的 EngineWorker* 类型（此处仅 type-only import，
+//   编译期擦除）；
 // - 任何异常 → 回 response:null（pass-through 空响应），worker 内绝不死；
 //   onmessage 接线层再兜一层 try/catch（§43：补全失败不得影响输入链路）。
 //
+// 懒语料流程（createLazyWorkerMessageHandler）：init 带来全部 spec 名 → resolve 时
+// 引擎读到未装载的 spec 记一次 miss（返回 undefined）→ 本次结果作废，向主线程
+// spec-request 取回 JSON → 装载并以全新引擎实例重跑（旧实例已缓存 undefined→null）
+// → 无 miss 时回执。每轮至少装载一个新名称，MAX_SPEC_ROUNDS 兜底。
+//
 // 测试注记：模块导入安全——Node（vitest 默认环境）无 self 时跳过接线；
-// 单测直接驱动导出的 createWorkerMessageHandler（纯函数化，不依赖全局）。
+// 单测直接驱动导出的 createWorkerMessageHandler / createLazyWorkerMessageHandler
+// （纯函数化，不依赖全局）。
 
 import type { CompletionResponse } from "../core/types";
-import type { FigCompletionSource, FigSourceRequest } from "../fig/source";
-import { createFigCompletionSource } from "../fig/figCompletionSource";
-import type { EngineWorkerRequest, EngineWorkerResponse } from "./engineRunner";
+import type { FigCompletionSource, FigSourceRequest, FigSpecManifest } from "../fig/source";
+import { createFigSourceEngine } from "../fig/figSourceEngine";
+import { SpecStore } from "../fig/specTransfer";
+import type { EngineWorkerOutbound, EngineWorkerRequest, EngineWorkerResponse } from "./engineRunner";
 
 const TRIGGERS: ReadonlyArray<FigSourceRequest["trigger"]> = ["typing", "tab", "manual"];
 
@@ -49,6 +56,160 @@ export function createWorkerMessageHandler(
       });
     } catch {
       // post 失败等一切意外到此吞掉：worker 不因单条消息退出
+    }
+  };
+}
+
+/** 单请求最多向主线程取 spec 的轮数（链式 loadSpec / isCommand 包装器的深度远小于此）。 */
+export const MAX_SPEC_ROUNDS = 6;
+/** 主线程不回 spec-reply 时的等待上限：超时 → 本次请求回 null（pass-through）。 */
+export const SPEC_FETCH_TIMEOUT_MS = 5000;
+
+export interface LazyWorkerHandlerOptions {
+  post: (message: EngineWorkerOutbound) => void;
+  /** 测试注入：默认 figSourceEngine（真实 parser）。manifest = 懒视图。 */
+  createSource?: (manifest: FigSpecManifest) => FigCompletionSource;
+  fetchTimeoutMs?: number;
+}
+
+function postResponse(
+  post: (message: EngineWorkerOutbound) => void,
+  request: FigSourceRequest,
+  response: CompletionResponse | null,
+): void {
+  post({
+    kind: "response",
+    requestId: request.requestId,
+    revision: request.revision,
+    sessionId: request.sessionId,
+    response,
+  });
+}
+
+/** 同步 resolve 的兜底封装：异常 / 非法产物 → null。 */
+function resolveSafely(source: FigCompletionSource, request: FigSourceRequest): CompletionResponse | null {
+  try {
+    const outcome = source.resolve(request);
+    return isResponseLike(outcome) ? outcome : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 懒语料版消息处理：在 createWorkerMessageHandler 的"resolve → 回执"之上增加
+ * init / spec-reply 两类入站消息与 spec-request 出站消息（见文件头流程）。
+ * 回执顺序不保证与请求顺序一致（需要取 spec 的请求晚于不需要的）——runner 按
+ * requestId 结清、controller 三重 guard，与既有 Promise 契约一致。
+ */
+export function createLazyWorkerMessageHandler(options: LazyWorkerHandlerOptions): (data: unknown) => void {
+  const { post } = options;
+  const createSource = options.createSource ?? ((manifest) => createFigSourceEngine({ manifest }));
+  const fetchTimeoutMs = options.fetchTimeoutMs ?? SPEC_FETCH_TIMEOUT_MS;
+
+  let store = new SpecStore([]);
+  let source = createSource(store.createManifest());
+  let initialized = false;
+  let nextFetchId = 1;
+  /** 在途的取回：name → 该批次 Promise（resolve(true)=已装载，false=超时/失败）。 */
+  const inflight = new Map<string, Promise<boolean>>();
+  const waiters = new Map<number, (specs: Record<string, unknown>) => void>();
+
+  /** 装载新 spec 后必须换引擎：旧实例的 convertedCache 已缓存 undefined→null。 */
+  const rebuildSource = (): void => {
+    source = createSource(store.createManifest());
+  };
+
+  const fetchNames = (names: string[]): Promise<boolean> => {
+    const pending: Promise<boolean>[] = [];
+    const fresh: string[] = [];
+    for (const name of names) {
+      if (store.has(name)) continue;
+      const running = inflight.get(name);
+      if (running !== undefined) pending.push(running);
+      else fresh.push(name);
+    }
+    if (fresh.length > 0) {
+      const id = nextFetchId;
+      nextFetchId += 1;
+      const batch = new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          waiters.delete(id);
+          resolve(false);
+        }, fetchTimeoutMs);
+        waiters.set(id, (specs) => {
+          clearTimeout(timer);
+          for (const name of fresh) {
+            const json = specs[name];
+            store.put(name, typeof json === "string" ? json : null);
+          }
+          rebuildSource();
+          resolve(true);
+        });
+      });
+      for (const name of fresh) inflight.set(name, batch);
+      void batch.then(() => {
+        for (const name of fresh) inflight.delete(name);
+      });
+      pending.push(batch);
+      try {
+        post({ kind: "spec-request", id, names: fresh });
+      } catch {
+        // 通道已坏：超时定时器兜底结清
+      }
+    }
+    return Promise.all(pending).then((results) => results.every(Boolean));
+  };
+
+  const answer = async (request: FigSourceRequest): Promise<void> => {
+    let response: CompletionResponse | null = null;
+    try {
+      for (let round = 0; round <= MAX_SPEC_ROUNDS; round += 1) {
+        const outcome = resolveSafely(source, request);
+        const misses = store.takeMisses();
+        if (misses.length === 0) {
+          response = outcome;
+          break;
+        }
+        if (round === MAX_SPEC_ROUNDS) break;
+        if (!(await fetchNames(misses))) break;
+      }
+    } catch {
+      response = null;
+    }
+    try {
+      postResponse(post, request, response);
+    } catch {
+      // post 失败吞掉：worker 不因单条消息退出
+    }
+  };
+
+  return (data: unknown) => {
+    try {
+      if (typeof data !== "object" || data === null) return;
+      const kind = (data as { kind?: unknown }).kind;
+      if (kind === "init") {
+        const names = (data as { names?: unknown }).names;
+        if (initialized || !Array.isArray(names)) return;
+        initialized = true;
+        store = new SpecStore(names.filter((name): name is string => typeof name === "string"));
+        rebuildSource();
+        return;
+      }
+      if (kind === "spec-reply") {
+        const { id, specs } = data as { id?: unknown; specs?: unknown };
+        if (typeof id !== "number" || typeof specs !== "object" || specs === null) return;
+        const waiter = waiters.get(id);
+        if (waiter === undefined) return;
+        waiters.delete(id);
+        waiter(specs as Record<string, unknown>);
+        return;
+      }
+      const request = parseRequest(data);
+      if (request === null) return;
+      void answer(request);
+    } catch {
+      // 一切意外在此吞掉：worker 不因单条消息退出
     }
   };
 }
@@ -91,8 +252,6 @@ function isResponseLike(value: unknown): value is CompletionResponse {
 // 入口接线：真实 source + postMessage 通道（Node/vitest 导入时静默跳过）
 // ---------------------------------------------------------------------------
 
-const source: FigCompletionSource = createFigCompletionSource();
-
 /** 最小 worker 宿主面（避免引入 webworker lib 与 DOM lib 的全局声明冲突）。 */
 interface WorkerScope {
   postMessage(message: unknown): void;
@@ -104,8 +263,10 @@ if (typeof selfRef === "object" && selfRef !== null) {
   const scope = selfRef as Partial<WorkerScope>;
   const post = scope.postMessage;
   if (typeof post === "function") {
-    const handleMessage = createWorkerMessageHandler(source, (message) => {
-      post.call(selfRef, message);
+    const handleMessage = createLazyWorkerMessageHandler({
+      post: (message) => {
+        post.call(selfRef, message);
+      },
     });
     scope.onmessage = (event: { data: unknown }) => {
       try {

@@ -10,7 +10,7 @@ import { pickGhostMatch } from "../lib/terminalGhostSuggest";
 import { CompletionController, type CompletionGeneratorChannel } from "../lib/completion/CompletionController";
 import { applyEditToText, longestCommonPrefixEdit } from "../lib/completion/core/edit";
 import { rankItems } from "../lib/completion/core/ranking";
-import { figCompletionSource } from "../lib/completion/fig/figCompletionSource";
+import { figCompletionSource, figSpecProvider } from "../lib/completion/fig/figCompletionSource";
 import { GeneratorScheduler } from "../lib/completion/fig/generatorScheduler";
 import { resolveCompletionKey, type CompletionKeyboardState } from "../lib/completion/keyboard";
 import { withShellBuiltinsSource, detectShellKind } from "../lib/completion/shell/shellBuiltins";
@@ -112,7 +112,7 @@ const lastTerminalCommand = ref<string | null>(null);
 // 内建命令 source——fig 语料 pass-through 且提示符判出 PowerShell/cmd 时，
 // 命令名位补 cmdlet/内建命令候选；detect 读 xterm buffer，只能在主线程，
 // 故必须在 runner（worker）外侧包装，worker 内不感知。
-const completionEngineSource = createEngineRunner({ createSource: () => figCompletionSource });
+const completionEngineSource = createEngineRunner({ createSource: () => figCompletionSource, specProvider: figSpecProvider });
 // inline worker 无 GC 兜底：工作台重挂载（webview 重建/HMR）时旧 runner 的
 // 常驻线程必须显式回收，否则每次挂载泄漏一个 worker。
 onBeforeUnmount(() => completionEngineSource.dispose());
