@@ -15,6 +15,8 @@ interface FolderUploadEntry {
  * 清单 → 逐目录 sftp/createDirectory（逐个 ensure，父先于子）→ 逐文件
  * uploadSource（冲突策略：rename/overwrite 交给既有 resolveUploadDuplicateName；
  * ask 在批量下降级为「已存在即跳过」+ 完成提示计数，避免上百次弹窗交互）。
+ * 本批成功新建的目录必为空目录，其下文件直接带 duplicatePreCheckedAbsent
+ * 上传，省掉每文件 1–2 个 exists/rename 探测往返（issue #305 遗留）。
  * 能力探测：浏览器无 webkitdirectory 支持时入口隐藏（onMounted 一次性探测）。 */
 export function useFolderUpload(options: {
   t: (key: string, values?: Record<string, string | number>) => string;
@@ -127,12 +129,17 @@ export function useFolderUpload(options: {
     // 在高 RTT 链路上每个目录白等一个往返）；单目录失败不阻断（文件上传会
     // 因目录缺失自然失败并计入 failed），创建失败只降级提示。
     const mkdirMethod = sudoUpload() ? "sudo/mkdir" : "sftp/createDirectory";
+    // 本批成功新建的目录（相对路径）：MKDIR 成功 = 该目录此前不存在 = 空
+    // 目录，其下的文件不可能撞名——逐文件 exists/rename 预检全部免掉
+    // （issue #305 遗留：高 RTT 链路上每文件 1–2 个探测往返）。
+    const createdDirs = new Set<string>();
     for (const batch of groupDirectoriesByDepth(plan.directories)) {
       await Promise.all(batch.map(async (relative) => {
         try {
           // sudo 车道建目录换 sudo/mkdir（参数族同用 path），父目录不可写时
           // SFTP createDirectory 必失败。
           await window.dbxPlugin.invoke(mkdirMethod, { sessionId, path: joinRemote(base, relative) });
+          createdDirs.add(relative);
         } catch {
           // 已存在/权限不足等：由后续文件上传结果兜底，这里不中止整批。
         }
@@ -157,22 +164,26 @@ export function useFolderUpload(options: {
         const dirSegments = segments.slice(0, -1);
         const fileName = segments[segments.length - 1];
         const targetDir = dirSegments.length ? joinRemote(base, dirSegments.join("/")) : base;
+        // 落点在本批新建目录里：目录为空，撞名不可能发生，跳过全部预检。
+        const freshDir = dirSegments.length > 0 && createdDirs.has(dirSegments.join("/"));
         try {
           // ask 模式批量降级：预检已存在则跳过；不存在则带 preCheckedAbsent
           // 上传，免去 uploadSource 内的第二次 exists（评审 M-4）。sudo 车道
           // 预检换 sudo/exists（目标目录不可读时 sftp/exists 恒 false）。
           if (loadTransferDuplicatePolicy() === "ask") {
-            const existsMethod = sudoUpload() ? "sudo/exists" : "sftp/exists";
-            const probe = await window.dbxPlugin.invoke<{ exists: boolean }>(existsMethod, { sessionId, path: joinRemote(targetDir, fileName) }).catch(() => ({ exists: false }));
-            if (probe.exists === true) {
-              skipped += 1;
-              progress = settleFolderUploadFile(progress, { file, ok: false });
-              publish();
-              return;
+            if (!freshDir) {
+              const existsMethod = sudoUpload() ? "sudo/exists" : "sftp/exists";
+              const probe = await window.dbxPlugin.invoke<{ exists: boolean }>(existsMethod, { sessionId, path: joinRemote(targetDir, fileName) }).catch(() => ({ exists: false }));
+              if (probe.exists === true) {
+                skipped += 1;
+                progress = settleFolderUploadFile(progress, { file, ok: false });
+                publish();
+                return;
+              }
             }
             await uploadSource(fileName, file.size, entry.readChunk, undefined, targetDir, { duplicatePreCheckedAbsent: true });
           } else {
-            await uploadSource(fileName, file.size, entry.readChunk, undefined, targetDir);
+            await uploadSource(fileName, file.size, entry.readChunk, undefined, targetDir, freshDir ? { duplicatePreCheckedAbsent: true } : undefined);
           }
           progress = settleFolderUploadFile(progress, { file, ok: true });
         } catch {

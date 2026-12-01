@@ -140,3 +140,66 @@ python3 scripts/smoke_tree_parallel.py --port <限速代理> --key <临时私钥
   的安全网，本轮未动。
 - ≥ 200 个文件的目录上传走 tar 整包车道（一次上传 + 一条远端 `tar`），本轮未重测。
 - 真实宿主的 IPC 开销仍未测量。
+
+## 7. 第三轮：单文件上传与 tar 整包车道（分支 `codex/ssh/upload-small`，基线 `a5607a5d`）
+
+§6.4 点名的两项遗留——「单文件上传 ~6 个往返」与「tar 整包车道未重测」——本轮闭环。
+测量环境同 §6（本地一次性 sshd + `latency_proxy.py`，RTT ≈ 50 ms；Python 驱动真实 sidecar），
+逐文件 SHA-256 全部 `verified=True`。工具：`scripts/sftp_small_upload_bench.py`（单文件/批次打点）、
+`scripts/smoke_folder_archive.py`（tar 车道正确性）。
+
+### 7.1 单文件上传：~6–7.5 往返 → 4.2–4.3 往返（新建/覆盖同价）
+
+改动前的单文件（≤8 MiB 单车道）往返构成：`create`(1) → 写片(1) → `flush`=排空写回执+FSYNC(2) →
+路径 STAT 尺寸校验(1) → 甩手 CLOSE(0，**写回执与 CLOSE 状态被丢弃**) → 提交：STAT(target)(1) →
+SETSTAT∥RENAME-aside(1) → RENAME(1)，合计新建 6.4、覆盖 7.5 RTT。三处收减：
+
+| 改动 | 语义 |
+| --- | --- |
+| `finish_sole_lane`（单车道收尾） | FSYNC/FSTAT/可选 FSETSTAT 一批发出（SFTP 服务端按通道内顺序执行，FSTAT 必见全部写入），CLOSE 改为 await：2 个往返，且**每次写回执、FSYNC、尺寸全部仍被校验**（尺寸改由写同一句柄的 FSTAT，强于原路径 STAT） |
+| `create ∥ STAT(target)` 目标探测（`push_spool` 的 `probe_target`） | 提交要用的目标属性与 create 同一往返取回，提交时免单独 STAT。陈旧探测的安全性由下一行兜底 |
+| 投机提交（`commit_remote_file_probed`） | `SETSTAT ∥ RENAME(target→backup，恒发) ∥ RENAME(temp→target)` 单往返。目标存在则**先挪 backup 再落位**（绝不无条件覆盖）；推送中出现的第三方文件被挪进 `.backup` 且**保留不删**；SETSTAT/最终 RENAME 失败照旧回滚、删暂存、原文不动（#37）；未探测路径为 STAT∥aside + SETSTAT∥final 两往返 |
+
+实测（50 ms RTT，中位数）：新建 264 ms（5.3 RTT）→ **213 ms（4.3）**；覆盖 372 ms（7.5）→
+**212 ms（4.2）**；0 B/1 KiB/64 KiB/1 MiB 全部一致（1 MiB 的纯传输时间已含在内）。
+多车道大文件推送收尾未动（flush + 路径 STAT），但提交序列同样省 1 个往返。
+
+**评审点名（数据完整性）**：①旧路径丢弃写回执是本轮修复的缺陷，不是新引入的风险；②探测陈旧只可能
+错置 SETSTAT 的 mode 位，不会覆盖未见内容（aside 结果在提交时重推导「目标是否存在」）；③
+「推送前存在、提交时已消失」的目标：aside 失败 NO_SUCH_FILE → 纯 rename 落位，与原行为一致。
+
+### 7.2 批次自适应并发：评估结论 = 不改代码，尊重用户上限
+
+120 × 4 KiB @50 ms RTT：并发 1 = 4.3 个/s，并发 3（默认）= **10.7 个/s**（§6 基线 8.0），
+并发 8（`transfer_max_active=8`）= 20.5 个/s；本机回环并发 3 ≈ 并发 8（~55 个/s，饱和）。
+批次并发已是 `min(transfer_concurrency, transfer_max_active)`——两个都是用户设置，
+**上限内已取到最大，没有可以悄悄放宽的空间**；要更快只能由用户在高 RTT 链路上同时调高两个偏好
+（设置面板已可配）。单文件往返消减对全部并发档位生效（并发 3：8.0 → 10.7 个/s）。
+
+### 7.3 tar 整包车道重测：阈值 200 维持
+
+203 文件（200×~1 KiB + unicode 名 + 空文件 + 1 MiB + GNU LongLink 长名）打成 1.4 MiB tar：
+50 ms RTT 下上传 0.22 s + 远端解包 0.26 s = **0.48 s**；逐文件车道同规模 ≈ 19 s（10.7 个/s），
+40×。正确性（`smoke_folder_archive.py` 11 项全过）：逐文件 SHA-256、unicode/长名/空文件、
+符号链接成员透传、`../` 与绝对路径成员拒绝（解包前拦截）、坏档（全零）拒绝、覆盖语义
+（overwrite=true 幂等；不带 overwrite 报 already contains）、只读目标目录失败上抛、
+推送中取消清干净远端 `.dbx-upload-*` 暂存（取消/暂停：`sftp/transfer/pause` 仅下载车道，上传无暂停）。
+**空目录**：`webkitdirectory` 的 FileList 不携带空目录，tar/逐文件两条车道都无法表达（平台输入边界，
+登记为已知限制，非本轮回归）。tar 车道 mode 统一 0644/uid=gid=0 依旧（前端写 tar 头既有边界）。
+
+### 7.4 复现
+
+```bash
+# 一次性 sshd（127.0.0.1:2441，密钥认证）+ 代理（RTT ≈ 50 ms）
+python3 scripts/latency_proxy.py --listen 2442 --target-port 2441 --delay-ms 25 &
+export DBX_PLUGIN_SIDECAR=$PWD/.target/release/dbx-plugin-ssh
+python3 scripts/sftp_small_upload_bench.py --port 2442 --rtt-ms 50 --key <临时私钥> --overwrite
+python3 scripts/sftp_small_upload_bench.py --port 2442 --rtt-ms 50 --key <临时私钥> --phase batch --batch-files 120 --concurrency 1,3,8 --pref transfer_max_active=8
+python3 scripts/smoke_folder_archive.py --port 2442 --rtt-ms 50 --key <临时私钥>
+```
+
+### 7.5 未覆盖 / 已知边界
+
+- 真实宿主 IPC 每条消息开销仍未测量（沿 §3 的结论）。
+- 多车道大文件的收尾仍是 flush + 路径 STAT（多车道 FSTAT 需逐车道对账，收益小）。
+- `sftp/extract` 的 `REMOTE_TAR_TIMEOUT_SECS=120`：超大归档（数十 GB）在慢链路上的解包耗时尚未压测。

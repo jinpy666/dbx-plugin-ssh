@@ -138,9 +138,24 @@ describe("useFolderUpload per-file lane", () => {
     expect(deps.showNotice).toHaveBeenCalledWith('folderUpload.completed|{"count":2}');
   });
 
+  it("skips duplicate probes for files in directories created by this batch", async () => {
+    // MKDIR 成功 = 目录此前不存在 = 空目录：逐文件 exists/rename 预检全部免掉。
+    const { api, deps, invoke } = mount();
+    await api.uploadFolderFiles([entry("dir/a.txt"), entry("b.txt")]);
+
+    expect(invoke.mock.calls.some(([method]) => method === "sftp/exists")).toBe(false);
+    expect(deps.uploadSource.mock.calls.map((call) => call[5])).toEqual([
+      { duplicatePreCheckedAbsent: true },
+      undefined,
+    ]);
+    expect(deps.showNotice).toHaveBeenCalledWith('folderUpload.completed|{"count":2}');
+  });
+
   it("skips existing files under the ask policy and reports the skip count", async () => {
     const { api, deps, invoke } = mount({ policy: "ask" });
     invoke.mockImplementation(async (method: string, params?: { path?: string }) => {
+      // mkdir 失败模拟「目标目录早已存在」：其中的文件必须逐个探测。
+      if (method === "sftp/createDirectory") throw new Error("already exists");
       if (method === "sftp/exists") return { exists: params?.path?.endsWith("a.txt") === true };
       return {};
     });
@@ -167,6 +182,11 @@ describe("useFolderUpload per-file lane", () => {
 
   it("switches mkdir and the exists probe to the sudo family", async () => {
     const { api, deps, invoke } = mount({ sudo: true, policy: "ask" });
+    invoke.mockImplementation(async (method: string) => {
+      // mkdir 失败（目录早已存在）才会走到逐文件 sudo/exists 探测。
+      if (method === "sudo/mkdir") throw new Error("already exists");
+      return {};
+    });
     await api.uploadFolderFiles([entry("dir/a.txt")]);
     const methods = invoke.mock.calls.map(([method]) => method);
     expect(methods).toContain("sudo/mkdir");

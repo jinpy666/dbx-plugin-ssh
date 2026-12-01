@@ -1,4 +1,4 @@
-use super::transfer_paths::{commit_remote_file, remote_transfer_paths};
+use super::transfer_paths::{commit_remote_file, commit_remote_file_probed, remote_transfer_paths};
 use super::upload_meta::remove_upload_meta;
 use super::*;
 
@@ -525,6 +525,9 @@ impl SshRuntime {
                         }
                     }
                 }
+                // 小文件推送时顺带探测目标属性（与 create 同一往返），提交时
+                // 不再单独 STAT；见 `push_spool` / `commit_remote_file_probed`。
+                let mut commit_probe = None;
                 if let Some(handle) = early_handle {
                     // 推送早已随分片开跑，这里只等它收尾（通常只剩最后一段）。
                     handle
@@ -533,21 +536,24 @@ impl SshRuntime {
                 } else {
                 // 普通直传：压缩预推阶段可能留下非零计数，从 0 重新计起。
                 transferred_bytes.store(0, Ordering::Release);
-                this.push_spool(
-                    &sftp,
-                    &session_id,
-                    &task_id,
-                    &local_path,
-                    &push_target,
-                    expected_size,
-                    served_compression,
-                    &transferred_bytes,
-                    &cancelled,
-                    &cancel_reason,
-                    &emitter,
-                    None,
-                )
-                .await?;
+                commit_probe = this
+                    .push_spool(
+                        &sftp,
+                        &session_id,
+                        &task_id,
+                        &local_path,
+                        &push_target,
+                        expected_size,
+                        served_compression,
+                        &transferred_bytes,
+                        &cancelled,
+                        &cancel_reason,
+                        &emitter,
+                        None,
+                        // sudo 车道经 `sudo mv` 提交，不需要目标属性探测。
+                        sudo_staging.is_none().then_some(remote_path.as_str()),
+                    )
+                    .await?;
                 }
                 // 提交分道：sudo 车道经 exec `sudo mv` 让位提交（含回滚）；
                 // 普通车道走 SFTP 同目录 rename 原子提交。
@@ -556,7 +562,16 @@ impl SshRuntime {
                         this.commit_sudo_upload(&session_id, staging, &remote_path, &backup)
                             .await
                     }
-                    None => commit_remote_file(&sftp, &temporary, &remote_path, &backup).await,
+                    None => {
+                        commit_remote_file_probed(
+                            &sftp,
+                            &temporary,
+                            &remote_path,
+                            &backup,
+                            commit_probe,
+                        )
+                        .await
+                    }
                 }
             }
             .await;
