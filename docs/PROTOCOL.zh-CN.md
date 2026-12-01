@@ -22,6 +22,7 @@ Telnet/VNC/Serial/RDP 的 saved connection 生命周期也走同一入口，但�
 
 - bash 在 `PROMPT_COMMAND` 前置 `__dbx_emit_cwd`，zsh 向 `precmd_functions` 前插同名函数，二者均在**每次提示符绘制前**发一帧 `ESC]7;file://<host><pwd>BEL`（与 SFTP 目录跟随共用同一信号源）；安装行带 `__DBX_CWD_ACTIVE` 幂等守卫与会话本地回滚保护，重复武装为远端 no-op。探测通常晚于首个 Prompt，sidecar 在探测期间短暂缓冲启动输出并扣住其中的首个 Prompt，只发布安装后的 Prompt，避免「先显示再清屏」造成首屏闪烁；探测失败或超时（探测预算 +1s）则原样放行。
 - 武装对会话全生命周期生效：SFTP「跟随目录」开关关闭只停前端导航，**不再拆除钩子**（`ssh/terminal/directoryTracking {enabled:false}` 现为纯前端语义）；开关开启遇已武装则跳过重复安装。
+- **正向证据门与 `disable_auto_input`（issue #108 堡垒机兼容，`docs/BASTION_COMPAT.zh-CN.md`）**：hook 安装行是向 PTY 键入的字节，在堡垒机主机菜单/二次输入提示上会被当成「选择」。因此 hook 的**隐式安装**（探测完成、提示符静默、兜底超时、用户先于提示符输入四条路径）一律先对被扣住的启动输出判定（`ssh/hook_gate.rs`）：判为 shell 提示符（`$ # % > ❯` 尾巴、powerline/箭头字形，或带标题/cwd/OSC 133/`ESC[?2004h` 等 shell 才发的序列）才装；出现菜单特征（编号选项列表、`请输入/请选择/Opt>`、以冒号收尾的输入提示）或两者皆无（Unknown）则**不装**，被扣住的启动输出原样放行（含末尾提示符）。显式 `ssh/terminal/directoryTracking {enabled:true}`（含前端按持久化偏好在会话打开后立刻发来的那一次）在启动窗口内不再立刻键入，改走同一道门；被拒（判为菜单，或连接开启了 `disable_auto_input`）时回报流 2 状态帧 `directory-tracking-unavailable`，前端据此关掉跟随开关并提示，终端保持可用。连接字段 `disable_auto_input`（boolean，默认 false，高级选项）为每连接总开关：开启后不探测 shell、不装 hook、不执行启动命令、不发终端保活击键、不挂终端 auto-sudo 与触发器；登录期认证（含 keyboard-interactive MFA）不受影响，用户自己的按键照常透传。用户显式配置的启动命令（Tabby login-script 语义）不受证据门约束——它们本就是用户为菜单写的自动化。
 - **前端提示符换行**（FinalShell/WindTerm 行为）：`lib/terminalPromptNewline.ts` 字节级变换器把 OSC 7 帧当"提示符即将绘制"信号——可见输出不在行首就在帧前补一帧 CRLF，命令无结尾换行的输出不再与下一个提示符粘连。变换器除插入外逐字节透传（不解码 UTF-8，zmodem 显示流/trzsz 嗅探不受影响）；备用屏（vim/top）与 zmodem/trzsz 传输期间只跟踪不插入；无钩子流（fish/nushell、命令会话、安装失败）恒等直通。会话切换/断开时随命令标记一并复位。
 
 

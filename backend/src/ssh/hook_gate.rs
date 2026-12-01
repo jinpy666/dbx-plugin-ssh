@@ -26,8 +26,11 @@ use super::*;
 
 /// 只看缓冲末尾这么多字节：横幅可能很长，菜单/提示符特征都在最后几屏。
 const EVIDENCE_WINDOW: usize = 8 * 1024;
-/// 编号选项行扫描范围（最后 N 个可见行）。
-const OPTION_SCAN_LINES: usize = 60;
+/// 编号选项行扫描范围（提示符之前的最后 N 个可见行）：菜单的选项列表紧贴提示符，
+/// 而 MOTD 里偶发的编号内容后面通常还跟着别的行，扫得太远会把普通服务器误判成菜单。
+const OPTION_SCAN_LINES: usize = 12;
+/// 横幅关键词扫描范围（最后 N 个可见行）。
+const BANNER_SCAN_LINES: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartupEvidence {
@@ -111,7 +114,11 @@ fn numbered_option_line(line: &str) -> bool {
         Some(')' | ']' | '）' | '】' | '.' | '、' | ':' | '：' | '-') => {
             // 之后必须还有内容（排除孤立的 `1.`/版本号 `1.2.3` 这类）。
             let after = chars.as_str();
-            after.trim().chars().next().is_some_and(|c| !c.is_ascii_digit())
+            after
+                .trim()
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_ascii_digit())
         }
         Some(' ') => rest.starts_with("  ") && rest.trim().chars().next().is_some(),
         _ => false,
@@ -126,11 +133,29 @@ fn words_lower(text: &str) -> Vec<String> {
 }
 
 const CJK_CHOICE_TOKENS: &[&str] = &["请输入", "请选择", "输入序号", "选择序号", "序号", "编号"];
-const CHOICE_WORDS: &[&str] = &["opt", "option", "options", "select", "choose", "choice", "input", "search", "menu"];
+const CHOICE_WORDS: &[&str] = &[
+    "opt", "option", "options", "select", "choose", "choice", "input", "search", "menu",
+];
 const BANNER_TOKENS: &[&str] = &[
-    "请输入", "请选择", "输入序号", "选择序号", "主机列表", "资产列表", "服务器列表", "选择主机",
-    "host list", "select a host", "select host", "select server", "choose a host", "please select",
-    "please choose", "please input", "enter the number", "enter number", "opt>",
+    "请输入",
+    "请选择",
+    "输入序号",
+    "选择序号",
+    "主机列表",
+    "资产列表",
+    "服务器列表",
+    "选择主机",
+    "host list",
+    "select a host",
+    "select host",
+    "select server",
+    "choose a host",
+    "please select",
+    "please choose",
+    "please input",
+    "enter the number",
+    "enter number",
+    "opt>",
 ];
 
 /// 末尾的未换行文本是否像「向用户要输入」而不是 shell 提示符。
@@ -143,7 +168,10 @@ fn tail_is_input_prompt(tail: &str) -> bool {
     if matches!(last, ':' | '：' | '?' | '？') {
         return true;
     }
-    if CJK_CHOICE_TOKENS.iter().any(|token| trimmed.contains(token)) {
+    if CJK_CHOICE_TOKENS
+        .iter()
+        .any(|token| trimmed.contains(token))
+    {
         return true;
     }
     if last == '>' {
@@ -151,7 +179,10 @@ fn tail_is_input_prompt(tail: &str) -> bool {
         // `[Host]>`（方括号内没有 user@host 形态）
         let bracketed = lower.starts_with('[') && lower.ends_with("]>") && !lower.contains('@');
         let words = words_lower(&lower);
-        return bracketed || words.iter().any(|word| CHOICE_WORDS.contains(&word.as_str()));
+        return bracketed
+            || words
+                .iter()
+                .any(|word| CHOICE_WORDS.contains(&word.as_str()));
     }
     false
 }
@@ -169,10 +200,16 @@ fn looks_like_menu(visible: &str) -> bool {
         .filter(|line| !line.is_empty())
         .collect();
     let recent = &lines[lines.len().saturating_sub(OPTION_SCAN_LINES)..];
-    if recent.iter().filter(|line| numbered_option_line(line)).count() >= 2 {
+    if recent
+        .iter()
+        .filter(|line| numbered_option_line(line))
+        .count()
+        >= 2
+    {
         return true;
     }
-    let lower = recent.join("\n").to_lowercase();
+    let banner = &lines[lines.len().saturating_sub(BANNER_SCAN_LINES)..];
+    let lower = banner.join("\n").to_lowercase();
     BANNER_TOKENS.iter().any(|token| lower.contains(token))
 }
 
@@ -244,10 +281,15 @@ pub(super) fn release_unless_shell(
 
 /// 显式开启目录跟随（含前端按持久化偏好在会话打开后自动调用）的闸门：
 /// 启动输出（尚被扣住时现判，否则沿用先前判定）为菜单/二次输入时拒绝。
-pub(super) fn explicit_blocked(evidence: &mut Option<StartupEvidence>, held: Option<&[u8]>) -> bool {
-    if evidence.is_none() {
-        if let Some(buffer) = held {
-            *evidence = Some(classify_startup_output(buffer));
+pub(super) fn explicit_blocked(
+    evidence: &mut Option<StartupEvidence>,
+    held: Option<&[u8]>,
+) -> bool {
+    // 只记下有结论的判定：启动输出还没收全时的 Unknown 不能盖住日后更完整的判定。
+    if let Some(buffer) = held {
+        let verdict = classify_startup_output(buffer);
+        if verdict != StartupEvidence::Unknown {
+            *evidence = Some(verdict);
         }
     }
     *evidence == Some(StartupEvidence::Menu)
@@ -287,7 +329,10 @@ mod tests {
         let who = "ops@host";
         let eol = "\r\n";
         let cases: Vec<(&str, String)> = vec![
-            ("ubuntu bash", format!("Last login: Mon Dec  1 09:00:00 2026 from 10.0.0.2{eol}{who}:~$ ")),
+            (
+                "ubuntu bash",
+                format!("Last login: Mon Dec  1 09:00:00 2026 from 10.0.0.2{eol}{who}:~$ "),
+            ),
             ("root bash", format!("Welcome to Debian{eol}{who}:/etc# ")),
             ("centos bash", "[root@box ~]# ".to_string()),
             ("zsh percent", "plain% ".to_string()),
@@ -296,17 +341,36 @@ mod tests {
             ("csh", "host:~ % ".to_string()),
             ("fish", "ops@host ~> ".to_string()),
             ("starship", "\x1b[1;32m❯\x1b[0m ".to_string()),
-            ("oh-my-zsh arrow", "\x1b[1;32m➜ \x1b[36m ~\x1b[0m ".to_string()),
+            (
+                "oh-my-zsh arrow",
+                "\x1b[1;32m➜ \x1b[36m ~\x1b[0m ".to_string(),
+            ),
             ("kali two-line", format!("┌──(kali㉿kali)-[~]{eol}└─$ ")),
-            ("p10k with 2004h", "\x1b[?2004h\x1b[0m\x1b[27m ops@host  ~  ".to_string()),
-            ("powerline bash glyph", "\x1b[44m ops \x1b[0m\u{e0b0} ".to_string()),
-            ("title osc then odd prompt", format!("\x1b]0;{who}: ~\x07{who} ~ λ ")),
+            (
+                "p10k with 2004h",
+                "\x1b[?2004h\x1b[0m\x1b[27m ops@host  ~  ".to_string(),
+            ),
+            (
+                "powerline bash glyph",
+                "\x1b[44m ops \x1b[0m\u{e0b0} ".to_string(),
+            ),
+            (
+                "title osc then odd prompt",
+                format!("\x1b]0;{who}: ~\x07{who} ~ λ "),
+            ),
         ];
         for (name, prompt) in cases {
-            assert_eq!(classify(&prompt), StartupEvidence::Shell, "{name}: {prompt:?}");
+            assert_eq!(
+                classify(&prompt),
+                StartupEvidence::Shell,
+                "{name}: {prompt:?}"
+            );
         }
         // 尾巴以冒号收尾按「要输入」处理，即便带着括号粘贴序列。
-        assert_eq!(classify("\x1b[?2004hops@host ~ ::: "), StartupEvidence::Menu);
+        assert_eq!(
+            classify("\x1b[?2004hops@host ~ ::: "),
+            StartupEvidence::Menu
+        );
     }
 
     #[test]
@@ -333,14 +397,24 @@ mod tests {
 
     #[test]
     fn unrecognized_tails_fail_closed() {
-        for screen in ["", "Welcome to the system", "some banner\r\nwith lines\r\n", "loading... 42%"] {
+        for screen in [
+            "",
+            "Welcome to the system",
+            "some banner\r\nwith lines\r\n",
+            "loading... 42%",
+        ] {
             assert_eq!(classify(screen), StartupEvidence::Unknown, "{screen:?}");
         }
     }
 
     #[test]
     fn hostnames_with_choice_words_do_not_trip_the_menu_check() {
-        for prompt in ["root@select-01:~# ", "user@menu-host:~$ ", "[user@input-node ~]$ ", "user@options:~% "] {
+        for prompt in [
+            "root@select-01:~# ",
+            "user@menu-host:~$ ",
+            "[user@input-node ~]$ ",
+            "user@options:~% ",
+        ] {
             assert_eq!(classify(prompt), StartupEvidence::Shell, "{prompt}");
         }
     }
@@ -357,11 +431,55 @@ mod tests {
     }
 
     #[test]
+    fn numbered_lines_far_from_the_prompt_are_not_a_menu() {
+        let mut screen = String::from("Tips:\r\n 1) read the docs\r\n 2) be nice\r\n");
+        for index in 0..14 {
+            screen.push_str(&format!("motd filler line {index}\r\n"));
+        }
+        screen.push_str("ops@box:~$ ");
+        assert_eq!(classify(&screen), StartupEvidence::Shell);
+        // 紧贴提示符的编号列表才算菜单。
+        let near = "motd\r\n 1) web\r\n 2) db\r\nops@box:~$ ";
+        assert_eq!(classify(near), StartupEvidence::Menu);
+    }
+
+    #[test]
+    fn explicit_toggle_keeps_the_most_informative_verdict() {
+        let mut evidence = None;
+        // 启动输出收到一半（无结论）不得盖住后来的菜单判定。
+        assert!(!explicit_blocked(&mut evidence, Some(b"partial banner")));
+        assert_eq!(evidence, None);
+        assert!(explicit_blocked(
+            &mut evidence,
+            Some("1) a\r\n2) b\r\n请输入序号: ".as_bytes())
+        ));
+        assert_eq!(evidence, Some(StartupEvidence::Menu));
+    }
+
+    #[test]
     fn numbered_option_line_shapes() {
-        for line in ["1) web", "[2] db", "3. cache", "4、中文", "(5) x", "6   spaced", " 7: seven", "1- dash"] {
+        for line in [
+            "1) web",
+            "[2] db",
+            "3. cache",
+            "4、中文",
+            "(5) x",
+            "6   spaced",
+            " 7: seven",
+            "1- dash",
+        ] {
             assert!(numbered_option_line(line), "{line}");
         }
-        for line in ["", "1", "1.", "1.2.3", "3 updates", "web 1) x", "1234) x", "abc"] {
+        for line in [
+            "",
+            "1",
+            "1.",
+            "1.2.3",
+            "3 updates",
+            "web 1) x",
+            "1234) x",
+            "abc",
+        ] {
             assert!(!numbered_option_line(line), "{line}");
         }
     }
@@ -369,12 +487,21 @@ mod tests {
     #[test]
     fn arm_on_probe_defers_until_a_prompt_exists_and_fails_closed_without_output() {
         let mut evidence = None;
-        assert!(!arm_on_probe(&mut evidence, None), "output already released: no evidence");
-        assert!(arm_on_probe(&mut evidence, Some(b"banner line\r\n")), "no prompt yet: stay pending");
+        assert!(
+            !arm_on_probe(&mut evidence, None),
+            "output already released: no evidence"
+        );
+        assert!(
+            arm_on_probe(&mut evidence, Some(b"banner line\r\n")),
+            "no prompt yet: stay pending"
+        );
         assert_eq!(evidence, None);
         assert!(arm_on_probe(&mut evidence, Some(b"user@host:~$ ")));
         assert_eq!(evidence, Some(StartupEvidence::Shell));
-        assert!(!arm_on_probe(&mut evidence, Some("请输入序号: ".as_bytes())));
+        assert!(!arm_on_probe(
+            &mut evidence,
+            Some("请输入序号: ".as_bytes())
+        ));
         assert_eq!(evidence, Some(StartupEvidence::Menu));
     }
 
@@ -383,7 +510,10 @@ mod tests {
         let mut evidence = None;
         let mut pending = Some(RemoteShell::Bash);
         let mut held = Some(b"user@host:~$ ".to_vec());
-        assert_eq!(release_unless_shell(&mut evidence, &mut pending, &mut held), None);
+        assert_eq!(
+            release_unless_shell(&mut evidence, &mut pending, &mut held),
+            None
+        );
         assert_eq!(pending, Some(RemoteShell::Bash));
         assert_eq!(held.as_deref(), Some(&b"user@host:~$ "[..]));
 
@@ -391,7 +521,11 @@ mod tests {
         let mut pending = Some(RemoteShell::Zsh);
         let mut held = Some(menu.as_bytes().to_vec());
         let released = release_unless_shell(&mut evidence, &mut pending, &mut held);
-        assert_eq!(released.as_deref(), Some(menu.as_bytes()), "prompt stays visible: nothing redraws it");
+        assert_eq!(
+            released.as_deref(),
+            Some(menu.as_bytes()),
+            "prompt stays visible: nothing redraws it"
+        );
         assert_eq!(pending, None);
         assert_eq!(held, None);
         assert_eq!(evidence, Some(StartupEvidence::Menu));
@@ -399,20 +533,32 @@ mod tests {
         // 没有 pending（已装/已取消）时什么都不做，不吞输出。
         let mut pending = None;
         let mut held = Some(b"x".to_vec());
-        assert_eq!(release_unless_shell(&mut evidence, &mut pending, &mut held), None);
+        assert_eq!(
+            release_unless_shell(&mut evidence, &mut pending, &mut held),
+            None
+        );
         assert!(held.is_some());
     }
 
     #[test]
     fn explicit_toggle_is_blocked_only_by_menu_evidence() {
         let mut evidence = None;
-        assert!(!explicit_blocked(&mut evidence, Some(b"weird prompt")), "unknown + explicit intent: allowed");
+        assert!(
+            !explicit_blocked(&mut evidence, Some(b"weird prompt")),
+            "unknown + explicit intent: allowed"
+        );
         let mut evidence = None;
-        assert!(explicit_blocked(&mut evidence, Some("1) a\r\n2) b\r\n> ".as_bytes())));
+        assert!(explicit_blocked(
+            &mut evidence,
+            Some("1) a\r\n2) b\r\n> ".as_bytes())
+        ));
         // 之后启动输出已放行：沿用先前判定，持久化偏好触发的自动调用仍被拒。
         assert!(explicit_blocked(&mut evidence, None));
         let mut evidence = None;
-        assert!(!explicit_blocked(&mut evidence, None), "no startup evidence at all: user's explicit act wins");
+        assert!(
+            !explicit_blocked(&mut evidence, None),
+            "no startup evidence at all: user's explicit act wins"
+        );
         let mut evidence = None;
         assert!(!explicit_blocked(&mut evidence, Some(b"user@host:~$ ")));
     }
