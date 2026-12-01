@@ -1,6 +1,6 @@
 ---
 name: dbx-ssh-dev
-description: DBX SSH/SFTP 插件的开发规范、构建、测试与安装全流程。当用户要求构建/测试/安装/打包该插件、排查 sidecar 或宿主（DBX worktree）问题、新增 SFTP/SSH/sudo 能力、或涉及 scripts/ 下自动化脚本时使用。
+description: DBX SSH/SFTP 插件的开发规范、构建、测试、安装与发布全流程。当用户要求构建/测试/安装/打包/发布（beta 或正式版）该插件、撰写 CHANGELOG 或 GitHub Release notes、排查 sidecar 或宿主（DBX worktree）问题、新增 SFTP/SSH/sudo 能力、或涉及 scripts/ 下自动化脚本时使用。
 ---
 
 # DBX SSH/SFTP 插件开发规范
@@ -110,6 +110,62 @@ scripts/test.sh --skip-host               # 无 host worktree 时的独立验证
 - 双冒烟验收：`DBX_PLUGIN_SIDECAR=<安装路径>/bin/darwin-arm64/dbx-plugin-ssh
   python3 scripts/smoke_test.py && python3 scripts/smoke_fs_test.py`（对安装副本跑，
   确认装的二进制就是测的二进制）。
+
+## 发布（beta / 正式版）
+
+发布 = 版本对齐 → CHANGELOG → 本地校验 → 提交 → tag → 推送 → GitHub Release。
+GitHub Release 的 `published` 事件触发 `release.yml`：先校验 `manifest.json` 版本与 tag
+（`ssh-v<ver>`）一致 + RDP vendor 完整性，再构建前端与五平台 sidecar（linux-x64 /
+linux-arm64 / darwin-arm64 / darwin-x64 / windows-x64）并把 `.dbxp` 挂到 Release
+（全程约 35–40 分钟）。安装与 DBX 重启永远是人工动作，不进发布流程。
+
+1. **版本对齐**：`manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`
+   （只改 `name = "dbx-plugin-ssh"` 那一条 `version`）三处一致；正式版去掉 `-beta.N`
+   后缀。校验：`python3 scripts/validate_repo.py` +
+   `cargo metadata --locked --manifest-path backend/Cargo.toml --no-deps`。
+2. **提交与 tag**：`chore(release): <ver> 发布准备`（正式版 body 注明汇总哪些 beta）；
+   **轻量 tag** `ssh-v<ver>` 指向该提交（历史 release 均如此）。
+3. **推送与 Release**：`git push origin main ssh-v<ver>`；`gh release create ssh-v<ver>
+   --title "SSH <ver>" --notes-file <notes>`——beta 追加 `--prerelease`，正式版追加
+   `--latest`。notes 文件单独写（如 `/tmp/<tag>-notes.md`），**不得把 CHANGELOG 段落
+   原样粘贴**（0.7.18 首发即犯：两大段无排版文字被打回重写）。
+4. **盯 CI**：`gh run watch <run-id> --exit-status`；全绿后确认 Release 资产已挂 `.dbxp`。
+
+### Release notes 格式（唯一格式）
+
+CHANGELOG 新版本小节与 GitHub Release notes 用同一套结构，但不是复制粘贴：CHANGELOG
+每条 bullet 中文在前、两格缩进跟英文（`  **English title.** …`）；Release notes 是
+中文单语、面向 GitHub 渲染的版本。节名与顺序固定；历史版本的旧式小节不回改。
+
+```markdown
+<标签行：一句概括，如「正式版，汇总 beta.1～beta.3：Docker 独立浮窗 · SFTP 传输提速 · …」>
+
+## ✨ 新功能与增强
+
+**<emoji> <功能域标题>**（beta.N）
+
+- <条目；性能数字对比加粗（260s → 16s），命令/开关/字段用反引码>
+
+## 🛠️ 修复（beta.N）
+
+- **<修复标题>**：<问题 → 根因 → 现状，一条一 bullet>
+
+## ⚠️ 重要变更
+
+- **<变更>**：<影响面 + 迁移指引>
+
+---
+
+**验证**：<沿用哪个 beta 的验证结论；本次发布管线跑过什么（validate / 五平台构建）>
+
+**构建**：本正式版由 `main`（`<代码 sha>` + `<版本对齐 sha>`）构建。
+```
+
+要点：
+- 功能域分组的**加粗标题**独立成段，条目列在其下；正式版各组标注来源 beta；
+  emoji 取与功能域相配的（如 🐳 Docker、📦 SFTP、⚡ 连接），无固定表。
+- CHANGELOG 侧同名小节用 `###`：`### 新功能与增强` / `### 修复（beta.N）` /
+  `### 重要变更`，bullet 双语；不再是单条巨型 bullet。
 
 ## 可选的 DBX host 集成
 
