@@ -705,3 +705,16 @@ async fn dropping_a_prefetch_cancels_its_pending_task() {
     }
     panic!("the prefetch task kept running after its handle was dropped");
 }
+
+#[test]
+fn prefetch_degrade_switch_disables_it_entirely() {
+    let text = encrypted_key_text(1, TEST_PASSPHRASE, 4);
+    let connection = connection_with(
+        1,
+        "private-key",
+        passphrase_secrets(&text, TEST_PASSPHRASE),
+        json!({}),
+    );
+    assert!(KeyPrefetch::worthwhile(&connection));
+    assert!(KeyPrefetch::start_if(&connection, false).is_none());
+}

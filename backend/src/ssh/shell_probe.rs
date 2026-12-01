@@ -17,6 +17,10 @@
 //! - 只有交互 shell 会话才探测（spawn/remote_command 会话不探测，见
 //!   `interactive_shell_session`）。
 //!
+//! 降级开关：环境变量 `DBX_SSH_SERIAL_SHELL_PROBE`（任意值）让探测恢复为旧流程的
+//! 串行起步——终端 channel 确认之后才开探测 channel。遇到对「同时在途两个
+//! CHANNEL_OPEN」有怪癖的堡垒机/网络设备时用它排查或临时规避。
+//!
 //! 通道打开顺序：终端 channel 的 `CHANNEL_OPEN` 总是先于探测 channel 入队。对
 //! `MaxSessions=1` 这类只放行一个 session channel 的服务端，被拒的永远是探测
 //! （降级为不装 hook），而不会变成终端打不开——与旧流程的结果一致。
@@ -76,6 +80,34 @@ pub(super) async fn open_terminal_channel_with_probe(
     Result<russh::Channel<client::Msg>, russh::Error>,
     Option<ShellProbe>,
 ) {
+    open_terminal_channel_ordered(
+        handle,
+        probe,
+        clock,
+        std::env::var_os(SERIAL_PROBE_ENV).is_some(),
+    )
+    .await
+}
+
+/// 降级开关的环境变量名，见模块注释。
+pub(super) const SERIAL_PROBE_ENV: &str = "DBX_SSH_SERIAL_SHELL_PROBE";
+
+/// [`open_terminal_channel_with_probe`] 的可测试内核：`serial` 为真时探测等终端
+/// channel 确认之后才起步（旧流程）。
+pub(super) async fn open_terminal_channel_ordered(
+    handle: &Arc<Handle<SshClient>>,
+    probe: bool,
+    clock: &Arc<PhaseClock>,
+    serial: bool,
+) -> (
+    Result<russh::Channel<client::Msg>, russh::Error>,
+    Option<ShellProbe>,
+) {
+    if serial {
+        let opened = handle.channel_open_session().await;
+        let probe = probe.then(|| ShellProbe::spawn(Arc::clone(handle), Arc::clone(clock)));
+        return (opened, probe);
+    }
     let mut open = Box::pin(handle.channel_open_session());
     let first = std::future::poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx))).await;
     let probe = probe.then(|| ShellProbe::spawn(Arc::clone(handle), Arc::clone(clock)));

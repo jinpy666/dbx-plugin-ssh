@@ -16,11 +16,15 @@
 //! - 结果在原位置消费：读文件失败 / 解码失败的错误**文案与出现时机**不变（仍在
 //!   `none` 探测之后、认证链里报出）；服务端 `none` 直接放行时预取结果被丢弃，
 //!   错误不会外露、认证请求序列不变（见 auth_order_tests.rs）。
-//! - 预取任务异常（被取消 / panic）时退回内联路径，行为与改动前一致。
+//! - 预取任务异常（被取消 / panic）时退回内联路径，行为与改动前一致；环境变量
+//!   `DBX_SSH_DISABLE_KEY_PREFETCH` 可整体关闭预取（降级开关）。
 //! - 认证请求的发送顺序、方法选择、none 广告门槛完全不经过本模块。
 
 use super::auth_key::resolve_private_key_text;
 use super::*;
+
+/// 降级开关的环境变量名，见 [`KeyPrefetch::start`]。
+pub(super) const DISABLE_ENV: &str = "DBX_SSH_DISABLE_KEY_PREFETCH";
 
 /// 与 `authenticate_private_key_prefetched` 内联步骤逐字一致的两个产物。
 pub(super) struct PrefetchedKey {
@@ -33,9 +37,14 @@ pub(super) struct PrefetchedKey {
 pub(super) struct KeyPrefetch(Option<tokio::task::JoinHandle<Result<PrefetchedKey, String>>>);
 
 impl KeyPrefetch {
-    /// 判定是否值得预取，并起任务。
+    /// 判定是否值得预取，并起任务。降级开关：环境变量
+    /// `DBX_SSH_DISABLE_KEY_PREFETCH`（任意值）关闭预取，回到内联解码的旧流程。
     pub(super) fn start(connection: &StoredConnection) -> Option<Self> {
-        if !Self::worthwhile(connection) {
+        Self::start_if(connection, std::env::var_os(DISABLE_ENV).is_none())
+    }
+
+    pub(super) fn start_if(connection: &StoredConnection, enabled: bool) -> Option<Self> {
+        if !enabled || !Self::worthwhile(connection) {
             return None;
         }
         let connection = connection.clone();

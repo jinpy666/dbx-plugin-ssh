@@ -420,3 +420,36 @@ async fn cancelled_probe_degrades_to_other_shell() {
         RemoteShell::Other
     );
 }
+
+#[tokio::test]
+async fn serial_switch_restores_the_old_probe_after_terminal_confirm_ordering() {
+    // 降级开关：探测的 CHANNEL_OPEN 等终端确认（400ms）之后才发出，与旧流程一致。
+    let (port, events, server) = spawn_wire_server(Duration::from_millis(400), 8).await;
+    let data_dir = std::env::temp_dir().join(format!("dbx-shell-probe-{}", Uuid::new_v4()));
+    let runtime = Arc::new(SshRuntime::new(data_dir).with_auto_trust_keys());
+    let connection = StoredConnection::from_lifecycle_params(&json!({
+        "connection": {
+            "id": "wire-conn", "name": "wire", "db_type": "ssh",
+            "host": "127.0.0.1", "port": port, "username": "uqzvhgtr",
+            "external_config": { "authentication": "auto" },
+        }
+    }))
+    .expect("connection");
+    let (handle, _jumps) = runtime
+        .connect_headless(&connection)
+        .await
+        .expect("connect");
+    let clock = PhaseClock::start();
+    let (opened, probe) =
+        shell_probe::open_terminal_channel_ordered(&handle, true, &clock, true).await;
+    opened.expect("terminal channel");
+    let probe = probe.expect("probe requested");
+    let _ = probe.finish().await;
+    let channels = opens(&events.lock().unwrap().clone());
+    assert_eq!(channels.len(), 2);
+    assert!(
+        channels[1].0.duration_since(channels[0].0) >= Duration::from_millis(350),
+        "serial mode must open the probe channel only after the terminal is confirmed"
+    );
+    server.abort();
+}
