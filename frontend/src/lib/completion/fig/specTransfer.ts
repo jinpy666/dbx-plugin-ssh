@@ -144,11 +144,6 @@ export class SpecStore {
     return this.loaded.has(name);
   }
 
-  /** manifest 自有键？（非自有键永不 miss：与直连语料的 undefined 等价。） */
-  isKnown(name: string): boolean {
-    return this.knownNames().has(name);
-  }
-
   put(name: string, json: string | null): void {
     if (json === null) {
       this.loaded.set(name, undefined);
@@ -182,10 +177,5 @@ export class SpecStore {
       });
     }
     return view;
-  }
-
-  private known: Set<string> | null = null;
-  private knownNames(): Set<string> {
-    return (this.known ??= new Set(this.names));
   }
 }
