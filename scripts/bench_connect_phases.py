@@ -38,6 +38,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from sidecar_client import SidecarClient, lifecycle_params  # noqa: E402
 
 
+# 仅用于一次性本机 sshd 的临时密钥，不是任何真实口令。
+BENCH_PASSPHRASE = "bench-passphrase-not-real"
+
+
 def free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -72,6 +76,16 @@ class LocalSshd:
         shutil.copy(keydir / "client.pub", keydir / "authorized_keys")
         os.chmod(keydir / "authorized_keys", 0o600)
         self.client_key = keydir / "client"
+        # 口令加密的同一把密钥（OpenSSH 默认 KDF：bcrypt 16 轮），供 --encrypted-key 场景：
+        # 解码是纯 CPU 工作，用来衡量能否与网络往返重叠。
+        self.encrypted_key = keydir / "client-enc"
+        shutil.copy(self.client_key, self.encrypted_key)
+        os.chmod(self.encrypted_key, 0o600)
+        subprocess.run(
+            ["ssh-keygen", "-q", "-p", "-a", "16", "-P", "", "-N", BENCH_PASSPHRASE, "-f", str(self.encrypted_key)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         config = workdir / "sshd_config"
         config.write_text(
             "\n".join(
@@ -133,6 +147,7 @@ def run_once(
     quiet_secs: float,
     data_dir: Path,
     binary: str | None = None,
+    passphrase: str | None = None,
 ) -> dict:
     client = SidecarClient.start(binary=binary, data_dir=str(data_dir))
     stamps: list[tuple[float, str, int]] = []
@@ -160,6 +175,8 @@ def run_once(
             "username": os.environ.get("USER", "user"),
             "external_config": {"authentication": "private-key", "private_key_path": str(key_path)},
         }
+        if passphrase:
+            connection["connection_secrets"] = {"private_key_passphrase": passphrase}
         client.request("connection/connect", lifecycle_params(connection))
         t0 = time.monotonic()
         client.request(
@@ -209,6 +226,7 @@ def summarize(results: list[dict]) -> dict[str, float | None]:
     return {
         "tcp_kex_hostkey took": phase_took("tcp_kex_hostkey"),
         "auth_none_probe took": phase_took("auth_none_probe"),
+        "auth_key_decode took": phase_took("auth_key_decode"),
         "auth took": phase_took("auth"),
         "channel_open at": phase_at("channel_open"),
         "shell_detect_done at": phase_at("shell_detect_done"),
@@ -220,7 +238,13 @@ def summarize(results: list[dict]) -> dict[str, float | None]:
     }
 
 
-def run_compare(args: argparse.Namespace, port: int, key_path: Path, workdir: Path) -> None:
+def key_args(args: argparse.Namespace, sshd: "LocalSshd") -> tuple[Path, str | None]:
+    if args.encrypted_key:
+        return sshd.encrypted_key, BENCH_PASSPHRASE
+    return sshd.client_key, None
+
+
+def run_compare(args: argparse.Namespace, port: int, sshd: "LocalSshd", workdir: Path) -> None:
     """A/B：两个二进制逐轮交替跑，同一 sshd/代理，抵消系统漂移。"""
     binaries = {"A(sidecar)": args.sidecar, "B(compare)": args.compare_sidecar}
     results: dict[str, list[dict]] = {label: [] for label in binaries}
@@ -228,7 +252,8 @@ def run_compare(args: argparse.Namespace, port: int, key_path: Path, workdir: Pa
         for label, binary in binaries.items():
             data_dir = workdir / f"data-{label[0]}-{index}"
             data_dir.mkdir()
-            results[label].append(run_once(port, key_path, index, args.quiet, data_dir, binary))
+            key_path, passphrase = key_args(args, sshd)
+            results[label].append(run_once(port, key_path, index, args.quiet, data_dir, binary, passphrase))
     if args.json:
         print(json.dumps({k: [{x: y for x, y in r.items() if x not in ("t0", "t_end")} for r in v]
                           for k, v in results.items()}, ensure_ascii=False))
@@ -283,6 +308,8 @@ def main() -> None:
     parser.add_argument("--sidecar", default=None, help="被测 sidecar 二进制（默认 DBX_PLUGIN_SIDECAR / 已安装版本）")
     parser.add_argument("--compare-sidecar", default=None,
                         help="对照二进制（如 main 编译产物）；与 --sidecar 逐轮交替运行并并排打印中位数")
+    parser.add_argument("--encrypted-key", action="store_true",
+                        help="用口令加密的私钥（口令存在连接密钥里）登录，观察 auth_key_decode 阶段")
     parser.add_argument("--flights", action="store_true",
                         help="经代理抓包，把每次连接的往返「飞行」打印出来（需要 --delay-ms > 0），用于归属 RTT")
     args = parser.parse_args()
@@ -318,13 +345,14 @@ def main() -> None:
             wait_port(proxy_port)
             port = proxy_port
         if args.compare_sidecar:
-            run_compare(args, port, sshd.client_key, workdir)
+            run_compare(args, port, sshd, workdir)
             return
         results = []
         for index in range(args.runs):
             data_dir = workdir / f"data-{index}"
             data_dir.mkdir()
-            results.append(run_once(port, sshd.client_key, index, args.quiet, data_dir, args.sidecar))
+            key_path, passphrase = key_args(args, sshd)
+            results.append(run_once(port, key_path, index, args.quiet, data_dir, args.sidecar, passphrase))
         if args.flights and args.delay_ms > 0:
             print_flights(trace_path, results, args.delay_ms * 2)
         if args.json:

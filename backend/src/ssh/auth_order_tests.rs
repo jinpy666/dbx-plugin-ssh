@@ -9,6 +9,7 @@
 //! `pk-sign:<key标签>`（带签名的真正认证）、`kbd`。密钥由固定种子展开，口令是测试
 //! 常量，不涉及任何真实凭据。
 
+use super::auth_key::normalize_private_key_text;
 use super::*;
 use russh::keys::ssh_key::private::{Ed25519Keypair, Ed25519PrivateKey};
 use russh::keys::ssh_key::LineEnding;
@@ -426,6 +427,155 @@ async fn explicit_none_authentication_reports_rejection_after_one_probe() {
     assert_eq!(
         result.expect_err("none rejected"),
         "SSH server rejected unauthenticated access"
+    );
+    assert_eq!(as_strs(&log), ["none"]);
+}
+
+// ---- 口令加密的私钥（存了口令）：解码是纯 CPU 工作，可与网络往返重叠，
+// ---- 但线路请求顺序、错误文案与「none 放行时不暴露解码错误」都必须不变。
+
+const TEST_PASSPHRASE: &str = "order-test-passphrase";
+
+/// 用给定 bcrypt 轮数加密的 OpenSSH 私钥文本（默认 16 轮在 debug 构建里太慢）。
+fn encrypted_key_text(seed: u8, passphrase: &str, rounds: u32) -> String {
+    use russh::keys::ssh_key::{Cipher, Kdf};
+    seeded_key(seed)
+        .encrypt_with(
+            Cipher::Aes256Ctr,
+            Kdf::Bcrypt {
+                salt: vec![7u8; 16],
+                rounds,
+            },
+            0x0102_0304,
+            passphrase,
+        )
+        .expect("encrypt test key")
+        .to_openssh(LineEnding::LF)
+        .expect("encode encrypted key")
+        .to_string()
+}
+
+fn connection_with(
+    port: u16,
+    authentication: &str,
+    secrets: Value,
+    external_extra: Value,
+) -> StoredConnection {
+    let mut external = json!({ "authentication": authentication });
+    if let (Some(target), Some(extra)) = (external.as_object_mut(), external_extra.as_object()) {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    let mut params = json!({
+        "connection": {
+            "id": "auth-order",
+            "name": "auth-order",
+            "db_type": "ssh",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "orderuser",
+            "connection_secrets": secrets,
+            "external_config": external,
+        }
+    });
+    if authentication == "private-key-password" {
+        params["connection"]["password"] = json!(TEST_PASSWORD);
+    }
+    StoredConnection::from_lifecycle_params(&params).expect("connection")
+}
+
+fn passphrase_secrets(text: &str, passphrase: &str) -> Value {
+    json!({ "private_key": text, "private_key_passphrase": passphrase })
+}
+
+#[tokio::test]
+async fn encrypted_key_with_stored_passphrase_logs_in_in_the_usual_order() {
+    for authentication in ["private-key", "private-key-password"] {
+        let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+        let text = encrypted_key_text(1, TEST_PASSPHRASE, 4);
+        let (result, log) = authenticate(policy, |port| {
+            connection_with(
+                port,
+                authentication,
+                passphrase_secrets(&text, TEST_PASSPHRASE),
+                json!({}),
+            )
+        })
+        .await;
+        result.unwrap_or_else(|error| panic!("{authentication}: {error}"));
+        assert_eq!(
+            as_strs(&log),
+            ["none", "pk-offer:key1", "pk-sign:key1"],
+            "{authentication}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn wrong_stored_passphrase_fails_with_the_decode_error_after_the_none_probe() {
+    // 解码失败直接终止认证链（含 private-key-password：不会静默改发口令），
+    // 服务端只见到 none 探测，一个公钥请求都没有。
+    let text = encrypted_key_text(1, TEST_PASSPHRASE, 4);
+    let normalized = normalize_private_key_text(&text);
+    let decode_error = decode_secret_key(&normalized, Some("wrong-passphrase")).unwrap_err();
+    let expected = private_key_decode_failure(&normalized, &decode_error, true);
+    for authentication in ["private-key", "private-key-password"] {
+        let policy = Policy::new(&[MethodKind::PublicKey, MethodKind::Password])
+            .accepting_password()
+            .accepting_keys(&[1]);
+        let (result, log) = authenticate(policy, |port| {
+            connection_with(
+                port,
+                authentication,
+                passphrase_secrets(&text, "wrong-passphrase"),
+                json!({}),
+            )
+        })
+        .await;
+        assert_eq!(
+            result.expect_err("wrong passphrase"),
+            expected,
+            "{authentication}"
+        );
+        assert_eq!(as_strs(&log), ["none"], "{authentication}");
+    }
+}
+
+#[tokio::test]
+async fn none_accepting_server_never_surfaces_a_wrong_passphrase() {
+    let text = encrypted_key_text(1, TEST_PASSPHRASE, 4);
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_none();
+    let (result, log) = authenticate(policy, |port| {
+        connection_with(
+            port,
+            "private-key",
+            passphrase_secrets(&text, "wrong-passphrase"),
+            json!({}),
+        )
+    })
+    .await;
+    result.expect("none success must win before the key is ever needed");
+    assert_eq!(as_strs(&log), ["none"]);
+}
+
+#[tokio::test]
+async fn missing_key_file_with_stored_passphrase_reports_the_read_error() {
+    let missing = std::env::temp_dir().join(format!("dbx-no-such-key-{}", Uuid::new_v4()));
+    let policy = Policy::new(&[MethodKind::PublicKey]).accepting_keys(&[1]);
+    let (result, log) = authenticate(policy, |port| {
+        connection_with(
+            port,
+            "private-key",
+            json!({ "private_key_passphrase": TEST_PASSPHRASE }),
+            json!({ "private_key_path": missing.display().to_string() }),
+        )
+    })
+    .await;
+    let error = result.expect_err("missing key file");
+    assert!(
+        error.starts_with("Failed to read SSH private key '"),
+        "{error}"
     );
     assert_eq!(as_strs(&log), ["none"]);
 }
