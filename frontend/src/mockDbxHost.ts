@@ -1213,7 +1213,15 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
   else if (method === "sftp/extract") {
     const input = params as Record<string, unknown>;
     const destination = String(input.destinationPath || "");
-    result = mockWriteEntry(destination, mockDir(destination.split("/").pop() || "extracted", [mockFile("README", 64)]));
+    mockWriteEntry(destination, mockDir(destination.split("/").pop() || "extracted", [mockFile("README", 64)]));
+    // 后端同形：解包期间的心跳事件（按归档大小一次性报满）与结果形状。
+    const total = Number(input.archiveSize) || 64;
+    for (const listener of eventListeners) listener({ method: "sftp/extract/progress", params: { execId: String(input.execId || ""), phase: "extracting", doneBytes: total, totalBytes: total, progressKnown: true, elapsedMs: 0, mode: "staged" } });
+    result = { success: true, mode: "staged", entries: 1, elapsedMs: 0 };
+  }
+  // 整包车道上传前的 tar 能力探测：mock 服务器恒支持、空间充足。
+  else if (method === "sftp/extract/probe") {
+    result = { supported: true, tar: true, selfTest: true, flavor: "gnu", gzip: true, progress: true, enoughSpace: true };
   }
   else if (method === "sftp/delete" || method === "sudo/remove" || method === "sudo/removeAll") {
     const { parent, name } = mockParentAndName(String((params as Record<string, unknown>)?.path || ""));

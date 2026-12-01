@@ -201,5 +201,92 @@ python3 scripts/smoke_folder_archive.py --port 2442 --rtt-ms 50 --key <临时私
 ### 7.5 未覆盖 / 已知边界
 
 - 真实宿主 IPC 每条消息开销仍未测量（沿 §3 的结论）。
-- 多车道大文件的收尾仍是 flush + 路径 STAT（多车道 FSTAT 需逐车道对账，收益小）。
-- `sftp/extract` 的 `REMOTE_TAR_TIMEOUT_SECS=120`：超大归档（数十 GB）在慢链路上的解包耗时尚未压测。
+- 多车道大文件的收尾仍是 flush + 路径 STAT：评估结论见 §8.5（不做）。
+- `sftp/extract` 的固定 120 s 总时长超时：已在 §8 改为「无进展」判停并压测（1.5/3 GiB、gzip、慢盘、取消、断网）。
+
+## 8. 第四轮：tar 整包车道的远端解包健壮性（分支 `codex/ssh/tar-lane-robust`，基线 `b29e5159`）
+
+§7.5 留下的风险：`sftp/extract` 是「一次 exec + 固定 120 s 总时长」，没压测过大归档。本轮先复现，再改。
+环境：一次性 Alpine 容器（GNU tar 1.35 / BusyBox tar 1.36.1 / 删掉 tar 的变体；sshd 仅 127.0.0.1，
+临时 ed25519 密钥，含 sudo）+ 本机 macOS sshd（bsdtar、无 /proc）+ `latency_proxy.py`（RTT ≈ 50 ms）；
+Python 驱动真实 release sidecar（`scripts/smoke_tar_lane_robust.py`），全部逐文件 SHA-256 校验。
+
+### 8.1 问题与证据（基线 sidecar，同一脚本）
+
+「慢盘」用 `pv -L` 节流 tar 的读取速度模拟（仍在前进，只是慢）：96 MiB 归档 @ 0.7 MiB/s ≈ 137 s。
+
+| | 基线 `b29e5159` | 本轮 |
+| --- | --- | --- |
+| 解包 137 s 的归档 | **120.0 s 报错** `Timed out waiting for the remote command to finish…`；**远端 tar 继续写**（失败后 6 s 目标目录 84140 → 88412 KiB），用户看到失败而文件在悄悄增长，重试会叠起第二个 tar | **141.0 s 完成**，SHA-256 一致，无残留 |
+| 大归档进度 | 无（用户看到的只是「卡住」） | 每 ~2 s 一条 `sftp/extract/progress`（已读归档字节/总字节），传输面板卡片 + 取消按钮 |
+| 取消 | 无取消句柄；超时只关 channel（无 PTY 时远端进程不受信号） | `ssh/exec/cancel {execId}`，远端 ≤ ~4 s 内杀 tar、清暂存 |
+| 越界成员校验 | 列档输出被 exec 的 16 MiB 上限截断，截断点之后的越界成员漏检 | 流式逐行校验，失败关闭 |
+| 退出码 | 被信号杀死时通道无退出码，`unwrap_or(0)` 当成功 | 成败只认脚本自己的 `X <code>` 行 |
+
+### 8.2 改动（`backend/src/sftp_extract.rs`、`sftp_tar_job.rs`、`exec.rs` 的 `ExecWatch`）
+
+1. **心跳 + 无进展判停**：远端静态 POSIX sh 监工脚本每 ~2 s 报归档读位置（脚本自己开 fd 3，tar/gzip 共享同一
+   open file description，读 `/proc/<pid>/fdinfo/3`；`.tar.gz` 同样准确）。`stallTimeoutSecs`（缺省 120 s，
+   5–3600）内位置不前进才判停——**总时长不设上限**。无 /proc（macOS/BSD）退化为总预算
+   `300 s + 归档/2 MiB·s⁻¹`（封顶 4 h）。心跳消失 60 s 由 exec 空闲超时兜底。
+2. **暂存进位 + 自清理**：顶层条目都不存在时解到 `<dest>/.dbx-extract-<id>` 再 `mv` 进位；失败/取消/判停/管道断开
+   时脚本自己杀 tar（TERM+CONT，兜底 KILL）并清暂存/临时目录。已有同名条目（合并覆盖）或顶层条目 > 32 个
+   （逐条 `mv` 太慢）时直接解包，失败残留由「归档保留 + 幂等重解」兜底（文案明说）。
+3. **上传前探测** `sftp/extract/probe`：远端用与真实作业同样的 `-f - -C --` 形态完整走一遍建档/列档/解包，
+   并查剩余空间（要求 ≥ 2×归档 + 32 MiB）；无 tar / 自检失败 / 空间不足 / 探测本身失败 → 前端**无声**回退逐文件
+   车道（一条提示，不报错、不先传几个 GB 才发现解不了）。
+4. 前端：进度卡片 + 取消；取消则删归档，其它失败保留归档（报错写明路径，重试幂等）；右键「解压」同样受益。
+
+### 8.3 验证（`smoke_tar_lane_robust.py`，全部 PASS）
+
+| 场景 | 目标 | 结果 |
+| --- | --- | --- |
+| probe / roundtrip / merge / safety | GNU、BusyBox、macOS | 全过。BusyBox 自己把 `../x` 洗成 `x` 再解（我们的列档校验看到的已是洗过的名字），实测没有任何文件逃出目标 |
+| 无 tar | 删 tar 的容器 | `supported=false, tar=false`；直接 extract 报 `exited with status 127`，无崩溃、无残留 |
+| 3.0 GiB 归档（232 文件） | GNU，RTT 50 ms，tar 读速节流 100 MB/s | 上传 94.4 s；解包 31.3 s，15 条心跳，SHA-256 全一致，无残留 |
+| 1.5 GiB 归档（不节流） | GNU / macOS | 上传 45.0 s / 40.2 s；解包 1.7 s / 1.6 s |
+| 慢但在前进 | GNU、BusyBox | 49 MiB @ 2 MiB/s，判停阈值 10 s：总 24.5 s / 24.4 s **不超时**（总时长 ≈ 2.4×阈值） |
+| 卡死（SIGSTOP tar） | GNU、BusyBox | 阈值 10 s：冻结后 12.8–12.9 s 判停；tar 被杀、暂存/临时目录清除、目标无半个文件夹、归档保留；**重试成功** |
+| 取消 | GNU、BusyBox、macOS(盲模式) | tar 被杀、暂存清除、归档保留；合并(direct)模式下既有文件原样 |
+| gzip 归档（615 MiB） | GNU | 位置进度穿过 gzip 子进程正确（列档、解包各一遍，进度按阶段从 0 起）；取消后 tar 与 gzip 都不残留 |
+| sudo（管道 + PTY 两种模式） | GNU | 解包/取消/判停全过；文件属主 root；PTY 下心跳照常穿过 sudo 编排 |
+| 断网（杀代理） | GNU | 客户端立即报 `interrupted`；远端自行清理（tar 无、暂存无）；重连后重试解包与 SHA-256 全一致 |
+| 黑洞（TCP 在、无数据） | GNU | 客户端 60 s 后放弃（心跳失联）；远端因管道仍开着**后台跑完**（完整、无暂存）；重试走 direct 幂等 |
+
+小归档快路径的代价（203–206 文件、50 ms RTT，同机同脚本）：基线解包 0.24–0.30 s → 本轮 0.30–0.40 s
+（+0.06–0.12 s：每阶段监工脚本启动 ≈ 30 ms，容器内实测）；整条车道 0.48 s → ~0.6 s，仍比逐文件（≈19 s）快 ~30×，
+阈值 200 不变。
+
+### 8.4 取消 / 暂停 / 断网语义（登记）
+
+- **取消**：解包中取消（`ssh/exec/cancel`）→ 远端 tar 被杀、暂存清除；取消落在列档与解包两段之间的毫秒空档会
+  丢失（作业随后正常完成，前端按成功处理）。推送中取消清暂存沿用上一批结论。
+- **暂停**：不支持。上传暂停本就只有下载车道有；tar 不能安全挂起（SIGSTOP 会让心跳位置冻结并被判停）。
+- **断网/重连**：客户端侧作业随连接结束；远端在服务器察觉断开后数秒内自行停止并清理，若服务器尚不知道（黑洞）
+  则在后台跑完。**不能从中途续传解包**（tar 无法从中间继续），重试从头解——归档已在远端，只重付解包耗时、不重传；
+  归档上传本身的断点续传是既有机制（本轮未改）。
+- **无进展 ≠ 失败的反例**：NFS 目标上 close 的 flush 若 > 120 s 才返回，位置已读满但仍会被判停——可调大 `stallTimeoutSecs`。
+
+### 8.5 评估后不做的项
+
+- **多车道大文件收尾流水线化**：多车道收尾 = 各车道 flush(2 RTT，并行) + 路径 STAT(1) + 提交(1)。STAT 必须在
+  **所有**车道写回执之后才有意义（各车道是独立 sftp 子系统，彼此不保序），所以只能与提交的首个 RENAME 重叠，
+  最多省 **1 RTT（RTT 50 ms 时 50 ms）**——占 ≥ 32 MiB 文件传输的 ≤ ~10%（32 MiB @ 75 MB/s），GB 级 < 0.4%。
+  代价是「尺寸校验通过之前绝不碰用户目标」这条完整性不变量被削弱（要先把目标挪进 backup 再回滚），且改动不小
+  → **不做**。
+- **按大小/时间设回退阈值**：超时已与大小解耦（无进展判据），不再需要「超过 X GB 回退逐文件」的时间理由；
+  空间不足与无 tar 由探测回退。`MAX_TRANSFER_SIZE`（16 GiB）整包上限不变。
+- **gzip 归档的单遍**：列档（越界校验）必须先于解包，gzip 因此解压两遍；保留校验优先于省一遍。
+
+### 8.6 复现
+
+```bash
+# 容器：alpine + openssh-server (+ tar / sudo / pv)；本文数据用的 Dockerfile 见 smoke 脚本头注释的做法
+export DBX_PLUGIN_SIDECAR=$PWD/.target/release/dbx-plugin-ssh
+python3 scripts/smoke_tar_lane_robust.py --key <临时私钥> \
+  --target gnu:2461:<container> --proxy-port 2471 --rtt-ms 50 \
+  --cases probe,roundtrip,merge,safety,slow,stall,cancel,gz,netcut,blackhole,sudo,big --big-gib 3
+python3 scripts/smoke_tar_lane_robust.py --key <临时私钥> --target busybox:2462:<container> --cases probe,roundtrip,merge,safety,slow,stall,cancel
+python3 scripts/smoke_tar_lane_robust.py --key <临时私钥> --user $USER --target local:2465:local --cases probe,roundtrip,merge,safety,cancel,big
+```
+
