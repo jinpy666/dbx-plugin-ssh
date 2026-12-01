@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aftman.ts
+//#region fig-autocomplete/src/aftman.ts
 var completionSpec = {
 	name: "aftman",
 	description: "A toolchain manager, enabling project-specific command line tools",

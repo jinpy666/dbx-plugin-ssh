@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tail.ts
+//#region fig-autocomplete/src/tail.ts
 var completionSpec = {
 	name: "tail",
 	description: "Display the last part of a file",

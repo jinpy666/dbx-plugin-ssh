@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/diff.ts
+//#region fig-autocomplete/src/diff.ts
 var groupFormatOptions = (names) => names.map((name) => ({
 	name: `--${name}-group-format`,
 	description: `Similar, but format ${name} input groups with GFTM`,

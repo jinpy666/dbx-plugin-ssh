@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/swagger-typescript-api.ts
+//#region fig-autocomplete/src/swagger-typescript-api.ts
 var completionSpec = {
 	name: "swagger-typescript-api",
 	description: "Generate api via swagger scheme",

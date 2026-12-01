@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sudo.ts
+//#region fig-autocomplete/src/sudo.ts
 var completionSpec = {
 	name: "sudo",
 	description: "Execute a command as the superuser or another user",

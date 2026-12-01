@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/xargs.ts
+//#region fig-autocomplete/src/xargs.ts
 var completionSpec = {
 	name: "xargs",
 	description: "Execute a command with whitespace-delimited strings (from stdin) as arguments",

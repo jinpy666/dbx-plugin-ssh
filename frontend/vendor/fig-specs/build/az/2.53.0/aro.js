@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/aro.ts
+//#region fig-autocomplete/src/az/2.53.0/aro.ts
 var completion = {
 	name: "aro",
 	description: "Manage Azure Red Hat OpenShift clusters",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/stepzen.ts
+//#region fig-autocomplete/src/stepzen.ts
 var completionSpec = {
 	name: "StepZen",
 	description: "The StepZen CLI is the primary way to build, deploy and test your schemas on StepZen",

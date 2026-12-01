@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/gource.ts
+//#region fig-autocomplete/src/gource.ts
 var completionSpec = {
 	name: "gource",
 	description: "Gource is an OpenGL-based 3D visualisation tool for source control repositories",

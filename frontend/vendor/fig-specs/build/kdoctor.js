@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/kdoctor.ts
+//#region fig-autocomplete/src/kdoctor.ts
 var completionSpec = {
 	name: "kdoctor",
 	description: "Tool that helps to set up the environment for Kotlin Multiplatform Mobile app development",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/xdg-mime.ts
+//#region fig-autocomplete/src/xdg-mime.ts
 var completionSpec = {
 	name: "xdg-mime",
 	description: "Command line tool for querying information about file type handling and adding descriptions for new file types",

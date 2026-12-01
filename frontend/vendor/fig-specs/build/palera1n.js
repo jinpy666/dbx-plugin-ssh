@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/palera1n.ts
+//#region fig-autocomplete/src/palera1n.ts
 var completionSpec = {
 	name: "palera1n",
 	description: "Jailbreaking tool for iOS/iPadOS 15.x-16.x arm64",

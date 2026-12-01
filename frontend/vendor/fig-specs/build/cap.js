@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/capacitor.ts
+//#region fig-autocomplete/src/capacitor.ts
 var platforms = [{
 	name: "android",
 	icon: "fig://icon?type=android"
@@ -10,7 +10,7 @@ function isPlatform(value) {
 	return value === "ios" || value === "android";
 }
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cap.ts
+//#region fig-autocomplete/src/cap.ts
 var completionSpec = {
 	name: "capacitor",
 	description: "The Capacitor command-line interface (CLI) tool is used to develop Capacitor apps",

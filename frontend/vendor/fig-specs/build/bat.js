@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/bat.ts
+//#region fig-autocomplete/src/bat.ts
 var completionSpec = {
 	name: "bat",
 	description: "A cat(1) clone with syntax highlighting and Git integration",

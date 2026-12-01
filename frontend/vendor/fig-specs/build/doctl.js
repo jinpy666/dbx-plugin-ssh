@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/doctl.ts
+//#region fig-autocomplete/src/doctl.ts
 var DigitalOceanCTLCompletionSpec = {
 	name: "doctl",
 	description: "The official DigitalOcean command line interface (CLI)",

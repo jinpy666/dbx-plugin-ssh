@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cot.ts
+//#region fig-autocomplete/src/cot.ts
 var completionSpec = {
 	name: "cot",
 	icon: "https://coteditor.com/favicon@2x.png",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dscacheutil.ts
+//#region fig-autocomplete/src/dscacheutil.ts
 var categoryKeysMapping = {
 	group: ["name", "gid"],
 	host: ["name", "ip_address"],

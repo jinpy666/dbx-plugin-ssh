@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/goto.ts
+//#region fig-autocomplete/src/goto.ts
 var listTargets = { custom: async (tokens, executeShellCommand, context) => {
 	const { stdout } = await executeShellCommand({
 		command: "cat",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/charm.ts
+//#region fig-autocomplete/src/charm.ts
 var completionSpec = {
 	name: "charm",
 	description: "Do Charm stuff; run without arguments for a TUI or use the sub-commands like a pro",

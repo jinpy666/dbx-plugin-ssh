@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/eza.ts
+//#region fig-autocomplete/src/eza.ts
 var completionSpec = {
 	name: "eza",
 	description: "A modern replacement for ls",

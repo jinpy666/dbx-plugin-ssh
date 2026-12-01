@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/which.ts
+//#region fig-autocomplete/src/which.ts
 var completionSpec = {
 	name: "which",
 	description: "Locate a program in the user's PATH",

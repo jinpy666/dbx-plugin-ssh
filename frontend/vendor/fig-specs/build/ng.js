@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ng.ts
+//#region fig-autocomplete/src/ng.ts
 var projectsOption = {
 	name: "--project",
 	description: "Project name",

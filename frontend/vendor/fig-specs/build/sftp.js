@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ssh.ts
+//#region fig-autocomplete/src/ssh.ts
 var knownHostRegex = /(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9]+/;
 var resolveAbsolutePath = (path, basePath, home) => {
 	if (path.startsWith("/") || path.startsWith("~/") || path === "~") return path.replace("~", home);
@@ -39,7 +39,7 @@ var configHosts = { custom: async (tokens, executeShellCommand, context) => {
 	}));
 } };
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sftp.ts
+//#region fig-autocomplete/src/sftp.ts
 var completionSpec = {
 	name: "sftp",
 	description: "OpenSSH secure file transfer",

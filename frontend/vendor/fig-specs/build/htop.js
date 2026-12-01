@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/htop.ts
+//#region fig-autocomplete/src/htop.ts
 var completionSpec = {
 	name: "htop",
 	description: "Improved top (interactive process viewer)",

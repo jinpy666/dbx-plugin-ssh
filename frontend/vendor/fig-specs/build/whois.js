@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/whois.ts
+//#region fig-autocomplete/src/whois.ts
 var completionSpec = {
 	name: "whois",
 	description: "Query a database for information about a domain registrant",

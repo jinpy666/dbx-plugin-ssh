@@ -16,6 +16,7 @@ import { resolveCompletionKey, type CompletionKeyboardState } from "../lib/compl
 import { withShellBuiltinsSource, detectShellKind } from "../lib/completion/shell/shellBuiltins";
 import { createTerminalShellSniffer } from "../lib/completion/shell/shellSniff";
 import { createEngineRunner } from "../lib/completion/worker/engineRunner";
+import { withDescriptionOverlay } from "../lib/completion/i18n/descriptionOverlay";
 import { pluginStore, loadCompletionEngine } from "../lib/pluginStore";
 import { terminalLineEraseSequence, type WindowsShellEraseKind } from "../lib/terminalInput";
 import { canShowSuggestions, createSuggestionGuardState, suggestionTypingChar, type SuggestionGuardState } from "../lib/suggestionGuard";
@@ -33,6 +34,8 @@ export function useCommandSuggestions(options: {
   sendTerminalBytes: (data: Uint8Array) => void;
   getPendingTerminalInput: () => string;
   isInputLineTrusted?: () => boolean;
+  /** 当前界面语言（补全描述译文覆盖层用；缺省 = 不翻译）。 */
+  getLocale?: () => string | undefined;
   setPendingTerminalInput: (value: string) => void;
   commandRunning: Ref<boolean>;
   isTerminalTransferBusy: () => boolean;
@@ -113,7 +116,12 @@ const completionEngineSource = createEngineRunner({ createSource: () => figCompl
 // inline worker 无 GC 兜底：工作台重挂载（webview 重建/HMR）时旧 runner 的
 // 常驻线程必须显式回收，否则每次挂载泄漏一个 worker。
 onBeforeUnmount(() => completionEngineSource.dispose());
-const completionSource = withShellBuiltinsSource(completionEngineSource, sniffTerminalShell);
+// 描述译文覆盖层（issue #263）：界面语言 zh-CN 时按译表替换候选描述，缺失回退英文；
+// 在 runner 外侧、shell 内建兜底内侧（内建候选不经过语料描述）。
+const completionSource = withShellBuiltinsSource(
+  withDescriptionOverlay(completionEngineSource, () => options.getLocale?.()),
+  sniffTerminalShell,
+);
 
 // 声明式 generator 调度：目标取当前会话（ssh 优先，其次本地；串口无可执行
 // 目标 → null 即不执行），cwd 用 OSC 7/633 跟踪值（terminalCwd）。

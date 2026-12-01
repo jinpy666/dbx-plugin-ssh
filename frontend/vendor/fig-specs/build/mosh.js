@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ssh.ts
+//#region fig-autocomplete/src/ssh.ts
 var knownHostRegex = /(?:[a-zA-Z0-9-]+\.)+[a-zA-Z0-9]+/;
 var resolveAbsolutePath = (path, basePath, home) => {
 	if (path.startsWith("/") || path.startsWith("~/") || path === "~") return path.replace("~", home);
@@ -16,7 +16,7 @@ var getConfigLines = async (file, executeShellCommand, home, basePath) => {
 	return [...configLines, ...includeLines.flat()];
 };
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/mosh.ts
+//#region fig-autocomplete/src/mosh.ts
 var completionSpec = {
 	name: "mosh",
 	description: "",

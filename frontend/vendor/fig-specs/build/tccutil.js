@@ -23,7 +23,7 @@ var generateBundleIds = (unquotedPath) => ({
 });
 generateBundleIds("/");
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tccutil.ts
+//#region fig-autocomplete/src/tccutil.ts
 var commands = [{
 	name: "reset",
 	description: "Reset permissions",

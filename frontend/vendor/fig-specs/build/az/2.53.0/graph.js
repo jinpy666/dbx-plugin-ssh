@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/graph.ts
+//#region fig-autocomplete/src/az/2.53.0/graph.ts
 var completion = {
 	name: "graph",
 	description: "Query the resources managed by Azure Resource Manager.\n\n		Run 'az graph query --help' for detailed help",

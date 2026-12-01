@@ -27,9 +27,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // -300：ssh_multi_exec 移出 MCP 工具面——工具目录/dispatch/handler、
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
-    ("mcp.rs", 8972),
+    ("mcp.rs", 8971),
     ("exec.rs", 4777),
-    ("connection_import.rs", 4545),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -40,19 +39,20 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // -13：小文件上传批次——commit_plan 只再决定 SETSTAT（备份改名改由投机
     // aside 结果在运行时判定），对应用例改写。
     ("ssh/tests.rs", 4548),
+    ("connection_import.rs", 4545),
     ("model.rs", 3560),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
-    ("main.rs", 3434),
+    ("main.rs", 3387),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
-    ("sftp_ext.rs", 2051),
+    ("sftp_ext.rs", 2050),
     ("telnet_session.rs", 1839),
-    ("sftp_raw.rs", 1784),
     ("preferences.rs", 1651),
+    ("sftp_raw.rs", 1648),
     ("serial_session.rs", 1574),
     ("monitor.rs", 1516),
     ("mcp_safety.rs", 1509),
@@ -64,7 +64,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
     ("sudo_profiles.rs", 968),
-    ("ssh/open_session.rs", 892),
+    ("ssh/open_session.rs", 887),
     ("docker/rpc.rs", 881),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),
@@ -75,7 +75,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("alert_triage.rs", 801),
     ("session_recording.rs", 794),
     ("local_fs.rs", 755),
-    ("sftp_copy.rs", 716),
+    ("sftp_copy.rs", 715),
     ("keys.rs", 706),
     // +92：小文件上传收尾流水线（finish_sole_lane：FSYNC/FSTAT/FSETSTAT 一批
     // + await CLOSE，替代 flush + 路径 STAT + 甩手 CLOSE）与 create∥STAT 目标

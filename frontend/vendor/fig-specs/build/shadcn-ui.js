@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/shadcn-ui.ts
+//#region fig-autocomplete/src/shadcn-ui.ts
 var componentGenerator = { custom: async (_tokens, executeShellCommand) => {
 	const { stdout } = await executeShellCommand({
 		command: "curl",

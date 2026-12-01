@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/oxlint.ts
+//#region fig-autocomplete/src/oxlint.ts
 var CATEGORY_EMOJI = "📦";
 var LINT_RULE_EMOJI = "🚨";
 var categories = [

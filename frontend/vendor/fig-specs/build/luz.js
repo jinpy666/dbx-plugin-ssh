@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/luz.ts
+//#region fig-autocomplete/src/luz.ts
 var completionSpec = {
 	name: "luz",
 	description: "A next-generation build system for Apple Darwin-based systems",

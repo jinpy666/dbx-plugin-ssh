@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/fzf.ts
+//#region fig-autocomplete/src/fzf.ts
 var completionSpec = {
 	name: "fzf",
 	description: "A general-purpose command-line fuzzy finder",

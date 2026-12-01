@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/docker.ts
+//#region fig-autocomplete/src/docker.ts
 var postProcessDockerPs = (out) => {
 	return out.split("\n").map((i) => {
 		try {

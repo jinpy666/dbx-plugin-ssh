@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/phpunit.ts
+//#region fig-autocomplete/src/phpunit.ts
 var completionSpec = {
 	name: "phpunit",
 	description: "The PHPUnit is a command-line test runner that can be invoked through the phpunit command",

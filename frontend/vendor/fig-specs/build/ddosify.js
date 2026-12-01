@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ddosify.ts
+//#region fig-autocomplete/src/ddosify.ts
 var completionSpec = {
 	name: "ddosify",
 	description: "High-performance load testing tool, written in Golang",

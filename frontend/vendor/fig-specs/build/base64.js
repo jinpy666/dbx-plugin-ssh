@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/base64.ts
+//#region fig-autocomplete/src/base64.ts
 var completionSpec = {
 	name: "base64",
 	description: "Encode and decode using Base64 representation",

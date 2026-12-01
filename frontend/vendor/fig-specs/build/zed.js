@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/zed.ts
+//#region fig-autocomplete/src/zed.ts
 var completionSpec = {
 	name: "zed",
 	description: "A lightning-fast, collaborative code editor written in Rust",

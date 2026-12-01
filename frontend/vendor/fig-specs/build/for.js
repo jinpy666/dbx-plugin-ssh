@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/for.ts
+//#region fig-autocomplete/src/for.ts
 var completionSpec = {
 	name: "for",
 	description: "Perform a set of commands multiple times",

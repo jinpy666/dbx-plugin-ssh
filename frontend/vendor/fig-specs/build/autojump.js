@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/autojump.ts
+//#region fig-autocomplete/src/autojump.ts
 var completionSpec = {
 	name: "autojump",
 	description: "A faster way to navigate your filesystem",

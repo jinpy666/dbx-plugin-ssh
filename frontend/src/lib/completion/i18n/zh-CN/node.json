@@ -1,0 +1,14 @@
+{
+  "-e|--eval=...": "执行脚本字符串",
+  "--watch": "监视输入文件，变更时自动重启",
+  "--watch-path": "指定要监视的目录或文件",
+  "--watch-preserve-output": "监视模式重启进程时不清空控制台",
+  "--env-file": "指定包含环境变量的文件",
+  "-p|--print": "执行脚本并打印结果",
+  "-c|--check": "仅检查脚本语法，不执行",
+  "-v|--version": "显示 Node.js 版本",
+  "-i|--interactive": "即使 stdin 不是终端，也始终进入 REPL",
+  "-h|--help": "显示 node 命令行选项（当前已设置的）",
+  "--inspect": "在 host:port 上启用调试 inspector（默认 127.0.0.1:9229）",
+  "--preserve-symlinks": "检查源码和翻译模板时跟随目录的符号链接"
+}

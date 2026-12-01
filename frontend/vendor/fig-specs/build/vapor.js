@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/vapor.ts
+//#region fig-autocomplete/src/vapor.ts
 var completionSpec = {
 	name: "vapor",
 	description: "Vapor Toolbox (Server-side Swift web framework)",

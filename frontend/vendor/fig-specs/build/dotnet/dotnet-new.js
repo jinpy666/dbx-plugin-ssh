@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/dotnet/dotnet-new.ts
+//#region fig-autocomplete/src/dotnet/dotnet-new.ts
 var completionSpec = {
 	name: "new",
 	description: "The dotnet new command creates a .NET project or other artifacts based on a template",

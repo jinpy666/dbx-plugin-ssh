@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/az/2.53.0/spatial-anchors-account.ts
+//#region fig-autocomplete/src/az/2.53.0/spatial-anchors-account.ts
 var completion = {
 	name: "spatial-anchors-account",
 	description: "Manage spatial anchor account with mixed reality",

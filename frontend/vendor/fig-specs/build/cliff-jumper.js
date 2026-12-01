@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/cliff-jumper.ts
+//#region fig-autocomplete/src/cliff-jumper.ts
 var monoRepoDescription = [
 	"Whether the package to be bumped resides in a mono repo,",
 	"which enables Lerna-like scanning for what kind of version bump should be applied",

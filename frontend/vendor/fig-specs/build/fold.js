@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/fold.ts
+//#region fig-autocomplete/src/fold.ts
 var completionSpec = {
 	name: "fold",
 	description: "Fold long lines for finite width output device",

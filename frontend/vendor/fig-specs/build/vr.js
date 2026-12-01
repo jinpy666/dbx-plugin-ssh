@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/vr.ts
+//#region fig-autocomplete/src/vr.ts
 var SCRIPT_KEYWORD = "    • ";
 var scriptGenerator = {
 	cache: { strategy: "stale-while-revalidate" },

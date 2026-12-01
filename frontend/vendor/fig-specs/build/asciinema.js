@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/asciinema.ts
+//#region fig-autocomplete/src/asciinema.ts
 var completionSpec = {
 	name: "asciinema",
 	description: "Terminal session recorder",

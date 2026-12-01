@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/sanity.ts
+//#region fig-autocomplete/src/sanity.ts
 var completionSpec = {
 	name: "sanity",
 	description: "Sanity CLI tool for managing Sanity installations, managing plugins, schemas and datasets",

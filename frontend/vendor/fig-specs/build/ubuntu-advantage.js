@@ -1,5 +1,5 @@
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ubuntu-advantage.ts
+//#region fig-autocomplete/src/ubuntu-advantage.ts
 var Spec = {
 	name: "pro",
 	description: "Manage Ubuntu Pro services from Canonical",

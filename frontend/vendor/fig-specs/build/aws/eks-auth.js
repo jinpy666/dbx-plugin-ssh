@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/eks-auth.ts
+//#region fig-autocomplete/src/aws/eks-auth.ts
 var completionSpec = {
 	name: "eks-auth",
 	description: "The Amazon EKS Auth API and the AssumeRoleForPodIdentity action are only used by the EKS Pod Identity Agent",

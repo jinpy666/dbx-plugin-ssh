@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/bwdc.ts
+//#region fig-autocomplete/src/bwdc.ts
 var bwLogo32x32 = "https://bitwarden.com/images/icon_32x32.png";
 var completionSpec = {
 	name: "bwdc",

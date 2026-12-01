@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/code.ts
+//#region fig-autocomplete/src/code.ts
 var commonOptions = [
 	{
 		name: "-",
@@ -306,7 +306,7 @@ var troubleshootingOptions = [
 	}
 ];
 //#endregion
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/code-insiders.ts
+//#region fig-autocomplete/src/code-insiders.ts
 var completionSpec = {
 	name: "code",
 	description: "Visual Studio Code",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/@usermn/sdc/0.0.0.ts
+//#region fig-autocomplete/src/@usermn/sdc/0.0.0.ts
 var completion = {
 	name: "sdc",
 	description: "\"setup dominic's computer\" cli tool",

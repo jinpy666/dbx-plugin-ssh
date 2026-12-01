@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/uname.ts
+//#region fig-autocomplete/src/uname.ts
 var completionSpec = {
 	name: "uname",
 	description: "Print operating system name",

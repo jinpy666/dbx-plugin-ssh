@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/artifact.ts
+//#region fig-autocomplete/src/aws/artifact.ts
 var completionSpec = {
 	name: "artifact",
 	description: "This reference provides descriptions of the low-level AWS Artifact Service API",

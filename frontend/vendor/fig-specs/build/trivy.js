@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/trivy.ts
+//#region fig-autocomplete/src/trivy.ts
 var skipPolicyUpdateOption = {
 	name: "--skip-policy-update",
 	description: "Skip updating built-in policies [$TRIVY_SKIP_POLICY_UPDATE]"

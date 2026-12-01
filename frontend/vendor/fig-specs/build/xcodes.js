@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/xcodes.ts
+//#region fig-autocomplete/src/xcodes.ts
 var processXcodeList = (out, tokens) => out.split("\n").reverse().map((line) => ({
 	name: line.slice(0, line.indexOf(" (")),
 	icon: line.includes("Selected") ? "⭐️" : line.includes("Installed") ? "🔨" : tokens.includes("select") || tokens.includes("uninstall") ? "🔨" : "⬇️",

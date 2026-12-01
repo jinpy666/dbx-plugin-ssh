@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/pscale.ts
+//#region fig-autocomplete/src/pscale.ts
 var authOptions = [{
 	name: "--client-id",
 	description: "The client ID for the PlanetScale CLI application"

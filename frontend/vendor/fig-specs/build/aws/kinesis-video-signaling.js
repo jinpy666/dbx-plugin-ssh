@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/kinesis-video-signaling.ts
+//#region fig-autocomplete/src/aws/kinesis-video-signaling.ts
 var completionSpec = {
 	name: "kinesis-video-signaling",
 	description: "Kinesis Video Streams Signaling Service is a intermediate service that establishes a communication channel for discovering peers, transmitting offers and answers in order to establish peer-to-peer connection in webRTC technology",

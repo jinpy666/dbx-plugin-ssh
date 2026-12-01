@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/drush.ts
+//#region fig-autocomplete/src/drush.ts
 var completionSpec = {
 	name: "drush",
 	description: "Drush is a command line shell and Unix scripting interface for Drupal",

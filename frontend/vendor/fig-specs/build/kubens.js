@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/kubens.ts
+//#region fig-autocomplete/src/kubens.ts
 var completionSpec = {
 	name: "kubens",
 	description: "Switch between Kubernetes-namespaces",

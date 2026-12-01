@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ansible-doc.ts
+//#region fig-autocomplete/src/ansible-doc.ts
 var completionSpec = {
 	name: "ansible-doc",
 	description: "Displays information on modules installed in Ansible libraries",

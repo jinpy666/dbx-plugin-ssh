@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/aws/inspector-scan.ts
+//#region fig-autocomplete/src/aws/inspector-scan.ts
 var completionSpec = {
 	name: "inspector-scan",
 	description: "Amazon Inspector Scan is a vulnerability discovery service that scans a provided Software Bill of Materials (SBOM) for security vulnerabilities",

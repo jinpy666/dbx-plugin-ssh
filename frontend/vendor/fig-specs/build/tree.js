@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/tree.ts
+//#region fig-autocomplete/src/tree.ts
 var completionSpec = {
 	name: "tree",
 	description: "Display directories as trees (with optional color/HTML output)",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/encore.ts
+//#region fig-autocomplete/src/encore.ts
 var completionSpec = {
 	name: "encore",
 	description: "Encore is the fastest way of developing backend applications",

@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/prisma.ts
+//#region fig-autocomplete/src/prisma.ts
 var commonOptions = {
 	name: ["-h", "--help"],
 	description: "Display this help message"

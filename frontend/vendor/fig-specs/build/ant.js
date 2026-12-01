@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/ant.ts
+//#region fig-autocomplete/src/ant.ts
 var completionSpec = {
 	name: "ant",
 	description: "A software tool for automating software build processes",

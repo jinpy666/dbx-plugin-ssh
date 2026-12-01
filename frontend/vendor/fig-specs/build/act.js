@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/act.ts
+//#region fig-autocomplete/src/act.ts
 var completionSpec = {
 	name: "act",
 	description: "Run GitHub actions locally by specifying the event name (e.g. `push`) or an action name directly",

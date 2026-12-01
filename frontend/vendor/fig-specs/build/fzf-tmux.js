@@ -1,4 +1,4 @@
-//#region ../../../../../../private/var/folders/4_/zmg595750zv57pwjdvllgrtc0000gn/T/dbx-fig-sync/fig-autocomplete-aef52acff84c/src/fzf-tmux.ts
+//#region fig-autocomplete/src/fzf-tmux.ts
 var completionSpec = {
 	name: "fzf-tmux",
 	description: "Opens a fuzzy finder in a tmux pane",
