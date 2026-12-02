@@ -4,6 +4,18 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19-beta.2] — 2026-12-02
+
+### 新功能与增强
+
+- **Docker 面板 sudo 模式**：Docker 浮窗新增显式 sudo 开关（仅 SSH 目标可用）。未加入 docker 组、但连接已配置 Quick Sudo 时，可直接以 root 查看与操作容器；一次性命令走 sudo-first（复用连接级 sudoers 白名单，密码只走 stdin），动作/文件写删只在提权管线本身不可用时回退 plain，命令一旦实际执行不会重复；流式日志与容器终端只接受已预热的 `sudo -n`，密码不进入 PTY 或日志流。本地目标在调用 CLI 前拒绝。
+  **Docker panel sudo mode.** The Docker window now has an explicit sudo switch for SSH targets: connections that are not in the docker group but have Quick Sudo configured can list and mutate containers as root. One-shot commands go sudo-first through the connection's sudoers allowlist with the password kept on stdin; destructive actions and file writes fall back to plain only when the sudo pipeline itself is unavailable, and never re-run a command that already executed. Streaming logs and container terminals only accept a pre-warmed `sudo -n`, so the password never reaches the PTY or logs. Local targets are rejected before any CLI call.
+
+### 修复
+
+- **sz 下载兼容 lrzsz 0.13.x**：修复远端 `sz` 在 ZRPOS 后首个数据块以 ZCRCW 结束并要求 ACK 时传输永久卡在首块的问题——zmodem.js 0.1.10 对帧尾子包不回 ZACK，且每个文件只接受一个 ZDATA 头；现通过依赖补丁让 ZCRCW 也回 ZACK、并在 ZEOF 前持续接受新的 ZDATA 头，lrzsz 0.12.20 与 0.13.1 均可正常落盘。
+  **sz downloads work with lrzsz 0.13.x.** Fixed the transfer stalling on the first data block when the remote `sz` ends it with ZCRCW and waits for an ACK: zmodem.js 0.1.10 skipped the ZACK for frame-end subpackets and accepted only one ZDATA header per file; the dependency patch now ACKs ZCRCW and keeps accepting fresh ZDATA headers until ZEOF, restoring downloads for both lrzsz 0.12.20 and 0.13.1.
+
 ## [0.7.19-beta.1] — 2026-12-02
 
 ### 修复
