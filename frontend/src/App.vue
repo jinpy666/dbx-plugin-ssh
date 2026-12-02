@@ -192,7 +192,6 @@ import { readWorkbenchUiMirror, writeWorkbenchUiMirror } from "./lib/workbenchUi
 // 验证码/密码待输入、选择菜单、y/n 确认）时，↑/↓ 留给远端交互，不唤起历史
 // 面板；键入应答不开建议/ghost 浮层。
 import { interactivePromptNearCursor, isInteractivePromptPending } from "./lib/interactivePromptGuard";
-import { cursorAbsoluteRow } from "./lib/terminalAnchor";
 import { evaluateGhost } from "./lib/terminalGhostSuggest";
 import { ARBITER_PRIORITIES, resolveKeyOwners, type ArbiterClaim, type ClaimKey, type KeyOwners, type OverlayId } from "./lib/overlayArbiter";
 // AI 助手（Warp AI 对齐批，IMPL_PLAN_WARP_AI_TERMINAL）：宿主 AI 通道封装 +
@@ -348,7 +347,7 @@ import { decideSftpHotkey, decideSftpRowHotkey, isTextEditingTarget } from "./li
 import { createCrossSurfaceStorageReader, subscribeStorageEvents } from "./lib/appearanceSync";
 import { attachWebglRenderer, loadWebglEnabled, persistWebglEnabled, syncWebglRenderer, type WebglRecoveryOptions, type WebglRendererLike } from "./lib/terminalWebgl";
 import { activeProfileId, loadTerminalAppearance, persistTerminalAppearance, terminalOptionPatch, type TerminalAppearanceState } from "./lib/terminalAppearance";
-import { terminalWordEditingInput, wordEditingLineUntrusted } from "./lib/terminalWordEditing";
+import { LineTrustTracker, readTerminalEchoBeforeCursor, readTerminalPromptSlice, terminalWordEditingInput } from "./lib/terminalWordEditing";
 import { BUILTIN_TERMINAL_SCHEMES, schemeTone } from "./lib/terminalScheme";
 import {
   loadTerminalBehavior,
@@ -1088,11 +1087,11 @@ const {
   getTerminalHost: () => terminalHost.value,
   sendTerminalBytes,
   getPendingTerminalInput: () => pendingTerminalInput,
-  isInputLineTrusted: () => !wordEditedLineUntrusted,
+  isInputLineTrusted: () => !lineTrustTracker.untrusted,
   getLocale: () => locale.value,
   setPendingTerminalInput: (value) => {
     pendingTerminalInput = value;
-    wordEditedLineUntrusted = false;
+    lineTrustTracker.reset(true);
     // 同 trackPendingInput：整行替换（回填/接受）也改变行空态。
     promptHintsLineEmpty.value = value === "";
     flagHintLine.value = value;
@@ -1440,7 +1439,8 @@ let replayInFlight = false;
 let replayNoProgress = 0;
 let commandMarkerTimer = 0;
 let pendingTerminalInput = "";
-let wordEditedLineUntrusted = false;
+const lineTrustTracker = new LineTrustTracker();
+let latestOutputInputEpoch = 0;
 let activeTerminalSessionId = "";
 const pendingTerminalFrames = new Map<number, { stream: number; data: Uint8Array }>();
 // 最近一次终端帧到达时刻（#302 输入守卫）：输入超时时若输出仍在到达，
@@ -1627,10 +1627,21 @@ const selectedShellInjectable = computed<boolean | undefined>(() => {
 // 挂起 gutter/关键词高亮/动作链接扫描；回落到 64KiB 以下自动恢复并补扫一次。
 const outputGate = createOutputGate();
 let outputInFlightBytes = 0;
-function settleOutputChunk(chunk: Uint8Array) {
+function settleOutputChunk(chunk: Uint8Array, settledEpoch: number) {
   outputInFlightBytes = Math.max(0, outputInFlightBytes - chunk.byteLength);
   // 写入完成回调同时是模式复评点；恢复时挂起的扫描由 onOutputGateRelease 补上。
   if (outputGate.feed(outputInFlightBytes) && outputGate.mode === "normal") onOutputGateRelease();
+  const recovered = lineTrustTracker.tryRecoverOnSettle(settledEpoch, readTerminalPromptSlice(terminal));
+  if (recovered !== null) {
+    pendingTerminalInput = recovered;
+    enterLineTracker.reset();
+    promptHintsLineEmpty.value = recovered === "";
+    flagHintLine.value = recovered;
+    if (recovered) {
+      refreshSuggestionsAfterInput(recovered.slice(-1), recovered.slice(0, -1));
+      refreshGhostAfterInput(recovered.slice(-1));
+    }
+  }
   stampGutterWrittenRows();
   syncSuggestionAnchorsOnSettle();
   syncGhostAnchorOnSettle();
@@ -1644,15 +1655,16 @@ function onOutputGateRelease() {
 const terminalWriteThrottle: TerminalWriteThrottle = createTerminalWriteThrottle({
   sink: (data) => {
     if (!terminal) return;
+    const settledEpoch = latestOutputInputEpoch;
     outputInFlightBytes += data.byteLength;
     if (outputGate.feed(outputInFlightBytes) && outputGate.mode === "strained") {
       showNotice(t("backpressure.engaged"));
       scheduleGutterRecompute();
     }
     if (outputGate.mode === "strained") {
-      for (const frame of outputGate.write(data)) terminal.write(frame, () => settleOutputChunk(frame));
+      for (const frame of outputGate.write(data)) terminal.write(frame, () => settleOutputChunk(frame, settledEpoch));
     } else {
-      terminal.write(data, () => settleOutputChunk(data));
+      terminal.write(data, () => settleOutputChunk(data, settledEpoch));
     }
   },
 });
@@ -3517,7 +3529,7 @@ const enterLineTracker = new EnterLineTracker();
 let pendingContinuation = "";
 
 function trackPendingInput(data: string) {
-  wordEditedLineUntrusted = wordEditingLineUntrusted(wordEditedLineUntrusted, data);
+  lineTrustTracker.onInput(data, pendingTerminalInput, readTerminalPromptSlice(terminal));
   if (data.includes("\u001b")) {
     // ESC 序列块（↑ 召回 / Home / End / 方向键）：readline 会改写整行，键入
     // 模型自此失真——整块跳过模型记账（原行为不变），但改写事件必须记账，
@@ -3612,30 +3624,7 @@ function captureEnterLine(line: string) {
  * buffer 不可测（测试/渲染器未就绪）返回 null，由 echoConfirmsLine 放行。
  */
 function readEchoTextBeforeCursor(): string | null {
-  if (!terminal) return null;
-  try {
-    const buffer = terminal.buffer.active;
-    if (buffer.type !== "normal") return null;
-    const rowY = cursorAbsoluteRow(buffer);
-    const cursorRow = buffer.getLine(rowY);
-    if (!cursorRow) return null;
-    const parts: string[] = [];
-    let text = "";
-    for (let x = 0; x < buffer.cursorX; x += 1) text += cursorRow.getCell(x)?.getChars() ?? "";
-    parts.push(text);
-    let row = cursorRow;
-    while (row.isWrapped && rowY - parts.length >= 0) {
-      const previous = buffer.getLine(rowY - parts.length);
-      if (!previous) break;
-      row = previous;
-      let wrapped = "";
-      for (let x = 0; x < terminal.cols; x += 1) wrapped += row.getCell(x)?.getChars() ?? "";
-      parts.unshift(wrapped);
-    }
-    return parts.join("");
-  } catch {
-    return null;
-  }
+  return readTerminalEchoBeforeCursor(terminal);
 }
 
 // ---------------------------------------------------------------------------
@@ -3680,7 +3669,7 @@ const {
   terminal: () => terminal,
   sendTerminalBytes,
   getPendingTerminalInput: () => pendingTerminalInput,
-  isInputLineTrusted: () => !wordEditedLineUntrusted,
+  isInputLineTrusted: () => !lineTrustTracker.untrusted,
   appendToPendingTerminalInput: (data) => { pendingTerminalInput += data; },
   commandRunning, terminalTransferBusy, commandHistory, quickCommands,
   suggestionOpen, historyPanelOpen, completionController,
@@ -3967,7 +3956,8 @@ function resetCommandMarker() {
   commandMarker.cwd = "";
   commandMarker.startedAt = null;
   // 会话切换/断开：建议浮层与抑制门锁存一并复位（P1-1）；ghost 门同步复位。
-  wordEditedLineUntrusted = false;
+  lineTrustTracker.reset(false);
+  latestOutputInputEpoch = 0;
   resetSuggestionsForSession();
   closeHistoryPanel();
   resetGhostSuggestion();
@@ -4115,6 +4105,7 @@ function writeTerminalOutput(data: Uint8Array) {
   // 显示流与全屏应用的画面不容忍多余换行。directoryParser/采集链仍吃原始
   // 字节：变换器只做插入，帧本身原样保留。
   const suppressPromptNewline = terminalTransferBusy.value || terminal?.buffer.active.type === "alternate";
+  latestOutputInputEpoch = lineTrustTracker.inputEpoch;
   terminalWriteThrottle.write(promptNewline.push(data, { suppressInsert: suppressPromptNewline }));
 }
 

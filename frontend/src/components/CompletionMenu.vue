@@ -74,6 +74,20 @@ watchEffect(() => {
   constrainedHeight.value = available > 0 && available < naturalHeight ? available : 0;
 }, { flush: "post" });
 
+// 键盘高亮项滚动跟随（issue #345）：候选超出 max-height 时 ↑↓ 切换保持
+// active 行在可视区内；同步解除 hover 武装，防止程序化滚动把行滚到静止
+// 鼠标下触发 mouseenter 反向抢选。
+watchEffect(() => {
+  const el = rootEl.value;
+  const index = props.activeIndex;
+  void props.items.length;
+  void constrainedHeight.value;
+  hoverArmed.value = false;
+  if (!el || index < 0) return;
+  const row = el.querySelectorAll<HTMLElement>('[role="option"]')[index];
+  row?.scrollIntoView?.({ block: "nearest" });
+}, { flush: "post" });
+
 const style = computed(() => {
   if (!props.anchor) return undefined;
   // 右边缘越界（review 第二批）：浮层右缘超出可视区时整体左移，两侧各留

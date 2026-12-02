@@ -3,7 +3,7 @@
 // （label/description/kind）、激活行高亮、kind 图标分支、option kind 角标、
 // hint 行弱化样式与点击 accept 回传完整 CompletionItem（App 侧经
 // controller.accept 执行 item.edit）。键盘语义在 App（与既有建议浮层一致）。
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import CompletionMenu from "./CompletionMenu.vue";
 import type { CompletionItem } from "../lib/completion/core/types";
@@ -89,5 +89,28 @@ describe("CompletionMenu", () => {
     const wrapper = mountMenu(0);
     const rows = wrapper.findAll('[role="option"]');
     expect(rows.map((row) => row.find(".completion-label").text())).toEqual(["checkout", "--branch <name>", "<branch>"]);
+  });
+
+  it("scrolls the newly active row into view and disarms stationary hover on keyboard navigation (#345)", async () => {
+    const wrapper = mountMenu(0);
+    const rows = wrapper.findAll('[role="option"]');
+    const spies = rows.map((row) => {
+      const spy = vi.fn();
+      (row.element as HTMLElement).scrollIntoView = spy;
+      return spy;
+    });
+
+    await wrapper.find(".completion-menu").trigger("pointermove");
+    await wrapper.setProps({ activeIndex: 2 });
+    expect(spies[2]).toHaveBeenCalledWith({ block: "nearest" });
+
+    // 列表随键盘滚动使另一行移到静止鼠标下时，mouseenter 不得反向抢选。
+    await rows[1].trigger("mouseenter");
+    expect(wrapper.emitted("activate")).toBeUndefined();
+
+    // 指针再次真实移动后恢复 hover 激活。
+    await wrapper.find(".completion-menu").trigger("pointermove");
+    await rows[1].trigger("mouseenter");
+    expect(wrapper.emitted("activate")?.[0]).toEqual([1]);
   });
 });
