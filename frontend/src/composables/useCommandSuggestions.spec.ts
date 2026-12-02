@@ -118,29 +118,33 @@ describe("completion menu key ownership（字节级）", () => {
     expect(h.pending.value).toBe(line);
   });
 
-  // A04：多候选、用户还没选 → 只推进公共前缀；到公共边界后既不填第一项，
-  // 也不改行，把选择权留给方向键/点击。
-  it("多候选未选择 + Tab：只推进公共前缀，到边界后不再改动输入", () => {
+  // A04（issue #346）：默认第 0 项即视觉高亮候选，无需先按 ↑↓，Tab 直接接受。
+  it("多候选默认高亮第 0 项 + Tab：直接接受当前高亮候选（#346）", () => {
     const h = harness();
     h.setLine("git ch");
     h.openManually();
     expect(h.completionOpen.value).toBe(true);
     expect(h.completionItems.value.length).toBeGreaterThan(1);
-    const labels = h.completionItems.value.map((item) => item.label);
-    expect(labels).toContain("checkout");
-    expect(labels.every((label) => label.startsWith("ch"))).toBe(true);
+    expect(h.activationIndex.value).toBe(0);
+    const first = h.completionItems.value[0];
 
-    // 公共前缀 "che" 比当前 token "ch" 更长 → 只填前缀，菜单保持。
     expect(h.key("Tab")).toBe(true);
-    expect(h.written).toEqual(["\u0015git che"]);
-    expect(h.pending.value).toBe("git che");
-    expect(h.completionOpen.value).toBe(true);
+    expect(h.written).toEqual([`\u0015git ${first.label} `]);
+    expect(h.pending.value).toBe(`git ${first.label} `);
+  });
 
-    // 已在公共前缀边界：再按 Tab 不得填空、不得填第一项、不得关闭菜单。
-    expect(h.key("Tab")).toBe(true);
-    expect(h.written).toEqual(["\u0015git che"]);
-    expect(h.pending.value).toBe("git che");
+  it("docker ps 空格弹出选项菜单后直接按 Tab：一次填入默认高亮选项而非停在连字符（#346）", () => {
+    const h = harness();
+    h.setLine("docker ps ");
+    h.openManually();
     expect(h.completionOpen.value).toBe(true);
+    expect(h.completionItems.value.length).toBeGreaterThan(1);
+    const first = h.completionItems.value[0]!;
+    const editText = (first.edit as { text: string }).text;
+
+    expect(h.key("Tab")).toBe(true);
+    expect(h.pending.value).toBe(`docker ps ${editText}`);
+    expect(h.written).toEqual([`\u0015docker ps ${editText}`]);
   });
 
   // A05：方向键是「明确选择」，之后 Tab 接受所选项（而不是公共前缀）。

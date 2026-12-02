@@ -8,7 +8,7 @@ import { searchCommands, commandSuggestionQueryAcceptable, resolveSuggestionTabK
 import { addToSuggestionBlocklist, loadSuggestionBlocklist } from "../lib/suggestionBlocklist";
 import { pickGhostMatch } from "../lib/terminalGhostSuggest";
 import { CompletionController, type CompletionGeneratorChannel } from "../lib/completion/CompletionController";
-import { applyEditToText, longestCommonPrefixEdit } from "../lib/completion/core/edit";
+import { applyEditToText } from "../lib/completion/core/edit";
 import { rankItems } from "../lib/completion/core/ranking";
 import { figCompletionSource, figSpecProvider } from "../lib/completion/fig/figCompletionSource";
 import { GeneratorScheduler } from "../lib/completion/fig/generatorScheduler";
@@ -154,8 +154,9 @@ const completionLoading = ref(false);
 // （与基线一致）；guard 抑制（alternate screen/跟随程序锁存/历史建议总开关
 // 关）同样关门。controller 在 lineChanged 调度时与 dispatch 前各查一次。
 let completionInputAllowed = false;
-// 显式选择锁（§4.1）：↑↓ 或指针激活后锁定候选 id。默认高亮第 0 项只是
-// 视觉焦点，不代表用户「选好了」——多候选时 Tab 不再默默接受第一项。
+// 同一请求两段渲染的选择锚点：↑↓ 或指针激活后记录候选 id，异步 generator
+// 合并进同一 requestId 时保持用户当前选中的条目不漂移；默认高亮第 0 项直接
+// 可被 Tab 接受（issue #346，对齐菜单 Tab 填充提示与 COMPLETION.zh-CN.md）。
 let completionSelectionId: string | null = null;
 // 菜单归属快照：接受前核对行/会话仍与菜单一致。异步响应等待期间上一行的
 // 菜单即使还显示，也不该取得当前按键的回填权。
@@ -262,27 +263,7 @@ function handleCompletionKey(event: KeyboardEvent): boolean {
         closeCompletionMenu();
         return false;
       }
-      // 1) 用户已明确选择（↑↓ 或指针激活）→ 接受该项，不走公共前缀分支。
-      const selected = completionSelectionId === null ? undefined : items.find((entry) => entry.id === completionSelectionId);
-      if (selected) {
-        acceptCompletionRow(selected);
-        return true;
-      }
-      // 2) 唯一候选 → 直接填充。
-      if (items.length === 1) {
-        acceptCompletionRow(item);
-        return true;
-      }
-      // 3) 批 4b（Warp prefix.rs / shell 语义）：多候选共享同一替换区间时，
-      // 只补最长公共前缀并保持菜单打开（refreshCompletionMenu 按新行重算）。
-      const prefixEdit = longestCommonPrefixEdit(items, getPendingTerminalInput());
-      if (prefixEdit) {
-        completionController.accept({ ...item, edit: prefixEdit });
-        refreshCompletionMenu();
-        return true;
-      }
-      // 4) 多候选、无明确选择、公共前缀也无推进：消费本次 Tab，但不改输入、
-      // 不替用户填第一项——等方向键或点击。
+      acceptCompletionRow(item);
       return true;
     }
     case "close":
