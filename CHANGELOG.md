@@ -4,6 +4,19 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19-beta.1] — 2026-12-02
+
+### 修复
+
+- **补全菜单高亮跟随滚动**：修复 `↑`/`↓` 切换补全菜单（含首尾循环跳转）时高亮项可能落在可视区外的问题；补全菜单与命令建议浮层现在会在选中项或高度约束变化后就近滚动当前项，并同步解除 hover 预选，避免列表程序化滚动把另一行带到静止鼠标下方触发 `mouseenter` 反向抢选。
+  **Completion menu highlight follows scrolling.** Fixed the highlighted completion item dropping out of view when cycling the menu with `↑`/`↓` (including wrap-around); the completion menu and command-suggestion popover now scroll the active option into view after selection or height changes, and disarm hover pre-selection so programmatic scrolling can't let a row under a resting mouse steal the selection.
+
+- **默认高亮项可直接 Tab 填充**：移除未按 `↑`/`↓` 时 `Tab` 只推进最长公共前缀、到公共边界静默吞键的门控——默认视觉高亮的第 0 项现在可由 `Tab` 直接接受（例如 `docker ps ` 下按 `Tab` 直接填入首项，不再停在 `docker ps -` 无响应），与菜单底部「Tab 填充」提示一致；保留同一请求两段渲染（静态候选 + 异步合并）期间对用户已选条目的锚定。
+  **Tab accepts the default-highlighted item.** Removed the gate that made `Tab` advance only the longest common prefix (silently swallowing the key at the prefix boundary) until arrow keys were pressed: the visually highlighted first item is now accepted directly by `Tab` (e.g. under `docker ps `, `Tab` fills the first suggestion instead of stalling at `docker ps -`), matching the menu's fill hint; anchoring of an explicit user selection across a request's two-phase render (static candidates + async merge) is preserved.
+
+- **删空当前行自动恢复补全**：`↑` 召回历史或改写当前行后删空提示符行，命令建议现在会自动恢复——新增 `LineTrustTracker` 在可信空行首键快照逻辑提示符行切片（兼容 CJK 双宽字符、ConPTY 空宽格重绘、`\b \b` 空格擦除与右侧固定 `RPROMPT`），回显落定且无在途输入时核验屏幕切片，光标左右两侧均回到初始空提示符状态才恢复可信态并重新补全，杜绝单次退格或 `Home`/`Ctrl+A` 误恢复。
+  **Completion restores after clearing the line.** After `↑` history recall or rewriting the current line, clearing the prompt line now restores command suggestions: a new `LineTrustTracker` snapshots the logical prompt-line slice on the first keystroke of a trusted empty line (tolerating CJK wide characters, ConPTY empty-cell repaints, `\b \b` space erasure and a fixed right `RPROMPT`), verifies the on-screen slice once echo settles with no in-flight input, and only restores trust when both sides of the cursor are back to the initial empty-prompt state — so a single backspace or `Home`/`Ctrl+A` never falsely triggers a refill.
+
 ## [0.7.18] — 2026-12-01
 
 ### 新功能与增强
