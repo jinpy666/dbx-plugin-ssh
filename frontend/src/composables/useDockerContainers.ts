@@ -79,6 +79,16 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     void refresh();
   }
 
+  /** 页头 sudo 开关：SSH 下把显式提权模式持久化到当前连接并立即重采；
+   * local 目标没有提权语义（开关在视图层禁用），直接忽略。 */
+  function setSudoMode(enabled: boolean): void {
+    if (mode.value === "local") return;
+    const next: DockerEngineSettings = { ...engineSettings.value, sudo: enabled === true };
+    engineSettings.value = next;
+    saveDockerEngineSettings(connectionKey.value, next);
+    void refresh();
+  }
+
   async function resolveMode(): Promise<PanelMode> {
     // 本地工作台由 App 明确标记：不能被其他存活 SSH 会话覆盖。
     if (options.targetMode?.() === "local") {
@@ -129,11 +139,15 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
       mode.value === "local"
         ? { target: "local" as const, ...extra }
         : { sessionId: sessionId.value, ...extra };
-    // needsSudo 是只读探针结果；容器终端据此决定是否要求 sudo 预热（不是授权依据）。
+    const engine = dockerEngineParams(engineSettings.value);
+    // local 目标没有提权语义：即使存量设置残留 sudo 也不下发。
+    const sudoMode = mode.value === "ssh" && engineSettings.value.sudo === true;
+    if (!sudoMode) delete engine.sudo;
+    // needsSudo 是只读探针结果；sudo 模式下终端同样必须走预热判定（不是授权依据）。
     return {
       ...base,
-      ...dockerEngineParams(engineSettings.value),
-      ...(needsSudo.value ? { needsSudo: true } : {}),
+      ...engine,
+      ...(needsSudo.value || sudoMode ? { needsSudo: true } : {}),
     };
   }
 
@@ -320,6 +334,7 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     statsError,
     engineSettings,
     applyEngineSettings,
+    setSudoMode,
     busyContainerId,
     actionError,
     confirmTarget,

@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::scripts::PS_LEGACY_MARKER;
+use super::DockerTarget;
 
 // —— Parsing (pure, fixture-tested) ———————————————————————
 
@@ -263,4 +264,18 @@ pub fn sudo_fallback_error(error: String) -> String {
          docker group on the host, or configure Quick Sudo for this connection \
          (connection settings > Quick Sudo) so the panel can elevate."
     )
+}
+
+/// Explicit sudo mode (`sudo?`, default false; non-booleans count as false).
+pub fn parse_sudo(params: &Value) -> bool {
+    params.get("sudo").and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// The local daemon plane has no sudo semantics (the sidecar runs as the
+/// user); reject an explicit `sudo: true` instead of silently ignoring it.
+pub fn ensure_sudo_remote(target: DockerTarget, sudo: bool) -> Result<(), String> {
+    if target == DockerTarget::Local && sudo {
+        return Err("Sudo mode is only available for SSH targets".to_string());
+    }
+    Ok(())
 }

@@ -16,6 +16,8 @@ export interface DockerEngineSettings {
   socket: string;
   /** daemon tcp 端点（如 127.0.0.1:2375）；空串 = 引擎默认。与 socket 互斥。 */
   host: string;
+  /** SSH 目标显式 sudo 模式：以 root 调用容器 CLI；local 模式恒为 false。 */
+  sudo: boolean;
 }
 
 export const DEFAULT_DOCKER_CLI = "docker";
@@ -33,6 +35,7 @@ export const EMPTY_DOCKER_ENGINE_SETTINGS: DockerEngineSettings = {
   cli: "",
   socket: "",
   host: "",
+  sudo: false,
 };
 
 export interface DockerEngineValidation {
@@ -73,15 +76,17 @@ export function validateDockerEngineSettings(raw: Partial<DockerEngineSettings>)
   } else if ((socket && (!DOCKER_ENDPOINT_PATTERN.test(socket) || !isDockerEndpointShape(socket))) || (host && (!DOCKER_ENDPOINT_PATTERN.test(host) || !isDockerEndpointShape(host)))) {
     errors.endpoints = "invalid";
   }
-  return { settings: { cli, socket, host }, errors };
+  return { settings: { cli, socket, host, sudo: raw.sudo === true }, errors };
 }
 
-/** 面板随每次 invoke 携带的附加参数：空串剔除，非空原样透传（归一在 sidecar）。 */
-export function dockerEngineParams(settings: DockerEngineSettings): Record<string, string> {
-  const params: Record<string, string> = {};
+/** 面板随每次 invoke 携带的附加参数：空串剔除，非空原样透传（归一在 sidecar）；
+ * sudo 只在显式开启时出现，false/缺省保持既有调用形状不变。 */
+export function dockerEngineParams(settings: DockerEngineSettings): Record<string, string | boolean> {
+  const params: Record<string, string | boolean> = {};
   if (settings.cli) params.cli = settings.cli;
   if (settings.socket) params.socket = settings.socket;
   if (settings.host) params.host = settings.host;
+  if (settings.sudo === true) params.sudo = true;
   return params;
 }
 
@@ -110,12 +115,15 @@ export function loadDockerEngineSettings(connectionKey: string): DockerEngineSet
     cli: stringOf("cli"),
     socket: stringOf("socket"),
     host: stringOf("host"),
+    // 存量数据无 sudo 字段：按显式 true 归一，缺省/旧数据回落 false。
+    sudo: record.sudo === true,
   });
   // 存量数据可能早于当前校验口径：非法字段剔除而不是让整份设置失效。
   return {
     cli: errors.cli ? "" : settings.cli,
     socket: errors.endpoints ? "" : settings.socket,
     host: errors.endpoints ? "" : settings.host,
+    sudo: settings.sudo,
   };
 }
 

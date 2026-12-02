@@ -9,7 +9,7 @@ import DockerEngineSettings from "./DockerEngineSettings.vue";
 
 const t = (key: string) => key;
 
-function mountEngine(settings = { cli: "docker", socket: "", host: "" }) {
+function mountEngine(settings = { cli: "docker", socket: "", host: "", sudo: false }) {
   return mount(DockerEngineSettings, { props: { t, settings } });
 }
 
@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe("DockerEngineSettings", () => {
   it("seeds the draft from the current settings on open", async () => {
-    const wrapper = mountEngine({ cli: "podman", socket: "", host: "tcp://10.0.0.2:2375" });
+    const wrapper = mountEngine({ cli: "podman", socket: "", host: "tcp://10.0.0.2:2375", sudo: false });
     await open(wrapper);
     expect(fields().map((field) => field.value)).toEqual(["podman", "", "tcp://10.0.0.2:2375"]);
     wrapper.unmount();
@@ -46,7 +46,7 @@ describe("DockerEngineSettings", () => {
     const wrapper = mountEngine();
     await open(wrapper);
     await type(fields()[0]!, "  podman  ");
-    expect(wrapper.emitted("apply")).toEqual([[{ cli: "podman", socket: "", host: "" }]]);
+    expect(wrapper.emitted("apply")).toEqual([[{ cli: "podman", socket: "", host: "", sudo: false }]]);
     wrapper.unmount();
   });
 
@@ -63,7 +63,9 @@ describe("DockerEngineSettings", () => {
     const wrapper = mountEngine();
     await open(wrapper);
     await type(fields()[1]!, "unix:///var/run/docker.sock");
-    expect(wrapper.emitted("apply")).toEqual([[{ cli: "docker", socket: "unix:///var/run/docker.sock", host: "" }]]);
+    expect(wrapper.emitted("apply")).toEqual([[
+      { cli: "docker", socket: "unix:///var/run/docker.sock", host: "", sudo: false },
+    ]]);
 
     await type(fields()[2]!, "tcp://10.0.0.2:2375");
     expect(hints()).toContain("docker.engineConflict");
@@ -81,15 +83,23 @@ describe("DockerEngineSettings", () => {
     wrapper.unmount();
   });
 
+  it("keeps sudo in the applied draft while editing cli", async () => {
+    const wrapper = mountEngine({ cli: "docker", socket: "", host: "", sudo: true });
+    await open(wrapper);
+    await type(fields()[0]!, "podman");
+    expect(wrapper.emitted("apply")).toEqual([[{ cli: "podman", socket: "", host: "", sudo: true }]]);
+    wrapper.unmount();
+  });
+
   it("reseeds the draft when the popover reopens", async () => {
-    const wrapper = mountEngine({ cli: "docker", socket: "", host: "" });
+    const wrapper = mountEngine({ cli: "docker", socket: "", host: "", sudo: false });
     await open(wrapper);
     await type(fields()[0]!, "podman");
     (wrapper.vm as unknown as { toggle: () => void }).toggle();
     await flushPromises();
     expect(body().querySelector(".docker-engine-popover")).toBeNull();
 
-    await wrapper.setProps({ settings: { cli: "nerdctl", socket: "", host: "" } });
+    await wrapper.setProps({ settings: { cli: "nerdctl", socket: "", host: "", sudo: false } });
     await open(wrapper);
     expect(fields()[0]!.value).toBe("nerdctl");
     wrapper.unmount();

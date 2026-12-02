@@ -6,6 +6,7 @@ import { useDockerContainers } from "./useDockerContainers";
 import {
   DOCKER_ENGINE_STORE_KEY,
   loadDockerEngineSettings,
+  saveDockerEngineSettings,
 } from "../lib/dockerEngine";
 import { pluginStore } from "../lib/pluginStore";
 
@@ -149,10 +150,66 @@ describe("useDockerContainers", () => {
     const calls = installHost();
     const { wrapper, api } = await mountHarness();
     calls.length = 0;
-    api.applyEngineSettings({ cli: "podman", socket: "", host: "" });
+    api.applyEngineSettings({ cli: "podman", socket: "", host: "", sudo: false });
     await flushPromises();
-    expect(loadDockerEngineSettings("conn-1")).toEqual({ cli: "podman", socket: "", host: "" });
+    expect(loadDockerEngineSettings("conn-1")).toEqual({ cli: "podman", socket: "", host: "", sudo: false });
     expect(listParams(calls).at(-1)!).toMatchObject({ cli: "podman" });
+    wrapper.unmount();
+  });
+
+  it("toggles sudo mode, persists it, and re-reads with sudo/needsSudo", async () => {
+    const calls = installHost();
+    const { wrapper, api } = await mountHarness();
+    calls.length = 0;
+    api.setSudoMode(true);
+    await flushPromises();
+    expect(api.engineSettings.value.sudo).toBe(true);
+    expect(loadDockerEngineSettings("conn-1").sudo).toBe(true);
+    expect(listParams(calls).at(-1)!).toMatchObject({ sessionId: "s1", sudo: true, needsSudo: true });
+
+    calls.length = 0;
+    api.setSudoMode(false);
+    await flushPromises();
+    expect(loadDockerEngineSettings("conn-1").sudo).toBe(false);
+    expect(listParams(calls).at(-1)!).not.toHaveProperty("sudo");
+    expect(listParams(calls).at(-1)!).not.toHaveProperty("needsSudo");
+    wrapper.unmount();
+  });
+
+  it("keeps cli/socket/host when toggling sudo and the settings popover keeps sudo", async () => {
+    const calls = installHost();
+    const { wrapper, api } = await mountHarness();
+    api.applyEngineSettings({ cli: "podman", socket: "/run/podman.sock", host: "", sudo: false });
+    await flushPromises();
+    api.setSudoMode(true);
+    await flushPromises();
+    expect(loadDockerEngineSettings("conn-1")).toEqual({
+      cli: "podman",
+      socket: "/run/podman.sock",
+      host: "",
+      sudo: true,
+    });
+    expect(listParams(calls).at(-1)!).toMatchObject({ cli: "podman", socket: "/run/podman.sock", sudo: true });
+
+    // 弹层回传完整草稿：sudo 字段不被 cli/socket/host 编辑丢掉。
+    api.applyEngineSettings({ cli: "docker", socket: "", host: "", sudo: true });
+    await flushPromises();
+    expect(loadDockerEngineSettings("conn-1").sudo).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("never sends sudo for the local target even with a stored residual", async () => {
+    saveDockerEngineSettings("local", { cli: "", socket: "", host: "", sudo: true });
+    const calls = installHost();
+    const { wrapper, api } = await mountHarness({ targetMode: "local" });
+    expect(listParams(calls)[0]!).toMatchObject({ target: "local" });
+    expect(listParams(calls)[0]!).not.toHaveProperty("sudo");
+
+    calls.length = 0;
+    api.setSudoMode(false);
+    await flushPromises();
+    expect(calls).toHaveLength(0);
+    expect(api.engineSettings.value.sudo).toBe(true);
     wrapper.unmount();
   });
 

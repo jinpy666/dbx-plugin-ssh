@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import DockerWindow from "./DockerWindow.vue";
-import { DOCKER_ENGINE_STORE_KEY } from "../lib/dockerEngine";
+import { DOCKER_ENGINE_STORE_KEY, saveDockerEngineSettings } from "../lib/dockerEngine";
 import { pluginStore } from "../lib/pluginStore";
 
 // Docker 独立浮窗：列表 + 详情分栏、首轮自动打开日志、行点击/行菜单换页签、
@@ -55,6 +55,8 @@ const stubs = {
 interface MountOptions {
   containers?: Array<ReturnType<typeof row>>;
   available?: boolean;
+  needsSudo?: boolean;
+  targetMode?: "ssh" | "local";
   stats?: Array<Record<string, unknown>>;
 }
 
@@ -69,7 +71,11 @@ function mountWindow(options: MountOptions = {}) {
       calls.push({ method, params });
       if (method === "docker/list") {
         const available = options.available ?? true;
-        return { available, needsSudo: false, containers: available ? lists[String(params.sessionId ?? "s1")] ?? [] : [] };
+        return {
+          available,
+          needsSudo: options.needsSudo ?? false,
+          containers: available ? lists[String(params.sessionId ?? "s1")] ?? [] : [],
+        };
       }
       if (method === "docker/logs") return { logs: "hello-log", container: { id: "x", name: "web-1", image: "nginx", status: "Up", running: true, startedAt: "", health: null, restartPolicy: "no" } };
       if (method === "docker/stats") {
@@ -84,7 +90,7 @@ function mountWindow(options: MountOptions = {}) {
   });
   const wrapper = mount(DockerWindow, {
     attachTo: document.body,
-    props: { t, sessionId: "s1", connectionId: "conn-1", targetMode: "ssh" },
+    props: { t, sessionId: "s1", connectionId: "conn-1", targetMode: options.targetMode ?? "ssh" },
     global: { stubs },
   });
   return { wrapper, calls };
@@ -226,6 +232,54 @@ describe("DockerWindow split and target", () => {
     await flushPromises();
     expect(detailName(wrapper)).toBe("cache");
     expect(calls.filter((call) => call.method === "docker/list").at(-1)!.params).toMatchObject({ sessionId: "s2" });
+    wrapper.unmount();
+  });
+});
+
+describe("DockerWindow sudo mode", () => {
+  const sudoSwitch = (wrapper: ReturnType<typeof mountWindow>["wrapper"]) =>
+    wrapper.find(".docker-sudo-label [data-slot='switch']");
+
+  it("toggles sudo mode for SSH targets and refreshes with sudo/needsSudo", async () => {
+    const { wrapper, calls } = mountWindow();
+    await flushPromises();
+    const before = sudoSwitch(wrapper);
+    expect(before.exists()).toBe(true);
+    expect(before.attributes("disabled")).toBeUndefined();
+    expect(before.attributes("aria-checked")).toBe("false");
+
+    await before.trigger("click");
+    await flushPromises();
+    expect(sudoSwitch(wrapper).attributes("aria-checked")).toBe("true");
+    expect(calls.filter((call) => call.method === "docker/list").at(-1)!.params).toMatchObject({
+      sessionId: "s1",
+      sudo: true,
+      needsSudo: true,
+    });
+    wrapper.unmount();
+  });
+
+  it("disables the sudo switch for local targets", async () => {
+    const { wrapper } = mountWindow({ targetMode: "local" });
+    await flushPromises();
+    const control = sudoSwitch(wrapper);
+    expect(control.attributes("disabled")).toBeDefined();
+    expect(control.attributes("title")).toBeUndefined();
+    expect(wrapper.find(".docker-sudo-label").attributes("title")).toBe("docker.sudoModeLocal");
+
+    await control.trigger("click");
+    await flushPromises();
+    expect(sudoSwitch(wrapper).attributes("aria-checked")).toBe("false");
+    wrapper.unmount();
+  });
+
+  it("prefers the sudo-mode failure hint when elevation still cannot reach the daemon", async () => {
+    saveDockerEngineSettings("conn-1", { cli: "", socket: "", host: "", sudo: true });
+    const { wrapper } = mountWindow({ available: false, needsSudo: true });
+    await flushPromises();
+    const hint = wrapper.find(".docker-empty-hint");
+    expect(hint.text()).toContain("docker.sudoModeFailed");
+    expect(hint.text()).not.toContain("docker.unavailableSudo");
     wrapper.unmount();
   });
 });

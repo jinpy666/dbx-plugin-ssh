@@ -4885,3 +4885,22 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **验证**：`vue-tsc --noEmit` 0 错；`vitest run` **228 文件 2366 例全绿**
 （含新增 6 例与 workbench 守卫 69 例）；`node build.mjs` 产出单文件 UI 通过
 其自带的单文件护栏。后端零改动，本轮无新增七语文案（纯装载时机，无新 UI 文本）。
+
+## Docker 面板 sudo 模式（2026-12-02）
+
+**需求**：Docker 浮窗新增显式 sudo 开关，让未加入 docker 组、但已配置 Quick Sudo 的 SSH 连接可以直接以 root 操作容器；本机目标不提供该能力（无连接级 Quick Sudo 语义）。
+
+**协议**：docker 家族全部方法新增可选布尔参数 `sudo`（camelCase，默认 `false`）。`target:"local"` 与 `sudo:true` 组合一律返回可读错误 `Sudo mode is only available for SSH targets`，在调用 CLI/sudo 前拒绝。完整语义见 `docs/PROTOCOL.zh-CN.md`「Docker 管理面板 · Sudo 模式（显式）」。
+
+**一次性命令**（`docker/list`、`docker/logs`、`docker/action`、`docker/stats`、`docker/files/list|read|write|delete`）：`sudo:true` 时 sudo-first——`ensure_sudo_allowed` 重建脚本体后 `ssh.exec(sudo:true)`，密码只走 stdin、脚本体走 argv。只读命令在提权结果不可用时回退 plain 一次；动作/文件写删只在**提权管线本身不可用**（Quick Sudo 未配置/只读/白名单拒绝）时回退，提权命令一旦实际执行（含非零退出）即终态，绝不回退 plain 重跑，避免 restart/rm/写删被重复执行。`sudo:false` 保持原有「plain 命中 daemon 权限签名后自动 Quick Sudo 重采」。**流式**（`docker/logs/stream/start`、`docker/terminal/open`）：`sudo:true` 只用 `sudo -n`，前提是 sudo 时间戳已预热（列表轮询负责预热/续期），密码绝不进 PTY/日志流；终端原 `needsSudo` 参数保留。只读连接 fail-closed，sudoers 白名单照常生效。
+
+**前端**：Docker 浮窗 header 增加 sudo Switch，仅 SSH 目标可用；状态并入 `ssh-docker-engine` 按连接持久化。新增七语文案 `docker.sudoMode` / `docker.sudoModeHint` / `docker.sudoModeLocal` / `docker.sudoModeFailed`，并把 `docker.unavailableSudo` 补上「或在本面板开启 sudo 模式」的出口。
+
+**验证状态（2026-12-02 集成完成）**：
+
+- 后端：`cargo fmt`；`cargo test docker::` → 102 passed；`cargo test structure_tests` → 10 passed；`cargo clippy --all-targets -- -D warnings` 无告警。新增 `docker/sudo_mode.rs`、`docker/mutations.rs`、`docker/sudo_tests.rs`，`rpc.rs` 881 → 753 行（结构白名单同步收紧）。
+- 前端：`npm run typecheck` 通过；`npx vitest run` → 308 files / 3103 tests passed（含 `structure.spec.ts` 与 i18n key 引用检查）。
+- 静态门禁：`node scripts/mock_host_registry_check.mjs` PASS（207 methods）；`node scripts/refresh_structure_allowlist.mjs --check` 两处白名单一致。
+- smoke：`scripts/smoke_docker_local.py --binary backend/target/release/dbx-plugin-ssh` 全绿，含新增 `target:"local" + sudo:true` 拒绝断言；原有 list/stats/logs/files/action/stream/terminal 路径无回归。
+- 真实 SSH+sudo 一次性 E2E（测试容器 `dbx-ssh-test-2`，`sshuser` 为 NOPASSWD sudo 但无 docker 权限，容器内放置仅 root 可用的假 docker CLI）：`docker/list sudo:true` 列出容器且 CLI 实际以 uid 0 执行；不带 `sudo` 的旧自动 Quick Sudo 回退仍成功；`docker/logs sudo:true` 与 `docker/logs/stream/start sudo:true`（`sudo -n`，预热时间戳）均取到日志；`sudo_source=off` 时 plain 探针 `needsSudo:true`，显式 sudo 列表按约定降级、原始 `ssh/exec sudo` 被拒。验证后已清理容器假 CLI 夹具。
+- 仍待人工项：在真实 docker 主机（非假 CLI）上复验面板交互与 root 权限下的实际容器操作。

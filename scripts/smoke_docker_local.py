@@ -6,6 +6,10 @@ exercises the local-daemon path end to end: list → stats → logs → idempote
 start action → input validation. Offline-safe: a box without docker still passes
 the shape assertions (list/stats degrade to available:false).
 
+Also asserts the explicit sudo-mode local boundary: `target:"local"` with
+`sudo:true` is refused before any CLI/sudo process starts, so this smoke needs
+no real sudo host (and never prompts for a password).
+
 Usage:
     python3 scripts/smoke_docker_local.py [--binary path/to/dbx-plugin-ssh]
 """
@@ -22,7 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from sidecar_client import SidecarClient  # noqa: E402
+from sidecar_client import SidecarClient, SidecarError  # noqa: E402
 
 
 def docker_payload(result: dict) -> dict:
@@ -50,6 +54,24 @@ def main() -> int:
         assert isinstance(listed.get("containers"), list), listed
         print(f"docker/list target=local ok: available={listed['available']}, "
               f"{len(listed['containers'])} containers")
+
+        # 1a) explicit sudo mode is SSH-only: target:"local" + sudo:true is
+        # refused before any CLI or sudo process is spawned. Checked before the
+        # no-running-container early return below, so it always runs; it is
+        # side-effect free and never needs a real sudo host.
+        try:
+            client.request(
+                "docker/list",
+                {"target": "local", "sudo": True},
+                timeout=20,
+            )
+        except SidecarError as error:
+            assert "Sudo mode is only available for SSH targets" in str(error), (
+                f"unexpected error {error}"
+            )
+        else:
+            raise AssertionError("docker/list accepted sudo mode on target=local")
+        print("sudo mode local boundary ok (target=local + sudo refused)")
 
         running = None
         if listed["available"] and listed["containers"]:

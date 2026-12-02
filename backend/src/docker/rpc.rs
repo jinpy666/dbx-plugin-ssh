@@ -29,10 +29,33 @@ use crate::{optional_u64, required_string};
 
 pub fn list(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
-    if docker::parse_target(params)? == docker::DockerTarget::Local {
+    let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
+    if target == docker::DockerTarget::Local {
         return runtime.block_on(docker::collect_list_local(&engine));
     }
     let session_id = required_string(params, "sessionId")?;
+    // Explicit sudo: elevate first (whitelist gate + password over stdin);
+    // an unusable result falls through to the plain collector once.
+    if sudo {
+        if let Ok(response) = docker::sudo_exec(
+            ssh,
+            runtime,
+            session_id,
+            &docker::list_body(&engine),
+            docker::LIST_TIMEOUT.as_secs(),
+        ) {
+            let output = response
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let payload = docker::list_payload(output);
+            if payload["available"] == true {
+                return Ok(payload);
+            }
+        }
+    }
     let response = runtime.block_on(ssh.exec(
         session_id,
         None,
@@ -65,7 +88,9 @@ pub fn list(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value
         }
     }
     let payload = docker::list_payload(&output);
-    if payload["needsSudo"] != true {
+    // Explicit sudo already tried above: keep the degraded plain payload
+    // instead of elevating a second time.
+    if payload["needsSudo"] != true || sudo {
         return Ok(payload);
     }
     // found-but-denied 且本连接配置了 Quick Sudo：用同一管线
@@ -100,10 +125,34 @@ pub fn logs(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value
     let container_id = required_string(params, "containerId")?;
     let tail = optional_u64(params, "tail", docker::TAIL_DEFAULT);
     let engine = docker::parse_engine(params)?;
-    if docker::parse_target(params)? == docker::DockerTarget::Local {
+    let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
+    if target == docker::DockerTarget::Local {
         return runtime.block_on(docker::collect_logs_local(&engine, container_id, tail));
     }
     let session_id = required_string(params, "sessionId")?;
+    // Explicit sudo: elevate first; the plain collector below is the
+    // single fallback (and skips the automatic sudo retry when this was
+    // already attempted).
+    if sudo {
+        let body = docker::sudo_logs_body(&engine, container_id, tail)?;
+        if let Ok(sudo_response) = docker::sudo_exec(
+            ssh,
+            runtime,
+            session_id,
+            &body,
+            docker::LOGS_TIMEOUT.as_secs(),
+        ) {
+            let sudo_output = sudo_response
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if sudo_output.contains("DBXDOCKER_LOGS") {
+                return Ok(docker::logs_payload(sudo_output));
+            }
+        }
+    }
     let script = docker::logs_script(&engine, container_id, tail)?;
     let response = runtime.block_on(ssh.exec(
         session_id,
@@ -158,8 +207,9 @@ pub fn logs(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value
         }
     }
     // daemon socket 权限签名（logs 段 2>&1 合并了错误）→ Quick
-    // Sudo 提权重采；任何失败都退回原输出，payload 恒良构。
-    if docker::is_daemon_permission_failure(1, &output) {
+    // Sudo 提权重采；任何失败都退回原输出，payload 恒良构。显式 sudo
+    // 已经试过一次，这里不再重复提权。
+    if !sudo && docker::is_daemon_permission_failure(1, &output) {
         let body = docker::sudo_logs_body(&engine, container_id, tail)?;
         if let Ok(sudo_body) = runtime.block_on(ssh.ensure_sudo_allowed(session_id, &body)) {
             if let Ok(sudo_response) = runtime.block_on(ssh.exec(
@@ -190,6 +240,8 @@ pub fn logs(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value
 pub fn stats(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
     let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
     let container_ids = docker::parse_container_ids(params)?;
     let session_id = if target == docker::DockerTarget::Local {
         None
@@ -199,7 +251,7 @@ pub fn stats(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Valu
     let cache_key = docker::stats_cache_key(target, &engine, session_id);
     let mut payload = match session_id {
         None => runtime.block_on(docker::collect_stats_local(&engine, &container_ids))?,
-        Some(session_id) => remote_stats(ssh, runtime, &engine, &container_ids, session_id)?,
+        Some(session_id) => remote_stats(ssh, runtime, &engine, &container_ids, session_id, sudo)?,
     };
     docker::apply_payload_rates(&cache_key, &mut payload);
     Ok(payload)
@@ -211,7 +263,15 @@ fn remote_stats(
     engine: &docker::EngineConfig,
     container_ids: &[String],
     session_id: &str,
+    sudo: bool,
 ) -> Result<Value, String> {
+    // Explicit sudo: elevate first; an unusable result falls through to
+    // plain once. The automatic retry below is skipped in that case.
+    if sudo {
+        if let Some(payload) = stats_sudo_payload(ssh, runtime, engine, container_ids, session_id) {
+            return Ok(payload);
+        }
+    }
     let script = docker::stats_script(engine, container_ids)?;
     let response = runtime.block_on(ssh.exec(
         session_id,
@@ -226,35 +286,42 @@ fn remote_stats(
         .unwrap_or_default()
         .to_string();
     let payload = docker::stats_payload(&output);
-    if payload["needsSudo"] != true {
+    if payload["needsSudo"] != true || sudo {
         return Ok(payload);
     }
-    // 与 list 同一回落：脚本体走 argv（密码只走 stdin），id 仍作
-    // 位置参数；只读连接/白名单拒绝/提权失败都保留原 payload。
+    Ok(stats_sudo_payload(ssh, runtime, engine, container_ids, session_id).unwrap_or(payload))
+}
+
+/// Quick Sudo re-sample used both by the explicit sudo-first path and the
+/// legacy permission-failure fallback: body through the allowlist, ids
+/// still positional, password over stdin only.
+fn stats_sudo_payload(
+    ssh: &SshRuntime,
+    runtime: &Runtime,
+    engine: &docker::EngineConfig,
+    container_ids: &[String],
+    session_id: &str,
+) -> Option<Value> {
     let body = docker::stats_body(engine);
-    let Ok(sudo_body) = runtime.block_on(ssh.ensure_sudo_allowed(session_id, &body)) else {
-        return Ok(payload);
-    };
-    let Ok(sudo_script) = docker::stats_script_for_body(&sudo_body, container_ids) else {
-        return Ok(payload);
-    };
-    if let Ok(sudo_response) = runtime.block_on(ssh.exec(
-        session_id,
-        None,
-        &sudo_script,
-        true,
-        Some(docker::STATS_TIMEOUT.as_secs()),
-    )) {
-        let sudo_output = sudo_response
-            .get("output")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let sudo_payload = docker::stats_payload(sudo_output);
-        if sudo_payload["available"] == true {
-            return Ok(sudo_payload);
-        }
-    }
-    Ok(payload)
+    let sudo_body = runtime
+        .block_on(ssh.ensure_sudo_allowed(session_id, &body))
+        .ok()?;
+    let sudo_script = docker::stats_script_for_body(&sudo_body, container_ids).ok()?;
+    let sudo_response = runtime
+        .block_on(ssh.exec(
+            session_id,
+            None,
+            &sudo_script,
+            true,
+            Some(docker::STATS_TIMEOUT.as_secs()),
+        ))
+        .ok()?;
+    let sudo_output = sudo_response
+        .get("output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let sudo_payload = docker::stats_payload(sudo_output);
+    (sudo_payload["available"] == true).then_some(sudo_payload)
 }
 
 // —— B4 容器文件（只读：list/read）——————————————————————
@@ -263,6 +330,8 @@ fn remote_stats(
 pub fn files_list(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
     let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
     let container_id = required_string(params, "containerId")?;
     docker::validate_container_id(container_id)?;
     let path = docker::normalize_container_path(required_string(params, "path")?)?;
@@ -277,6 +346,31 @@ pub fn files_list(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result
     }
     let session_id = required_string(params, "sessionId")?;
     let script = docker::files_list_script(&engine, container_id, &path, show_hidden)?;
+    // Explicit sudo: the script is a self-contained `sh -c ...` command.
+    // An error/unusable result falls back to the plain run once.
+    if sudo {
+        if let Ok(response) = docker::sudo_exec(
+            ssh,
+            runtime,
+            session_id,
+            &script,
+            docker::FILES_LIST_TIMEOUT.as_secs(),
+        ) {
+            let output = response
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let exit_ok = !matches!(
+                response.get("exitCode").and_then(Value::as_i64),
+                Some(code) if code != 0
+            );
+            if exit_ok {
+                if let Ok(payload) = docker::files_list_payload(output, &path) {
+                    return Ok(payload);
+                }
+            }
+        }
+    }
     let response = runtime.block_on(ssh.exec(
         session_id,
         None,
@@ -300,10 +394,12 @@ pub fn files_list(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result
 }
 
 /// `docker/files/read`：读容器内一个普通文件（缺省 1 MiB，上限 8 MiB）。
-/// 只读连接放行；不写文件，也不引入 sudo 提权面。
+/// 只读连接放行；显式 `sudo: true` 可提权，默认路径不因权限失败引入 sudo。
 pub fn files_read(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
     let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
     let container_id = required_string(params, "containerId")?;
     docker::validate_container_id(container_id)?;
     let path = docker::normalize_container_path(required_string(params, "path")?)?;
@@ -318,6 +414,31 @@ pub fn files_read(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result
     }
     let session_id = required_string(params, "sessionId")?;
     let script = docker::files_read_script(&engine, container_id, &path, max_bytes)?;
+    // Explicit sudo first; plain is the single fallback (read-only
+    // connections are allowed to read).
+    if sudo {
+        if let Ok(response) = docker::sudo_exec(
+            ssh,
+            runtime,
+            session_id,
+            &script,
+            docker::FILES_READ_TIMEOUT.as_secs(),
+        ) {
+            let output = response
+                .get("output")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let exit_ok = !matches!(
+                response.get("exitCode").and_then(Value::as_i64),
+                Some(code) if code != 0
+            );
+            if exit_ok {
+                if let Ok(payload) = docker::files_read_payload(output, &path, max_bytes) {
+                    return Ok(payload);
+                }
+            }
+        }
+    }
     let response = runtime.block_on(ssh.exec(
         session_id,
         None,
@@ -340,286 +461,18 @@ pub fn files_read(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result
     docker::files_read_payload(output, &path, max_bytes)
 }
 
-// —— B6 容器文件写/删（破坏性）：先审计意图，再执行 ————————————
+// —— B6 容器文件写/删与动作：执行体在 mutations，rpc 只做短分派 ——
 
-/// `docker/files/write`：base64 解码后 ≤64 KiB，同目录临时文件 + `mv`
-/// 原子覆盖；只读连接拒绝（§5.4），审计行只含路径与字节数（§5.8）。
 pub fn files_write(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
-    let engine = docker::parse_engine(params)?;
-    let target = docker::parse_target(params)?;
-    let container_id = required_string(params, "containerId")?;
-    docker::validate_container_id(container_id)?;
-    let path = docker::validate_mutation_path(required_string(params, "path")?)?;
-    let (data_base64, bytes) = docker::parse_write_data(params)?;
-    let overwrite = docker::parse_overwrite(params)?;
-    let temp_path = docker::write_temp_path(&path)?;
-    let command = docker::files_write_command(&engine, container_id, &path, bytes);
-    if target == docker::DockerTarget::Local {
-        audit_action_intent(&ssh.data_dir(), &command);
-        let started = std::time::Instant::now();
-        return match runtime.block_on(docker::collect_files_write_local(
-            &engine,
-            container_id,
-            &path,
-            &data_base64,
-            overwrite,
-            &temp_path,
-        )) {
-            Ok(payload) => Ok(payload),
-            Err(error) => {
-                audit_action_failure(
-                    &ssh.data_dir(),
-                    &command,
-                    &error,
-                    started.elapsed().as_millis() as u64,
-                );
-                Err(error)
-            }
-        };
-    }
-    let session_id = required_string(params, "sessionId")?;
-    // 只读连接直接拒绝：写容器内文件是破坏性动作。与 `ensure_writable`
-    // 同查询同文案，但把判定收敛到可离线单测的 `docker::mutation_access`。
-    let read_only = runtime.block_on(ssh.session_read_only(session_id))?;
-    docker::mutation_access(read_only)?;
-    let script = docker::files_write_script(
-        &engine,
-        container_id,
-        &path,
-        &data_base64,
-        overwrite,
-        &temp_path,
-    )?;
-    audit_action_intent(&ssh.data_dir(), &command);
-    let started = std::time::Instant::now();
-    let response = match runtime.block_on(ssh.exec(
-        session_id,
-        None,
-        &script,
-        false,
-        Some(docker::FILES_WRITE_TIMEOUT.as_secs()),
-    )) {
-        Ok(response) => response,
-        Err(error) => {
-            audit_action_failure(
-                &ssh.data_dir(),
-                &command,
-                &error,
-                started.elapsed().as_millis() as u64,
-            );
-            return Err(error);
-        }
-    };
-    let output = response
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let failure = response
-        .get("exitCode")
-        .and_then(Value::as_i64)
-        .filter(|code| *code != 0)
-        .map(|code| {
-            format!(
-                "docker/files/write failed (exit {code}): {}",
-                docker::output_snippet(output)
-            )
-        });
-    let result = match failure {
-        Some(error) => Err(error),
-        None => docker::files_write_payload(output, &path),
-    };
-    if let Err(error) = &result {
-        audit_action_failure(
-            &ssh.data_dir(),
-            &command,
-            error,
-            started.elapsed().as_millis() as u64,
-        );
-    }
-    result
+    super::mutations::files_write(ssh, runtime, params)
 }
 
-/// `docker/files/delete`：非递归只删普通文件/链接，目录报错；递归拒绝
-/// 容器根与 `/proc`、`/sys`、`/dev` 挂载点；本机删除要求 `confirm: true`。
 pub fn files_delete(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
-    let engine = docker::parse_engine(params)?;
-    let target = docker::parse_target(params)?;
-    let container_id = required_string(params, "containerId")?;
-    docker::validate_container_id(container_id)?;
-    let recursive = docker::parse_recursive(params)?;
-    let path = docker::validate_delete_path(required_string(params, "path")?, recursive)?;
-    let command = docker::files_delete_command(&engine, container_id, &path);
-    if target == docker::DockerTarget::Local {
-        if !docker::parse_confirm(params)? {
-            return Err("docker/files/delete on the local host requires confirm: true".to_string());
-        }
-        audit_action_intent(&ssh.data_dir(), &command);
-        let started = std::time::Instant::now();
-        return match runtime.block_on(docker::collect_files_delete_local(
-            &engine,
-            container_id,
-            &path,
-            recursive,
-        )) {
-            Ok(payload) => Ok(payload),
-            Err(error) => {
-                audit_action_failure(
-                    &ssh.data_dir(),
-                    &command,
-                    &error,
-                    started.elapsed().as_millis() as u64,
-                );
-                Err(error)
-            }
-        };
-    }
-    let session_id = required_string(params, "sessionId")?;
-    // 只读连接直接拒绝：删除容器内文件是破坏性动作（同 `ensure_writable`）。
-    let read_only = runtime.block_on(ssh.session_read_only(session_id))?;
-    docker::mutation_access(read_only)?;
-    let script = docker::files_delete_script(&engine, container_id, &path, recursive)?;
-    audit_action_intent(&ssh.data_dir(), &command);
-    let started = std::time::Instant::now();
-    let response = match runtime.block_on(ssh.exec(
-        session_id,
-        None,
-        &script,
-        false,
-        Some(docker::FILES_DELETE_TIMEOUT.as_secs()),
-    )) {
-        Ok(response) => response,
-        Err(error) => {
-            audit_action_failure(
-                &ssh.data_dir(),
-                &command,
-                &error,
-                started.elapsed().as_millis() as u64,
-            );
-            return Err(error);
-        }
-    };
-    let output = response
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let failure = response
-        .get("exitCode")
-        .and_then(Value::as_i64)
-        .filter(|code| *code != 0)
-        .map(|code| {
-            format!(
-                "docker/files/delete failed (exit {code}): {}",
-                docker::output_snippet(output)
-            )
-        });
-    let result = match failure {
-        Some(error) => Err(error),
-        None => docker::files_delete_payload(output, &path),
-    };
-    if let Err(error) = &result {
-        audit_action_failure(
-            &ssh.data_dir(),
-            &command,
-            error,
-            started.elapsed().as_millis() as u64,
-        );
-    }
-    result
+    super::mutations::files_delete(ssh, runtime, params)
 }
 
 pub fn action(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Value, String> {
-    let container_id = required_string(params, "containerId")?;
-    docker::validate_container_id(container_id)?;
-    let action = docker::parse_action(required_string(params, "action")?)?;
-    let engine = docker::parse_engine(params)?;
-    if docker::parse_target(params)? == docker::DockerTarget::Local {
-        // 本机动作同样先审计再执行；本机没有只读连接语义，
-        // 破坏性确认由前端/MCP 确认门承担。
-        audit_action_intent(
-            &ssh.data_dir(),
-            &docker::action_command(&engine, action, container_id),
-        );
-        let started = std::time::Instant::now();
-        return match runtime.block_on(docker::perform_action_local(&engine, container_id, action)) {
-            Ok(payload) => Ok(payload),
-            Err(error) => {
-                audit_action_failure(
-                    &ssh.data_dir(),
-                    &docker::action_command(&engine, action, container_id),
-                    &error,
-                    started.elapsed().as_millis() as u64,
-                );
-                Err(error)
-            }
-        };
-    }
-    let session_id = required_string(params, "sessionId")?;
-    // 只读连接直接拒绝：动作会改变远端容器状态。
-    runtime.block_on(ssh.ensure_writable(session_id))?;
-    // 审计/展示文本用短形态（cli 动词 id）；实际执行命令额外
-    // 带端点 export 前缀（POSIX），sudo 回落重放同一条文本。
-    let command = docker::action_command(&engine, action, container_id);
-    let exec_text = docker::exec_command(&engine, action, container_id);
-    // 执行前写审计（意图行）：即使 sidecar 中途退出，账本上也留
-    // 有一条记录；失败时补一行带错误详情的失败行。
-    audit_action_intent(&ssh.data_dir(), &command);
-    let started = std::time::Instant::now();
-    let plain = runtime.block_on(ssh.exec(
-        session_id,
-        None,
-        &exec_text,
-        false,
-        Some(docker::ACTION_TIMEOUT.as_secs()),
-    ))?;
-    let exit_code = plain.get("exitCode").and_then(Value::as_i64).unwrap_or(-1) as i32;
-    let output = plain
-        .get("output")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if exit_code == 0 {
-        return Ok(json!({ "success": true, "output": output }));
-    }
-    let failure = |error: String| {
-        audit_action_failure(
-            &ssh.data_dir(),
-            &command,
-            &error,
-            started.elapsed().as_millis() as u64,
-        );
-        error
-    };
-    if docker::is_daemon_permission_failure(exit_code, &output) {
-        // daemon socket 权限失败是唯一允许回落 sudo 的失败形态：
-        // 其余失败重试可能把半执行的动作应用两次。回落走与
-        // ssh/exec 同一条 Quick Sudo 管线（编排凭据、use_pty、
-        // keepalive 全部复用），连接级 sudoers 白名单同语义生效，
-        // 白名单放行时以重建后的 token 命令提权重跑。
-        let sudo_exec = runtime.block_on(ssh.ensure_sudo_allowed(session_id, &exec_text))?;
-        return match runtime.block_on(ssh.exec(
-            session_id,
-            None,
-            &sudo_exec,
-            true,
-            Some(docker::ACTION_TIMEOUT.as_secs()),
-        )) {
-            Ok(sudo_response) => {
-                let sudo_output = sudo_response
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                Ok(json!({ "success": true, "output": sudo_output }))
-            }
-            Err(error) => Err(failure(docker::sudo_fallback_error(error))),
-        };
-    }
-    Err(failure(format!(
-        "{} {} failed (exit {}): {}",
-        engine.cli,
-        action.as_str(),
-        exit_code,
-        output
-    )))
+    super::mutations::action(ssh, runtime, params)
 }
 
 // —— Audit (workbench docker/action path) ——————————————————
@@ -679,7 +532,8 @@ pub fn audit_action_failure(data_dir: &Path, command: &str, error: &str, duratio
 /// `docker/logs/out/{streamId}`，终态发 `docker/logs/end`。
 ///
 /// 只读连接照 §5.4 放行（日志是只读采集），不再走 `ensure_writable`；
-/// 也不走 Quick Sudo（提权只影响一次性采集，follow 流不新增密码注入面）。
+/// 显式 `sudo: true` 只接受已预热的 `sudo -n`（follow 流没有密码注入面），
+/// 未预热直接给出可读错误。
 pub fn logs_stream_start(
     ssh: &SshRuntime,
     runtime: &Runtime,
@@ -689,6 +543,8 @@ pub fn logs_stream_start(
 ) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
     let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
     let container_id = required_string(params, "containerId")?.to_string();
     docker::validate_container_id(&container_id)?;
     let tail = docker::clamp_tail(optional_u64(params, "tail", docker::TAIL_DEFAULT));
@@ -724,10 +580,23 @@ pub fn logs_stream_start(
             let connection_id = runtime
                 .block_on(ssh.connection_id_for_session(session_id))
                 .ok_or("SSH session was not found or expired")?;
+            // Streaming has no password-injection surface: explicit sudo
+            // requires an already-warmed timestamp and uses `sudo -n` only.
+            if sudo && !ssh.has_warm_sudo(&connection_id) {
+                return Err(
+                    "Sudo mode is enabled but the sudo timestamp is not warmed. \
+                     Refresh the container list, then retry."
+                        .to_string(),
+                );
+            }
             let handle = runtime
                 .block_on(ssh.live_handle_for_connection(&connection_id))
                 .ok_or_else(|| format!("no live SSH session for connection '{connection_id}'"))?;
-            let script = docker::logs_stream_script(&engine, &container_id, tail, timestamps)?;
+            let script = if sudo {
+                docker::logs_stream_script_sudo(&engine, &container_id, tail, timestamps)?
+            } else {
+                docker::logs_stream_script(&engine, &container_id, tail, timestamps)?
+            };
             (connection_id, docker::StreamSource::Ssh { handle, script })
         }
     };
@@ -756,12 +625,12 @@ pub fn logs_stream_stop(
     runtime.block_on(registry.stop(stream_id))
 }
 
-/// `docker/terminal/open`（B5）：只读连接拒绝；`needsSudo` 无预热拒绝；
-/// 审计意图行先落账；返回后输出走 `docker/terminal/out/{id}`。
+/// `docker/terminal/open`（B5）：只读连接拒绝；`needsSudo`/`sudo` 无预热
+/// 拒绝；审计意图行先落账；返回后输出走 `docker/terminal/out/{id}`。
 ///
 /// `needsSudo` 由前端把 `docker/list` 的只读探针结果带过来（不是授权依据，
-/// 只是省一次往返的提示）；真正的授权判定仍在 sidecar：只读门 + sudo 预热
-/// 注册表 + 固定脚本/位置参数。
+/// 只是省一次往返的提示）；显式 `sudo: true` 与其等价（两者取或）。真正的
+/// 授权判定仍在 sidecar：只读门 + sudo 预热注册表 + 固定脚本/位置参数。
 pub fn terminal_open(
     ssh: &SshRuntime,
     runtime: &Runtime,
@@ -770,6 +639,8 @@ pub fn terminal_open(
 ) -> Result<Value, String> {
     let engine = docker::parse_engine(params)?;
     let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
     let container_id = required_string(params, "containerId")?.to_string();
     docker::validate_container_id(&container_id)?;
     let shell = docker::TerminalShell::parse(params.get("shell").and_then(Value::as_str))?;
@@ -813,7 +684,8 @@ pub fn terminal_open(
                 .block_on(ssh.connection_id_for_session(session_id))
                 .ok_or("SSH session was not found or expired")?;
             let warm = ssh.has_warm_sudo(&connection_id);
-            let plan = docker::terminal_access(false, needs_sudo, warm)?;
+            let effective_needs_sudo = needs_sudo || sudo;
+            let plan = docker::terminal_access(false, effective_needs_sudo, warm)?;
             let handle = runtime
                 .block_on(ssh.live_handle_for_connection(&connection_id))
                 .ok_or_else(|| format!("no live SSH session for connection '{connection_id}'"))?;

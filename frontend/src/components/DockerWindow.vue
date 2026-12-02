@@ -6,10 +6,9 @@
 // 拖拽或方向键调整（25%–70%）。数据面（轮询/引擎/动作）在 useDockerContainers，
 // 页头与页签壳在 DockerDetailPane，各页签自治（日志流/文件/PTY/指标）。
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { Loader2, RefreshCw, X } from "@lucide/vue";
-import DockerWhaleLogo from "./DockerWhaleLogo.vue";
+import { Loader2 } from "@lucide/vue";
 import DockerContainerList, { type DockerContainerRow } from "./DockerContainerList.vue";
-import DockerEngineSettingsPopover from "./DockerEngineSettings.vue";
+import DockerWindowHeader from "./DockerWindowHeader.vue";
 import DockerActionConfirmDialog from "./DockerActionConfirmDialog.vue";
 import DockerDetailPane, { type DockerDetailTab } from "./DockerDetailPane.vue";
 import DockerLogsPane from "./DockerLogsPane.vue";
@@ -42,6 +41,7 @@ const {
   statsError,
   engineSettings,
   applyEngineSettings,
+  setSudoMode,
   busyContainerId,
   actionError,
   confirmTarget,
@@ -56,8 +56,6 @@ const {
   connectionId: () => props.connectionId,
   targetMode: () => props.targetMode,
 });
-
-const enginePopover = ref<InstanceType<typeof DockerEngineSettingsPopover>>();
 
 // —— 选中 / 页签（显式点击与首轮自动打开分开，轮询不抢用户选择）——————
 const selectedId = ref("");
@@ -256,53 +254,20 @@ onScopeDispose(stopDrag);
 
 <template>
   <section class="docker-float" :aria-label="props.t('docker.title')">
-    <header class="docker-float-header">
-      <DockerWhaleLogo class="docker-float-logo" />
-      <strong class="docker-float-title">{{ props.t("docker.title") }}</strong>
-      <span v-if="mode === 'local'" class="docker-source-badge">{{ props.t("docker.localSource") }}</span>
-      <span v-if="available && containers.length" class="docker-count">{{ containers.length }}</span>
-      <span class="docker-float-spacer" />
-      <button
-        v-if="engineSettings.cli"
-        type="button"
-        class="docker-engine-badge"
-        :title="props.t('docker.engineBadge', { cli: engineSettings.cli })"
-        :aria-label="props.t('docker.engineBadge', { cli: engineSettings.cli })"
-        @click="enginePopover?.toggle()"
-      >
-        {{ engineSettings.cli }}
-      </button>
-      <button
-        v-if="pollPaused"
-        type="button"
-        class="docker-link-button"
-        :title="props.t('docker.pollStopped')"
-        :aria-label="props.t('docker.pollStopped')"
-        @click="retryPolling"
-      >
-        {{ props.t("docker.refresh") }}
-      </button>
-      <button v-else type="button" class="icon-button" :title="props.t('docker.refresh')" :aria-label="props.t('docker.refresh')" @click="refresh">
-        <Loader2 v-if="loading" class="spinning" />
-        <RefreshCw v-else />
-      </button>
-      <button
-        type="button"
-        class="icon-button docker-float-close"
-        :title="props.t('docker.close')"
-        :aria-label="props.t('docker.close')"
-        data-test="docker-float-close"
-        @click="emit('close')"
-      >
-        <X />
-      </button>
-      <DockerEngineSettingsPopover
-        ref="enginePopover"
-        :t="props.t"
-        :settings="engineSettings"
-        @apply="applyEngineSettings"
-      />
-    </header>
+    <DockerWindowHeader
+      :t="props.t"
+      :mode="mode"
+      :available="available"
+      :container-count="containers.length"
+      :engine-settings="engineSettings"
+      :poll-paused="pollPaused"
+      :loading="loading"
+      @refresh="refresh"
+      @retry-polling="retryPolling"
+      @set-sudo="setSudoMode"
+      @apply-settings="applyEngineSettings"
+      @close="emit('close')"
+    />
 
     <p v-if="pollPaused" class="docker-hint docker-hint-warn">{{ props.t("docker.pollStopped") }}</p>
     <p v-if="listError && !pollPaused" class="docker-hint docker-hint-warn" :title="listError">
@@ -319,7 +284,8 @@ onScopeDispose(stopDrag);
     <div v-else-if="available === false" class="docker-empty docker-unavailable">
       <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
       <p class="docker-empty-hint">
-        <template v-if="!needsSudo">{{ props.t("docker.unavailableMissing") }}</template>
+        <template v-if="mode === 'ssh' && engineSettings.sudo && needsSudo">{{ props.t("docker.sudoModeFailed") }}</template>
+        <template v-else-if="!needsSudo">{{ props.t("docker.unavailableMissing") }}</template>
         <template v-else-if="mode === 'local'">{{ props.t("docker.unavailableSudoLocal") }}</template>
         <template v-else>{{ props.t("docker.unavailableSudo") }}</template>
       </p>
@@ -437,54 +403,6 @@ onScopeDispose(stopDrag);
   box-shadow: var(--shadow-popover);
 }
 
-.docker-float-header {
-  display: flex;
-  min-height: 36px;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  border-bottom: 1px solid var(--border);
-  padding: 3px 4px 3px 10px;
-}
-
-.docker-float-logo {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  color: #2496ed;
-}
-
-.docker-float-title {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.docker-float-spacer {
-  flex: 1 1 auto;
-}
-
-.docker-count {
-  font-size: 11px;
-  opacity: 0.65;
-}
-
-.docker-source-badge,
-.docker-engine-badge {
-  border: none;
-  border-radius: 8px;
-  background: rgba(90, 140, 220, 0.22);
-  padding: 0 6px;
-  color: inherit;
-  font: inherit;
-  font-size: 10px;
-  line-height: 16px;
-  white-space: nowrap;
-}
-
-.docker-engine-badge {
-  cursor: pointer;
-}
-
 .docker-float-body {
   display: flex;
   min-height: 0;
@@ -573,16 +491,6 @@ onScopeDispose(stopDrag);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.docker-link-button {
-  border: none;
-  background: none;
-  padding: 2px;
-  color: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  cursor: pointer;
 }
 
 .spinning {

@@ -70,7 +70,6 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +65：#108 会话打开自动键入的证据门——hook 四条隐式路径 + 显式目录跟随
     // 各接一道 ssh/hook_gate.rs 的判定，启动命令/保活/探测按连接开关跳过。
     ("ssh/open_session.rs", 955),
-    ("docker/rpc.rs", 881),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),
     ("sudo_fs.rs", 853),
@@ -80,6 +79,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("alert_triage.rs", 801),
     ("session_recording.rs", 794),
     ("local_fs.rs", 755),
+    ("docker/rpc.rs", 753),
     ("sftp_copy.rs", 715),
     ("keys.rs", 706),
     // +92：小文件上传收尾流水线（finish_sole_lane：FSYNC/FSTAT/FSETSTAT 一批

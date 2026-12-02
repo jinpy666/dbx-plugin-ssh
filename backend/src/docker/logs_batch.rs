@@ -239,6 +239,24 @@ pub fn logs_stream_script(
     ))
 }
 
+/// 显式 sudo 模式的远端命令：`sudo -n sh -c '<固定体>' sh '<id>'`。
+/// 流式通道没有密码注入面，只允许非交互的 `sudo -n`（要求 sudo 时间戳
+/// 已预热）；id 已过门，仍按纵深再 quote 一次并只作位置参数。
+pub fn logs_stream_script_sudo(
+    engine: &EngineConfig,
+    container_id: &str,
+    tail: u64,
+    timestamps: bool,
+) -> Result<String, String> {
+    validate_container_id(container_id)?;
+    let body = logs_stream_body(engine, tail, timestamps);
+    Ok(format!(
+        "sudo -n sh -c {} sh {}",
+        exec::shell_quote(&body),
+        exec::shell_quote(container_id)
+    ))
+}
+
 /// 本机 argv（无 shell）：容器 id 作为独立参数，永不经字符串拼接。
 pub fn logs_stream_args(container_id: &str, tail: u64, timestamps: bool) -> Vec<String> {
     let mut args = vec![

@@ -18,7 +18,7 @@ const emit = defineEmits<{
 }>();
 
 const open = ref(false);
-const draft = ref<DockerEngineSettings>({ cli: "", socket: "", host: "" });
+const draft = ref<DockerEngineSettings>({ cli: "", socket: "", host: "", sudo: false });
 const errors = computed(() => validateDockerEngineSettings(draft.value).errors);
 
 function toggle(): void {

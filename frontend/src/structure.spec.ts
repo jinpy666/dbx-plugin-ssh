@@ -25,7 +25,8 @@ const MAX_SPEC_LINES = 1_200;
 /** 迁移期白名单：路径 → 当前允许的行数。 */
 const LINE_ALLOWLIST: Record<string, number> = {
   "./App.vue": 12720,
-  "./lib/i18n.ts": 4960,
+  // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
+  "./lib/i18n.ts": 4988,
   "./mockDbxHost.ts": 2422,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,

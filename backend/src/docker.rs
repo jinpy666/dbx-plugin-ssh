@@ -32,11 +32,15 @@ mod files_write_tests;
 mod local;
 mod logs_batch;
 mod logs_stream;
+mod mutations;
 mod parse;
 pub mod rpc;
 mod scripts;
 mod stats;
 pub mod streams;
+mod sudo_mode;
+#[cfg(test)]
+mod sudo_tests;
 pub mod terminal;
 mod terminal_io;
 #[cfg(test)]
@@ -54,6 +58,7 @@ pub use parse::*;
 pub use scripts::*;
 pub use stats::*;
 pub use streams::*;
+pub use sudo_mode::*;
 pub use terminal::*;
 /// Wait cap for the container list collector (one `docker ps` round-trip).
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
