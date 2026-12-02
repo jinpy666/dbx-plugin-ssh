@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  zmodem.js@0.1.10: d1655ea36d4ff7e4ad6a2477b7b56e62d67e12ed78039709b2469835832df6a0
+
 importers:
 
   .:
@@ -121,7 +124,7 @@ importers:
         version: 3.5.43(typescript@6.0.3)
       zmodem.js:
         specifier: ^0.1.10
-        version: 0.1.10
+        version: 0.1.10(patch_hash=d1655ea36d4ff7e4ad6a2477b7b56e62d67e12ed78039709b2469835832df6a0)
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.3
@@ -6145,7 +6148,7 @@ snapshots:
 
   yoctocolors@2.2.0: {}
 
-  zmodem.js@0.1.10:
+  zmodem.js@0.1.10(patch_hash=d1655ea36d4ff7e4ad6a2477b7b56e62d67e12ed78039709b2469835832df6a0):
     dependencies:
       crc-32: 1.2.2
 

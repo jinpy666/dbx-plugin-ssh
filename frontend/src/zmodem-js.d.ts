@@ -62,4 +62,10 @@ declare module "zmodem.js" {
     consume(data: number[] | ArrayBuffer): void;
     get_confirmed_session(): Session | null;
   }
+
+  /** CRC helpers exported by zmodem.js (`src/zcrc.js`). */
+  export const CRC: {
+    crc16(octets: readonly number[]): number[];
+    crc32(octets: readonly number[]): number[];
+  };
 }
