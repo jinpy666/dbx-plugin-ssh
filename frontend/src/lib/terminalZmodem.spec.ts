@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import * as Zmodem from "zmodem.js";
+import type { Detection } from "zmodem.js";
 import {
   createZmodemDetectionFeeder,
   createZmodemSentry,
@@ -422,5 +424,80 @@ describe("createZmodemDetectionFeeder (merged-burst detection guard, issue #307)
     feeder.feed(new Uint8Array([...TRAILING]));
     expect(onDetect).not.toHaveBeenCalled();
     expect(toTerminal.join("")).toBe(latin1([...BANNER, ...TRAILING]));
+  });
+});
+
+/**
+ * lrzsz 0.13.x ends the first data block after ZRPOS with ZCRCW (frame end +
+ * ACK expected) and then sends a fresh ZDATA header for each later block.
+ * zmodem.js 0.1.10 only ACKed non-frame-end subpackets and accepted a single
+ * ZDATA header per file, so such senders deadlocked after the first block
+ * (the receiver never sent ZACK and rejected the next ZDATA header). The
+ * dependency carries a patch in frontend/patches; this pins that behavior.
+ */
+describe("zmodem.js ZCRCW block compatibility (lrzsz 0.13.x)", () => {
+  function hexHeader(type: number, data: readonly number[] = [0, 0, 0, 0]): number[] {
+    const body = [type, ...data];
+    const hex = [...body, ...Zmodem.CRC.crc16(body)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    return [0x2a, 0x2a, 0x18, 0x42, ...Array.from(hex, (char) => char.charCodeAt(0)), 0x0d, 0x0a];
+  }
+
+  function bin32Header(type: number, data: readonly number[] = [0, 0, 0, 0]): number[] {
+    const body = [type, ...data];
+    return [0x2a, 0x18, 0x43, ...body, ...Zmodem.CRC.crc32(body)];
+  }
+
+  /** Subpacket terminator: ZDLE ZCRCW + CRC32 over payload + frame-end octet. */
+  function zcrcw(payload: readonly number[]): number[] {
+    const marker = 0x6b;
+    return [0x18, marker, ...Zmodem.CRC.crc32([...payload, marker])];
+  }
+
+  function u32le(value: number): number[] {
+    return [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >>> 24) & 0xff];
+  }
+
+  function containsBytes(haystack: readonly number[], needle: readonly number[]): boolean {
+    outer: for (let at = 0; at + needle.length <= haystack.length; at += 1) {
+      for (let offset = 0; offset < needle.length; offset += 1) {
+        if (haystack[at + offset] !== needle[offset]) continue outer;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  it("ACKs every ZCRCW block and keeps accepting later ZDATA headers", () => {
+    const sent: number[] = [];
+    const received: number[] = [];
+    let detection: Detection | undefined;
+    const sentry = createZmodemSentry({
+      send: (data) => sent.push(...data),
+      toTerminal: () => {},
+      onDetect: (value) => { detection = value; },
+      onRetract: () => {},
+    });
+
+    sentry.consume(new Uint8Array(hexHeader(0x00)).buffer);
+    expect(detection?.get_session_role()).toBe("receive");
+    const session = detection!.confirm();
+    session.on("offer", (offer) => {
+      void offer.accept({ on_input: (payload) => received.push(...payload) });
+    });
+    void session.start?.();
+
+    const filePayload = [...new TextEncoder().encode("a.txt"), 0, ...new TextEncoder().encode("3 0 0 1 1 3")];
+    sentry.consume(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...filePayload, ...zcrcw(filePayload)]).buffer);
+
+    const firstBlock = [...new TextEncoder().encode("abc")];
+    sentry.consume(new Uint8Array([...bin32Header(0x0a, u32le(0)), ...firstBlock, ...zcrcw(firstBlock)]).buffer);
+    const zack = [0x2a, 0x2a, 0x18, 0x42, 0x30, 0x33]; // ** ZDLE 'B' "03"
+    expect(containsBytes(sent, zack)).toBe(true);
+
+    const secondBlock = [...new TextEncoder().encode("def")];
+    expect(() => {
+      sentry.consume(new Uint8Array([...bin32Header(0x0a, u32le(3)), ...secondBlock, ...zcrcw(secondBlock)]).buffer);
+    }).not.toThrow();
+    expect(new TextDecoder().decode(Uint8Array.from(received))).toBe("abcdef");
   });
 });

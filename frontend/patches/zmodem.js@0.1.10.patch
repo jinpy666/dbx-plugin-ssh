@@ -1,0 +1,82 @@
+diff --git a/src/zsession.js b/src/zsession.js
+index 5f0b8f9d8afa6fba0acd6dd0477afa186f7aad9a..f1f03ea011dd71e2a8b59b70d774ada4cb2d6810 100644
+--- a/src/zsession.js
++++ b/src/zsession.js
+@@ -656,7 +656,12 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
+         throw "unimplemented";
+         */
+ 
+-        if (subpacket.ack_expected() && !subpacket.frame_end()) {
++        // ZCRCW (frame-end + ack-expected) is a normal data block that
++        // asks for a ZACK; lrzsz 0.13.x sends the first data block after
++        // ZRPOS this way and waits for the ACK before continuing.  The
++        // 0.1.10 release skipped ACKs for every frame-end subpacket, so
++        // such senders deadlocked after the first block.
++        if (subpacket.ack_expected()) {
+             this._send_header( "ZACK", Zmodem.ENCODELIB.pack_u32_le(this._file_offset) );
+         }
+     }
+@@ -740,34 +745,42 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
+         var ret = new Promise( function(resolve_accept) {
+             var last_ZDATA;
+ 
+-            sess._next_header_handler = {
+-                ZDATA: function on_ZDATA(hdr) {
+-                    this._consume_ZDATA(hdr);
++            // Some senders (e.g. lrzsz 0.13.x) end the first data
++            // subpacket after ZRPOS with ZCRCW and then emit a fresh
++            // ZDATA header for the next block.  Keep accepting ZDATA
++            // headers until ZEOF; only ZEOF ends the file.
++            var on_ZEOF = function on_ZEOF(hdr) {
+ 
+-                    this._next_subpacket_handler = this._consume_ZDATA_data;
++                // Do this first to verify the ZEOF.
++                // This also fires the “file_end” event.
++                this._consume_ZEOF(hdr);
+ 
+-                    this._next_header_handler = {
+-                        ZEOF: function on_ZEOF(hdr) {
++                this._next_subpacket_handler = null;
+ 
+-                            // Do this first to verify the ZEOF.
+-                            // This also fires the “file_end” event.
+-                            this._consume_ZEOF(hdr);
++                // We don’t care about this promise.
++                // Prior to v0.1.8 we did because we called
++                // resolve_accept() at the resolution of this
++                // promise, but that was a bad idea and was
++                // never documented, so 0.1.8 changed it.
++                this._make_promise_for_between_files();
+ 
+-                            this._next_subpacket_handler = null;
++                resolve_accept();
+ 
+-                            // We don’t care about this promise.
+-                            // Prior to v0.1.8 we did because we called
+-                            // resolve_accept() at the resolution of this
+-                            // promise, but that was a bad idea and was
+-                            // never documented, so 0.1.8 changed it.
+-                            this._make_promise_for_between_files();
++                this._send_ZRINIT();
++            };
+ 
+-                            resolve_accept();
++            var on_ZDATA = function on_ZDATA(hdr) {
++                this._consume_ZDATA(hdr);
++                this._next_subpacket_handler = this._consume_ZDATA_data;
++                this._next_header_handler = {
++                    ZDATA: on_ZDATA,
++                    ZEOF: on_ZEOF,
++                };
++            };
+ 
+-                            this._send_ZRINIT();
+-                        },
+-                    };
+-                },
++            sess._next_header_handler = {
++                ZDATA: on_ZDATA,
++                ZEOF: on_ZEOF,
+             };
+         } );
+ 
