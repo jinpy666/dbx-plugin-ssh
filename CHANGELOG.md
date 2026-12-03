@@ -4,6 +4,13 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19-beta.3] — 2026-12-03
+
+### 修复
+
+- **Docker 容器列表空状态**：容器列表为空时不再留白，列表区居中显示容器图标、「没有容器」与说明；筛选无结果时显示「没有匹配当前筛选的容器」及清空筛选提示，七语文案同步。
+  **Docker container list empty state.** An empty container list no longer renders blank: the list area now centres a container icon, "No containers" and a hint, while a filtered-out list shows "No containers match the current filter" with a clear-filter hint, in all seven locales.
+
 ## [0.7.19-beta.2] — 2026-12-02
 
 ### 新功能与增强
