@@ -63,3 +63,15 @@ describe("useZmodem sz detection under merged drain batches (issue #307)", () =>
     expect(sentToRemote.length).toBeGreaterThanOrEqual(before);
   });
 });
+
+describe("useZmodem completion is one-shot (issue #350)", () => {
+  it("only the first finish finalizes an active session", () => {
+    const { composable } = mountZmodem();
+    composable.zmodemState.value = "receiving";
+    expect(composable.finishZmodemUpload()).toBe(true);
+    expect(composable.zmodemState.value).toBe("idle");
+    // post-ZFIN 容错分支已收尾后，正常完成路径不得再次 reveal/提示，
+    // 否则同一次 sz 下载会把下载目录打开两次。
+    expect(composable.finishZmodemUpload()).toBe(false);
+  });
+});

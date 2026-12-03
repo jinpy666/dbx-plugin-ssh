@@ -204,7 +204,7 @@ function updateZmodemProgress(progress: ZmodemUploadProgress) {
   }
 }
 
-function finishZmodemUpload(cause?: unknown) {
+function finishZmodemUpload(cause?: unknown): boolean {
   const wasActive = zmodemState.value !== "idle";
   const receiving = zmodemState.value === "receiving";
   // 收尾容错：lrzsz sz 的 saybibi 只等 10s 接收方 ZFIN，慢了就直接退出不发
@@ -216,7 +216,7 @@ function finishZmodemUpload(cause?: unknown) {
   const savedCount = savedFileCount;
   const savedPath = receiveLastSavedPath;
   cancelZmodemUpload();
-  if (!wasActive) return;
+  if (!wasActive) return false;
   if (gracefulReceive) {
     // #245：sz 收完自动在文件管理器中定位落盘目录（local/reveal 由 sidecar
     // 校验路径归属；web/docker 无本机能力时静默跳过，不打断完成提示）。
@@ -229,6 +229,7 @@ function finishZmodemUpload(cause?: unknown) {
     showError(new Error(t(key, { error: cause instanceof Error ? cause.message : String(cause) })), "terminal");
   }
   terminalGet()?.focus();
+  return true;
 }
 
 /**
@@ -336,8 +337,11 @@ function startZmodemReceive(session: ZmodemSession) {
     }
     const savedCount = savedFileCount;
     const savedPath = receiveLastSavedPath;
-    finishZmodemUpload();
-    if (savedCount > 0) {
+    // #350：post-ZFIN 的 PROTOCOL 异常可能已由 finishZmodemUpload 的容错
+    // 分支收尾（并已 reveal/提示）；这里只在本次调用真正完成收尾时再播报，
+    // 否则同一次 sz 下载会把下载目录打开两次。
+    const finalized = finishZmodemUpload();
+    if (savedCount > 0 && finalized) {
       // #245：同上——正常收尾路径也自动定位落盘目录（能力缺失静默跳过）。
       if (savedPath) void window.dbxPlugin.invoke("local/reveal", { path: savedPath }).catch(() => undefined);
       showNotice(t("zmodemReceiveComplete", { count: savedCount }), savedPath
