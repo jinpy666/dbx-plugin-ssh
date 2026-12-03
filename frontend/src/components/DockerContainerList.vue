@@ -19,6 +19,7 @@ export interface DockerContainerRow {
 import { computed, onScopeDispose, ref } from "vue";
 import {
   ChevronDown,
+  Container,
   FolderOpen,
   Play,
   RotateCw,
@@ -207,13 +208,26 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
       </div>
     </div>
 
-    <p v-else class="docker-empty docker-no-match" data-test="docker-no-match">
-      {{ props.containers.length ? props.t("docker.noMatch") : props.t("docker.empty") }}
-    </p>
+    <div v-else class="docker-empty-state" data-test="docker-no-match">
+      <Container class="docker-empty-icon" aria-hidden="true" />
+      <p class="docker-empty-title">
+        {{ props.containers.length ? props.t("docker.noMatch") : props.t("docker.empty") }}
+      </p>
+      <p class="docker-empty-hint">
+        {{ props.containers.length ? props.t("docker.noMatchHint") : props.t("docker.emptyHint") }}
+      </p>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.docker-table-wrap {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 100%;
+}
+
 .docker-list-toolbar {
   display: flex;
   align-items: center;
@@ -463,14 +477,36 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
   background: rgba(214, 69, 69, 0.25);
 }
 
-.docker-empty {
-  opacity: 0.65;
-  font-size: 12px;
-  padding: 8px 4px;
+.docker-empty-state {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 2rem 1rem;
+  text-align: center;
 }
 
-.docker-no-match {
-  padding: 12px 10px;
+.docker-empty-icon {
+  width: 2rem;
+  height: 2rem;
+  margin-bottom: 0.2rem;
+  opacity: 0.35;
+}
+
+.docker-empty-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.docker-empty-hint {
+  max-width: 22rem;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.65;
 }
 
 </style>

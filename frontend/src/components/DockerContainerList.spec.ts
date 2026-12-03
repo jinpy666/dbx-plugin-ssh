@@ -71,7 +71,10 @@ describe("DockerContainerList", () => {
 
   it("explains an empty list differently from an empty filter", () => {
     const empty = mountList({ containers: [] });
-    expect(empty.find('[data-test="docker-no-match"]').text()).toBe("docker.empty");
+    const state = empty.find('[data-test="docker-no-match"]');
+    expect(state.find(".docker-empty-icon").exists()).toBe(true);
+    expect(state.find(".docker-empty-title").text()).toBe("docker.empty");
+    expect(state.find(".docker-empty-hint").text()).toBe("docker.emptyHint");
     empty.unmount();
   });
 
@@ -91,8 +94,10 @@ describe("DockerContainerList", () => {
     await wrapper.find('[data-test="docker-search"]').setValue("redis");
     expect(rowNames(wrapper)).toEqual(["cache"]);
     await wrapper.find('[data-test="docker-filter"]').setValue("running");
-    expect(wrapper.find('[data-test="docker-no-match"]').exists()).toBe(true);
-    expect(wrapper.find('[data-test="docker-no-match"]').text()).toBe("docker.noMatch");
+    const state = wrapper.find('[data-test="docker-no-match"]');
+    expect(state.exists()).toBe(true);
+    expect(state.find(".docker-empty-title").text()).toBe("docker.noMatch");
+    expect(state.find(".docker-empty-hint").text()).toBe("docker.noMatchHint");
   });
 
   it("clears the query from the clear button", async () => {
