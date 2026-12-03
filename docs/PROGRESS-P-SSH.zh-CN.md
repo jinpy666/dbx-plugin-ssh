@@ -4904,3 +4904,13 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 - smoke：`scripts/smoke_docker_local.py --binary backend/target/release/dbx-plugin-ssh` 全绿，含新增 `target:"local" + sudo:true` 拒绝断言；原有 list/stats/logs/files/action/stream/terminal 路径无回归。
 - 真实 SSH+sudo 一次性 E2E（测试容器 `dbx-ssh-test-2`，`sshuser` 为 NOPASSWD sudo 但无 docker 权限，容器内放置仅 root 可用的假 docker CLI）：`docker/list sudo:true` 列出容器且 CLI 实际以 uid 0 执行；不带 `sudo` 的旧自动 Quick Sudo 回退仍成功；`docker/logs sudo:true` 与 `docker/logs/stream/start sudo:true`（`sudo -n`，预热时间戳）均取到日志；`sudo_source=off` 时 plain 探针 `needsSudo:true`，显式 sudo 列表按约定降级、原始 `ssh/exec sudo` 被拒。验证后已清理容器假 CLI 夹具。
 - 仍待人工项：在真实 docker 主机（非假 CLI）上复验面板交互与 root 权限下的实际容器操作。
+
+## sz 下载重复打开下载目录修复（2026-12-03，0.7.19-beta.4）
+
+**现象**：issue #350，sz 下载完成后下载目录被打开两次。
+
+**根因**：同一次接收会话存在两条完成收尾路径——post-ZFIN 的 PROTOCOL 容错分支（`finishZmodemUpload(cause)`）和 `receiveZmodemSession` 的正常完成分支。容错分支先收尾时已调用 `local/reveal` 并播报；随后正常分支仍会再播报一次，导致目录打开两次。
+
+**修复**：`finishZmodemUpload` 改为返回是否真正完成收尾；`startZmodemReceive` 的完成回调只在本次调用真正收尾时 reveal/提示。新增 `useZmodem.spec.ts` 回归用例（完成收尾一次性）。
+
+**验证**：`pnpm typecheck` 通过；`pnpm test` 308 files / 3105 tests passed；`python3 scripts/validate_repo.py` 通过。

@@ -4,6 +4,13 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19-beta.4] — 2026-12-03
+
+### 修复
+
+- **sz 下载后重复打开下载目录**：同一次 sz 下载的 post-ZFIN 容错收尾与正常完成收尾都会触发 `local/reveal`，导致下载目录被打开两次。完成收尾改为一次性，只有真正完成收尾的路径播报并定位目录；补齐回归测试（#350）。
+  **sz downloads reveal the folder once.** The post-ZFIN tolerance path and the normal completion path both called `local/reveal`, opening the download directory twice for one transfer. Completion is now one-shot: only the path that actually finalizes the transfer announces and reveals it, with a regression test (#350).
+
 ## [0.7.19-beta.3] — 2026-12-03
 
 ### 修复
