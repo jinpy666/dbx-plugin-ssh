@@ -52,7 +52,7 @@ describe("FileViewerPreview", () => {
     expect(viewerProps.current?.url).toMatch(/^blob:/);
     expect(viewerProps.current?.name).toBe("notes.txt");
     expect(viewerProps.current?.filename).toBe("notes.txt");
-    expect(viewerProps.current?.type).toBe("text/custom");
+    expect(viewerProps.current?.type).toBe("txt");
     expect(viewerProps.current?.size).toBe(blob.size);
     expect(viewerProps.current?.options).toEqual({
       toolbar: false,
@@ -93,10 +93,30 @@ describe("FileViewerPreview", () => {
     const url = "https://example.test/report.pdf";
     const mounted = mountPreview(url, { fileName: "report.pdf", mime: "application/pdf" });
 
-    expect(viewerProps.current).toMatchObject({ url, name: "report.pdf", filename: "report.pdf", type: "application/pdf" });
+    expect(viewerProps.current).toMatchObject({ url, name: "report.pdf", filename: "report.pdf", type: "pdf" });
     mounted.unmount();
     expect(revoke).not.toHaveBeenCalled();
     wrapper = undefined;
+  });
+
+  it("passes normalized file extensions (never raw MIME) to @file-viewer/vue3 type prop", () => {
+    // 无后缀文件按已知 MIME 反查扩展名（含 charset 参数）
+    mountPreview(new Blob(["%PDF-1.7"]), { fileName: "attachment", mime: "application/pdf" });
+    expect(viewerProps.current?.type).toBe("pdf");
+    expect((viewerProps.current?.file as File).type).toBe("application/pdf");
+
+    mountPreview(new Blob(["hello"], { type: "text/plain; charset=utf-8" }), { fileName: "README" });
+    expect(viewerProps.current?.type).toBe("txt");
+
+    // 未知 MIME 且无后缀时不透传原始 MIME，避免 core 拼出 `.application/x-custom`
+    mountPreview(new Blob(["bin"]), { fileName: "opaque", mime: "application/x-custom" });
+    expect(viewerProps.current?.type).toBeUndefined();
+
+    // URL 带 query/hash 且无 fileName 时从路径段提取扩展名
+    mountPreview("https://example.test/slides.PPTX?token=abc#page=1", {
+      mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    });
+    expect(viewerProps.current?.type).toBe("pptx");
   });
 
   it("revokes an internally created URL when source changes and on unmount", async () => {

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 // @ts-expect-error 构建期 .mjs 无类型声明
 import { decodeTextDataUrlsInCode, decodeUtf8Base64 } from "./decodeTextDataUrls.mjs";
@@ -106,10 +107,11 @@ describe("decodeTextDataUrls：改写语义", () => {
 import { parseAst as realParse } from "vite";
 
 describe("真实依赖回归：@file-viewer/pptx worker", () => {
-  const worker = path.resolve(
-    __dirname,
-    "../node_modules/.pnpm/@file-viewer+pptx@3.1.2/node_modules/@file-viewer/pptx/dist/worker/pptx.worker.js",
-  );
+  const requireHere = createRequire(import.meta.url);
+  const requireFromPresentation = createRequire(requireHere.resolve("@file-viewer/renderer-presentation/package.json"));
+  const requireFromRendererPptx = createRequire(requireFromPresentation.resolve("@file-viewer/renderer-pptx/package.json"));
+  const pptxPkg = requireFromRendererPptx.resolve("@file-viewer/pptx/package.json");
+  const worker = path.resolve(path.dirname(pptxPkg), "dist/worker/pptx.worker.js");
 
   it("改写后得到逐字节相同的 UTF-8 资源，且体积显著下降", () => {
     const bytes = fs.readFileSync(worker);

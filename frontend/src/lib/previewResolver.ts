@@ -291,6 +291,24 @@ const KNOWN_PREVIEWS: Record<string, KnownPreview> = {
   ...Object.fromEntries(Object.entries(MEDIA_MIMES).map(([extension, mime]) => [extension, { kind: "media", mime, strategy: "file-viewer" as const }])),
 };
 
+/** 同一 MIME 对应多个后缀时优先返回的规范扩展名（用于无后缀文件交给 file-viewer 时提供 type）。 */
+const CANONICAL_MIME_EXTENSIONS: Record<string, string> = {
+  "application/json": "json",
+  "application/msword": "doc",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/xml": "xml",
+  "audio/midi": "midi",
+  "audio/ogg": "ogg",
+  "image/jpeg": "jpg",
+  "image/tiff": "tiff",
+  "text/html": "html",
+  "text/javascript": "js",
+  "text/markdown": "md",
+  "text/plain": "txt",
+  "text/yaml": "yaml",
+};
+
 export function extensionFor(path: string): string {
   const basename = path.split(/[\\/]/).pop() ?? "";
   const lower = basename.toLowerCase();
@@ -301,6 +319,17 @@ export function extensionFor(path: string): string {
   // 开头的点表示 dotfile（如 .env），不是扩展名。
   if (dot <= 0 || dot === lower.length - 1) return "";
   return lower.slice(dot + 1);
+}
+
+/** 根据已知 MIME 反查规范扩展名（不含点）；未知 MIME 返回空串。 */
+export function extensionForMime(mime: string): string {
+  const clean = (mime || "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!clean) return "";
+  if (CANONICAL_MIME_EXTENSIONS[clean]) return CANONICAL_MIME_EXTENSIONS[clean];
+  for (const [ext, info] of Object.entries(KNOWN_PREVIEWS)) {
+    if (info.mime === clean) return ext;
+  }
+  return "";
 }
 
 function unknownPreview(extension: string): PreviewResolution {

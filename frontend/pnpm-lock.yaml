@@ -24,47 +24,47 @@ importers:
         specifier: ^6.43.12
         version: 6.43.12
       '@file-viewer/capability-midi':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/capability-pdf-identity-repair':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7(pdf-lib@1.17.1)
       '@file-viewer/capability-rtf':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/capability-text-tools':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-image':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-media':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-mindmap':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-ofd':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-pdf':
-        specifier: 3.1.2
-        version: 3.1.2(pdf-lib@1.17.1)
+        specifier: 3.3.7
+        version: 3.3.7(pdf-lib@1.17.1)
       '@file-viewer/renderer-presentation':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-spreadsheet':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-text':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/renderer-word':
-        specifier: 3.1.2
-        version: 3.1.2
+        specifier: 3.3.7
+        version: 3.3.7
       '@file-viewer/vue3':
-        specifier: 3.1.2
-        version: 3.1.2(vue@3.5.43(typescript@6.0.3))
+        specifier: 3.3.7
+        version: 3.3.7(vue@3.5.43(typescript@6.0.3))
       '@lezer/highlight':
         specifier: ^1.2.3
         version: 1.2.3
@@ -437,83 +437,83 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@file-viewer/capability-midi@3.1.2':
-    resolution: {integrity: sha512-Fd46dTiVz0kU7CsQvSiCk0c3Gx18uC6Zez+TyNWlwwgfBsqldU7X5eDc2aFIAD3sfqPuSOnPcCw5HMKhSlLKLg==}
+  '@file-viewer/capability-midi@3.3.7':
+    resolution: {integrity: sha512-GiWIvETxA+me36iIenojEMPF9h0j5WMU2zowI6T61Xj4eJdN6R6LlZLZA4/jXpIH2ZNh8C2ZLAH10CUB2fXS6A==}
 
-  '@file-viewer/capability-pdf-identity-repair@3.1.2':
-    resolution: {integrity: sha512-XwDGybL8PiEsN0nRXFLTWR27dr64+GRbwd+wFW1Th4F+Vn5UDr4U/3ozNGzEUL4SXRDywrwzuPubYWokuKIf4g==}
+  '@file-viewer/capability-pdf-identity-repair@3.3.7':
+    resolution: {integrity: sha512-if3y5Zv0KXk0+Av5dfHiFYnP6Fpt9cptRJFoKyrXI0Kur1BDSBgtHLGfE1BAnsf3yDzG4fkEO9SmSC/C/q6AhQ==}
 
-  '@file-viewer/capability-rtf@3.1.2':
-    resolution: {integrity: sha512-AodJyrBS2/jkuXm1FJpR4yVpkoBV3JUvXBrrg4+4k7oPZjGyneuT2cdPYyfOeDit/ktYuvc4iQkusG++2PAW3A==}
+  '@file-viewer/capability-rtf@3.3.7':
+    resolution: {integrity: sha512-NyXhyJKzs+Qxbt39fIMgJF7zW1VxVW7fpprVVxXyGDP1oZelSMD2fpT409AR6CoZXcty8HbtBRsEjPokG4O6+A==}
 
-  '@file-viewer/capability-text-tools@3.1.2':
-    resolution: {integrity: sha512-dsxsy1VMKRKHUcXZqg5C+OIBbKIV0ERNWunGsMPFM+ey0JVe7mRgvV3NuBKcGYKvoNWDKzksRUUEHhIeHij5Ng==}
+  '@file-viewer/capability-text-tools@3.3.7':
+    resolution: {integrity: sha512-z3rjeTLXb/jHGbnxFTDA2Rw/1iyV1jMACiPNbyfHj+Kc6CZPEmPLhH3jHCDtEFzQl+3H1DZN2IGAFKuMfwNxNQ==}
 
-  '@file-viewer/core@3.1.2':
-    resolution: {integrity: sha512-jrHwj/zP9gQwlu8kTQ/8kkaFiXAR54ynHuTN/G6quHUMam7f6aoahWwUi9l4gDlhtQm2LyXZBX5pBIAyB/PESw==}
+  '@file-viewer/core@3.3.7':
+    resolution: {integrity: sha512-HlVcpa4NqXDKgnq8Wsawnjwh5Jn8M2HyThA4cANHHIQBbYp+GS9IbpzSoTA4W1n6mVwAaScJ7nJ8rN/4bzn+Dw==}
 
-  '@file-viewer/doc@3.1.2':
-    resolution: {integrity: sha512-0goAnumFuyoKatN/WNyZru8f4lF8he9t6fbo2zYm6gYk0ziaFaToKqglDOPNMLWExnEoaj+laXs6MCp8aPsbrw==}
+  '@file-viewer/doc@3.3.7':
+    resolution: {integrity: sha512-X5kYkQc27WM3ztjtsqQAuO0/P0pXrjWtxBMmYXDxTVzWq5hHUvDph8OWp01br3KqEMby1EA+RIvLCShHoe7ieg==}
 
-  '@file-viewer/docx@0.3.32':
-    resolution: {integrity: sha512-fJyeMKXXMYmV4dzb/4/2WGbLIgVvkhlHJ/p0oEgqw3LUle4Ia5gWpjzMLS6X3fbeAU1fjFK90CefSGtwIsFSag==}
+  '@file-viewer/docx@0.3.43':
+    resolution: {integrity: sha512-dKi6Q/k2EwaQl9IHx3TtWSfeAZQ8o43UlOMnXCYjjx0SYuE1TIifYjcRR8KJmz4UfgkDjMBpnyOs8chXhDsh3g==}
 
-  '@file-viewer/ppt@0.3.4':
-    resolution: {integrity: sha512-9I0rCheWYlPO7peC4DjflCcBTJJxbGMkEvqIZfueG7Lgh/VLow/Ol1YqWSr3kuNHr4FBojQJOa+lqmfx3iJsSg==}
-    engines: {node: '>=18'}
+  '@file-viewer/ppt@1.0.2':
+    resolution: {integrity: sha512-dyq341piRU3vjeImNwkyb+OWAn26SyUqhFNiOxyrsYfDMTGEZgVdk/AmCxlmbCXeIMGRM2zHdzUUWRBRxfSQdg==}
+    engines: {node: '>=20'}
 
-  '@file-viewer/pptx@3.1.2':
-    resolution: {integrity: sha512-cr00PMBf4ioFzI6F0wVXid+I1e79+nVYmP8vf9y5/FC4esPptYHYKMJX8HJAfjigSjaRgMx0RV1YG9LeQJEL7Q==}
+  '@file-viewer/pptx@3.3.7':
+    resolution: {integrity: sha512-5iTlsTC3PEvl6Aen9dL7yfmJ0QrQ9yRvKMCeLAino6B5rrf0iDNPGiegERzB4QHNMqp8nWLzz1k5dnPGK9ZKQA==}
 
-  '@file-viewer/renderer-image@3.1.2':
-    resolution: {integrity: sha512-gSQhHRyMJ/lgWF2iBq7bYdx9PznCAjwYVrHbRes6bRruTQAcxek7/c6tBSJE6Eo4gW+8kaf9eCeUL4VIBU62tw==}
+  '@file-viewer/renderer-image@3.3.7':
+    resolution: {integrity: sha512-TP9SK4T2M5db4ueKnqUCB0ZkK8wOTLdx9Zgn/kFpC3jIW5HDO0bQPQmfUZ6M08SGJ2jvwhiHBPSxoNJ5nU0MLw==}
 
-  '@file-viewer/renderer-media@3.1.2':
-    resolution: {integrity: sha512-Z9CKzGXtp0WvBjtLzIqenEOyRFuN7XMM5cz7bDLE08qRHf1EjTNcIbYF9LPEoBaq7M+ylrf887bPZdGziYUptQ==}
+  '@file-viewer/renderer-media@3.3.7':
+    resolution: {integrity: sha512-yGFERz70Ih2ObUIBq6+kgIwVmvLDuftIn1x6bbtlLgRKkQ3xh+sTEJLhoTIZOdhbvaT9yEWReS+xv3hoWb2FHg==}
 
-  '@file-viewer/renderer-mindmap@3.1.2':
-    resolution: {integrity: sha512-dPK/IMKZiH7p5acBh2ZVC7/rvtF6WJCIv184GqWWNw1dT9KFX11m+Yv3FjxgocD6x/si/mbcH7cHdfj/Y4r1rQ==}
+  '@file-viewer/renderer-mindmap@3.3.7':
+    resolution: {integrity: sha512-KRSaSetW+lJhL7BXU1HY0PzSqukXuWqaOnXwYg/mnyaxkexhz/21p/DuQgPRPiGDni+eGM5mUN5QdT1jEpJ1AA==}
 
-  '@file-viewer/renderer-ofd@3.1.2':
-    resolution: {integrity: sha512-rSq6zvI7ENVb70TQVWHBIacPfw7Xwp2qtUBYwPzmjGG8qa2NK74MLk8KgSXFC5xBBAytrDSnJoNfBpdOXg9slg==}
+  '@file-viewer/renderer-ofd@3.3.7':
+    resolution: {integrity: sha512-ICGcgak0gHM1VukUqrllRYwBxoCpWpQpDF/AxehOiBjHSyvevy6iKxJtfIokKq6tjR8TZZA1Qr49EtTc1tQ+Ww==}
 
-  '@file-viewer/renderer-pdf@3.1.2':
-    resolution: {integrity: sha512-MlrvRYo7BiGl6zDusm6qVP/oZ6QZ6gayFMGul7s7lw/KW1HA1tJLlWi6rWIuJAslQ56+/LhLecpzVGumjsjuYw==}
+  '@file-viewer/renderer-pdf@3.3.7':
+    resolution: {integrity: sha512-zsBFai2e3MQxBvBQQ/EfTEi4AOIGmWHAWwsp2PwypvkxYkbp+SFqUu6j2Ua8yU+Y9Cg4QedPu8inCyoB1OEKkw==}
     peerDependencies:
       pdf-lib: 1.17.1
     peerDependenciesMeta:
       pdf-lib:
         optional: true
 
-  '@file-viewer/renderer-ppt@3.1.2':
-    resolution: {integrity: sha512-bU9Cwubf2UOBNwNU0lji46bdDdumqEbBvLIu5ROOjCg3gQCYkR3sD1Q7H7WGTpDn327Ux9HOc7WRPhX8zQk/WA==}
+  '@file-viewer/renderer-ppt@3.3.7':
+    resolution: {integrity: sha512-KqNpHWEEGCBRWpcfZyf7ki4gAR+ocnPw0WYIaozDKx1y7AlfQBrQ6L+VlXJDM1l4oBkiHuJ/IOs/L8s1DWm0nQ==}
 
-  '@file-viewer/renderer-pptx@3.1.2':
-    resolution: {integrity: sha512-2pr4A83ZfoICfl7hBdqHD+QnEe1+yQcAwL1Yzj0rll6nWBoDsvWMsnxIG2ZdzP+WdoIsPSBq+WEXm2TBUqd8oA==}
+  '@file-viewer/renderer-pptx@3.3.7':
+    resolution: {integrity: sha512-lX0q+cA4GqS2/KVqjNO0cxyEOI0hmz25je2lWnbe8gR5KpzMNU53W+OFB+kS2urRIXT+QNU7IUtgphX7gvAA5Q==}
 
-  '@file-viewer/renderer-presentation@3.1.2':
-    resolution: {integrity: sha512-M2dLJztNdJWCseokeD270qGHMBVZbsWRSDYo7PSlCA0tXI/GqGKYi8oPI5tZ/PWZX9h9pRYxaYYiZ1RaIEZ1OQ==}
+  '@file-viewer/renderer-presentation@3.3.7':
+    resolution: {integrity: sha512-tNbPfUZBPvXSAFtet3u8m/tTeYyBFK4eLB17lfzP3FdW84EczTSIeSeQajYJ/z6vo3fDY2v+ayrv/7porCcbsw==}
 
-  '@file-viewer/renderer-spreadsheet@3.1.2':
-    resolution: {integrity: sha512-NZN2P98QnYDZPmViB0tUjZemLBTrczCoOM3nvoJsZBb5l6oN0/1V5nCt3KXcZrSBcoUSos68IZuUMKci+X2DOg==}
+  '@file-viewer/renderer-spreadsheet@3.3.7':
+    resolution: {integrity: sha512-pEAyQjWm0luKVjX+gH/WGS5wu/9Av560PTQi/o5uleb2kC4uHBiZwoBs9GxxqlA2LpUJZ8GCdFYrB7Ms3iXQxw==}
 
-  '@file-viewer/renderer-text@3.1.2':
-    resolution: {integrity: sha512-u8n/+LRB1OMvjmIkJa3iPThykJtev3TiNxM5ilCRNGVxq39pgTftalITs6e0SPSjENGLtZ3iSyfgluWTMA8s5Q==}
+  '@file-viewer/renderer-text@3.3.7':
+    resolution: {integrity: sha512-6yU0E+KLV3fNp+Ul29EJANXX3MI/Hn55c7k+bNJrNx/5ODmI1OQqALJ5xehg9btAgOmEQP9Kdi4E1pjNHeHKDw==}
     hasBin: true
     peerDependencies:
       xmllint-wasm: 5.3.0
-      xslt-polyfill: 1.0.29
+      xslt-polyfill: 1.0.37
     peerDependenciesMeta:
       xmllint-wasm:
         optional: true
       xslt-polyfill:
         optional: true
 
-  '@file-viewer/renderer-word@3.1.2':
-    resolution: {integrity: sha512-peyLWxrtgRj7spcgA3XtAho1ANFi5CWfpZZhCtGbly0E4bgO2EsxZJLp8Mjp7x6ISdoQO9CwYiQkDUeVGe7WDw==}
+  '@file-viewer/renderer-word@3.3.7':
+    resolution: {integrity: sha512-z/t63JHkv8VD+I1ea/mlb/cQbztN1zpQ4F6VZeI49gxvnH1LIR9eykGmue0pjMEbjxWiZQLubPKcfu2+kjGt/A==}
 
-  '@file-viewer/vue3@3.1.2':
-    resolution: {integrity: sha512-6vAqQ40Scr+wo7ZVTyFJzbq/IO2N9Szd0u3vhoPHR/GG/R3LvtkTUwuqK9nxUHfXghcxSqnFDGAr8NLlefpPSQ==}
+  '@file-viewer/vue3@3.3.7':
+    resolution: {integrity: sha512-hkOWkyhYqOe6BN1RqHRzDMt4n9WINGxyGNr9+B7U1Gn90JyYsdgTodaNQ/jXDmXOGj27X5Lyft90t97kGxpJ8Q==}
     peerDependencies:
       vue: '>=3.3 <4'
 
@@ -529,8 +529,8 @@ packages:
   '@floating-ui/vue@1.1.11':
     resolution: {integrity: sha512-HzHKCNVxnGS35r9fCHBc3+uCnjw9IWIlCPL683cGgM9Kgj2BiAl8x1mS7vtvP6F9S/e/q4O6MApwSHj8hNLGfw==}
 
-  '@fontsource-variable/noto-sans-sc@5.3.0':
-    resolution: {integrity: sha512-lNar1dF7Ik/lHNPo/7JWG0TolXY29LtsqYgMvEysooZ5bsO9uH4shJmRrwyJ3PjyTPljhpMJEK0jDuLSU4vJ1w==}
+  '@fontsource-variable/noto-sans-sc@5.3.1':
+    resolution: {integrity: sha512-UB96JJ17HyD5ehEU7Em0hDdh7fvTMB4B4Hzmq5c4QaNwwSLqTrdM2S+coySeBqCkXwh0DxqXT0b0wMrmzorFpQ==}
 
   '@hono/node-server@2.1.1':
     resolution: {integrity: sha512-ELuehkj5VCBdgEw9zs+ivkKwyzzUCSQuE96YmiPvn1ECBoZCczbFXJLeEGMTYjphP6gydh4pHMqEYPVMYUVgQg==}
@@ -929,6 +929,9 @@ packages:
 
   '@types/node@26.6.1':
     resolution: {integrity: sha512-VqGJBMCtdhqkBUCcBLvywI0NJ+KLuVzgNnlBUNFOQjqVxzo2lxLUNg1DSey8+u2u6ktswSAxg+s68QLzWHNOuA==}
+
+  '@types/pako@2.0.4':
+    resolution: {integrity: sha512-VWDCbrLeVXJM9fihYodcLiIv0ku+AlOa/TQ1SvYOaBuyrSKgEcro95LJyIsJ4vSo6BXIxOKxiJAat04CmST9Fw==}
 
   '@types/trusted-types@2.0.7':
     resolution: {integrity: sha512-ScaPdn1dQczgbl0QFTeTOmVHFULt394XJgOQNoyVhZ6r2vLnMLJfBPd53SB52T/3G36VI1/g2MZaX0cwDuXsfw==}
@@ -1481,8 +1484,8 @@ packages:
     resolution: {integrity: sha512-cgwlv/1iFQiFnU96XXgROh8xTeetsnJiDsTc7TYCLFd9+/WNkIqPTxiM/8pSd8VIrhXGTf1Ny1q1hquVqDJB5w==}
     engines: {node: '>= 4'}
 
-  dompurify@3.4.15:
-    resolution: {integrity: sha512-EUBjM+B+lkDE41iE82DDSCfkoPGfXx8IxFxPMjNzm/Uk4xDet77rTN9wqlxlVg71kK7XGuUMv6wUxJUwwv+Xyw==}
+  dompurify@3.4.18:
+    resolution: {integrity: sha512-ofe3wI/uNm68HInABYFJYqQxRw1EaKAjNdrFVKqjUY+UZurvNd2L/HuQe097s/4RivWiZyP6tT7aoT8atjfhwg==}
 
   domutils@3.2.2:
     resolution: {integrity: sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==}
@@ -1495,8 +1498,8 @@ packages:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
     engines: {node: '>= 0.4'}
 
-  e-virt-table@1.4.15:
-    resolution: {integrity: sha512-yLKQH0ftkTuQHJ9fRadf9ZL9QJSUAktdi8b3uFhwjqFd8p5VgTPBon5K8/W8kM1VZ/WyIGfNLqNgfGme0YvGAg==}
+  e-virt-table@1.4.18:
+    resolution: {integrity: sha512-t6EipswGvN/tBzrhZCY1QHv/XkcPNTZDNmO2cuEJQi66nbgMq5YeaaPMfmvNKNRCHHrkNVRr9+fFBefRjHm6mQ==}
 
   editorconfig@3.0.2:
     resolution: {integrity: sha512-T0ix8GhtxyKVfUFEcvdNDt3YGqlwkFHbD4/5bgFUDgFmxhI/cSRAeJ87/Sz//Cq8Eam6JX/e23RkoFO71P7aAA==}
@@ -2196,8 +2199,8 @@ packages:
     resolution: {integrity: sha512-ayF7iT+44LXdxJLTrTd3TLQpFDDvPCBxXxbv+pMUSuHA5Q8zyAfwkRP6aHHwNVFBUFWtxAHqwNJxF8vMZLAbVg==}
     engines: {node: '>=18'}
 
-  marked@18.1.1:
-    resolution: {integrity: sha512-zEGgrtUG8crk+TrMacJSVABU4DYDDkS8uqgU3ohrn/2fW9C2AEfUrO3m6IhpIpQpl7YcVpiXXC9cSMWDANT3dg==}
+  marked@18.4.0:
+    resolution: {integrity: sha512-evbvoaiBPFO2lk2kSkIbrwjPMuX/HjKyefPdZbtwccsJWY91xlLF/SzB5hRsAOwStztmKC09i+IGsUcTYMt//A==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -2466,8 +2469,8 @@ packages:
     resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
     engines: {node: '>= 0.8.0'}
 
-  prettier@3.9.6:
-    resolution: {integrity: sha512-OpN0zzVdiaiAhxpuuj5efpIS4sY9j7bY6uR5mnj5yPzGkdkjNKSJeUThPb60Jw29QuAZgA4o+/iB49kFiaBX6g==}
+  prettier@3.10.1:
+    resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -3569,126 +3572,130 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@file-viewer/capability-midi@3.1.2':
+  '@file-viewer/capability-midi@3.3.7':
     dependencies:
-      '@file-viewer/renderer-media': 3.1.2
+      '@file-viewer/renderer-media': 3.3.7
       '@tonejs/midi': 2.0.28
 
-  '@file-viewer/capability-pdf-identity-repair@3.1.2':
+  '@file-viewer/capability-pdf-identity-repair@3.3.7(pdf-lib@1.17.1)':
     dependencies:
-      '@file-viewer/renderer-pdf': 3.1.2(pdf-lib@1.17.1)
-      pdf-lib: 1.17.1
+      '@file-viewer/core': 3.3.7
+      '@file-viewer/renderer-pdf': 3.3.7(pdf-lib@1.17.1)
+    transitivePeerDependencies:
+      - pdf-lib
 
-  '@file-viewer/capability-rtf@3.1.2':
+  '@file-viewer/capability-rtf@3.3.7':
     dependencies:
-      '@file-viewer/renderer-word': 3.1.2
+      '@file-viewer/renderer-word': 3.3.7
       rtf.js: 3.0.9
 
-  '@file-viewer/capability-text-tools@3.1.2':
+  '@file-viewer/capability-text-tools@3.3.7':
     dependencies:
-      '@file-viewer/renderer-text': 3.1.2
+      '@file-viewer/renderer-text': 3.3.7
       diff2html: 3.4.56
       pako: 2.2.0
     transitivePeerDependencies:
       - xmllint-wasm
       - xslt-polyfill
 
-  '@file-viewer/core@3.1.2':
+  '@file-viewer/core@3.3.7':
     dependencies:
-      dompurify: 3.4.15
+      dompurify: 3.4.18
 
-  '@file-viewer/doc@3.1.2':
+  '@file-viewer/doc@3.3.7':
     dependencies:
-      dompurify: 3.4.15
+      dompurify: 3.4.18
 
-  '@file-viewer/docx@0.3.32':
+  '@file-viewer/docx@0.3.43':
     dependencies:
+      '@xmldom/xmldom': 0.9.12
       jszip: 3.10.2
 
-  '@file-viewer/ppt@0.3.4': {}
+  '@file-viewer/ppt@1.0.2': {}
 
-  '@file-viewer/pptx@3.1.2':
+  '@file-viewer/pptx@3.3.7':
     dependencies:
       dingbat-to-unicode: 1.0.2
-      dompurify: 3.4.15
+      dompurify: 3.4.18
       jszip: 3.10.2
       tinycolor2: 1.6.0
       utif: 3.1.0
 
-  '@file-viewer/renderer-image@3.1.2':
+  '@file-viewer/renderer-image@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
       heic2any: 0.0.4
       utif: 3.1.0
 
-  '@file-viewer/renderer-media@3.1.2':
+  '@file-viewer/renderer-media@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
 
-  '@file-viewer/renderer-mindmap@3.1.2':
+  '@file-viewer/renderer-mindmap@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
       '@ljheee/xmind-parser': 1.1.3
       '@panzoom/panzoom': 4.6.2
       jszip: 3.10.2
 
-  '@file-viewer/renderer-ofd@3.1.2':
+  '@file-viewer/renderer-ofd@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
       jszip: 3.10.2
 
-  '@file-viewer/renderer-pdf@3.1.2(pdf-lib@1.17.1)':
+  '@file-viewer/renderer-pdf@3.3.7(pdf-lib@1.17.1)':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@fontsource-variable/noto-sans-sc': 5.3.0
+      '@file-viewer/core': 3.3.7
+      '@fontsource-variable/noto-sans-sc': 5.3.1
     optionalDependencies:
       pdf-lib: 1.17.1
 
-  '@file-viewer/renderer-ppt@3.1.2':
+  '@file-viewer/renderer-ppt@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@file-viewer/ppt': 0.3.4
+      '@file-viewer/core': 3.3.7
+      '@file-viewer/ppt': 1.0.2
 
-  '@file-viewer/renderer-pptx@3.1.2':
+  '@file-viewer/renderer-pptx@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@file-viewer/pptx': 3.1.2
+      '@file-viewer/core': 3.3.7
+      '@file-viewer/pptx': 3.3.7
 
-  '@file-viewer/renderer-presentation@3.1.2':
+  '@file-viewer/renderer-presentation@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@file-viewer/renderer-ppt': 3.1.2
-      '@file-viewer/renderer-pptx': 3.1.2
+      '@file-viewer/core': 3.3.7
+      '@file-viewer/renderer-ppt': 3.3.7
+      '@file-viewer/renderer-pptx': 3.3.7
 
-  '@file-viewer/renderer-spreadsheet@3.1.2':
+  '@file-viewer/renderer-spreadsheet@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
       '@xmldom/xmldom': 0.9.12
-      e-virt-table: 1.4.15
+      e-virt-table: 1.4.18
       jszip: 3.10.2
       styled-exceljs: 0.21.6
       tinycolor2: 1.6.0
       utif: 3.1.0
 
-  '@file-viewer/renderer-text@3.1.2':
+  '@file-viewer/renderer-text@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@prettier/plugin-xml': 3.4.2(prettier@3.9.6)
-      dompurify: 3.4.15
+      '@file-viewer/core': 3.3.7
+      '@prettier/plugin-xml': 3.4.2(prettier@3.10.1)
+      '@types/pako': 2.0.4
+      dompurify: 3.4.18
       highlight.js: 11.12.0
-      marked: 18.1.1
-      prettier: 3.9.6
+      marked: 18.4.0
+      prettier: 3.10.1
 
-  '@file-viewer/renderer-word@3.1.2':
+  '@file-viewer/renderer-word@3.3.7':
     dependencies:
-      '@file-viewer/core': 3.1.2
-      '@file-viewer/doc': 3.1.2
-      '@file-viewer/docx': 0.3.32
+      '@file-viewer/core': 3.3.7
+      '@file-viewer/doc': 3.3.7
+      '@file-viewer/docx': 0.3.43
       jszip: 3.10.2
 
-  '@file-viewer/vue3@3.1.2(vue@3.5.43(typescript@6.0.3))':
+  '@file-viewer/vue3@3.3.7(vue@3.5.43(typescript@6.0.3))':
     dependencies:
-      '@file-viewer/core': 3.1.2
+      '@file-viewer/core': 3.3.7
       vue: 3.5.43(typescript@6.0.3)
 
   '@floating-ui/core@1.8.0':
@@ -3711,7 +3718,7 @@ snapshots:
       - '@vue/composition-api'
       - vue
 
-  '@fontsource-variable/noto-sans-sc@5.3.0': {}
+  '@fontsource-variable/noto-sans-sc@5.3.1': {}
 
   '@hono/node-server@2.1.1(hono@4.13.8)':
     dependencies:
@@ -3916,15 +3923,17 @@ snapshots:
   '@pdf-lib/standard-fonts@1.0.0':
     dependencies:
       pako: 1.0.11
+    optional: true
 
   '@pdf-lib/upng@1.0.1':
     dependencies:
       pako: 1.0.11
+    optional: true
 
-  '@prettier/plugin-xml@3.4.2(prettier@3.9.6)':
+  '@prettier/plugin-xml@3.4.2(prettier@3.10.1)':
     dependencies:
       '@xml-tools/parser': 1.0.12
-      prettier: 3.9.6
+      prettier: 3.10.1
 
   '@profoundlogic/hogan@3.0.4':
     dependencies:
@@ -4083,6 +4092,8 @@ snapshots:
   '@types/node@26.6.1':
     dependencies:
       undici-types: 8.9.0
+
+  '@types/pako@2.0.4': {}
 
   '@types/trusted-types@2.0.7':
     optional: true
@@ -4626,7 +4637,7 @@ snapshots:
     dependencies:
       domelementtype: 2.3.0
 
-  dompurify@3.4.15:
+  dompurify@3.4.18:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
@@ -4644,7 +4655,7 @@ snapshots:
       es-errors: 1.3.0
       gopd: 1.2.0
 
-  e-virt-table@1.4.15:
+  e-virt-table@1.4.18:
     dependencies:
       '@floating-ui/dom': 1.8.0
 
@@ -5307,7 +5318,7 @@ snapshots:
       type-fest: 4.41.0
       web-worker: 1.5.0
 
-  marked@18.1.1: {}
+  marked@18.4.0: {}
 
   matcher@3.0.0:
     dependencies:
@@ -5491,6 +5502,7 @@ snapshots:
       '@pdf-lib/upng': 1.0.1
       pako: 1.0.11
       tslib: 1.14.1
+    optional: true
 
   perfect-debounce@2.1.0: {}
 
@@ -5548,7 +5560,7 @@ snapshots:
 
   prelude-ls@1.2.1: {}
 
-  prettier@3.9.6: {}
+  prettier@3.10.1: {}
 
   prettier@3.9.8: {}
 
@@ -5958,7 +5970,8 @@ snapshots:
       '@ts-morph/common': 0.29.0
       code-block-writer: 13.0.3
 
-  tslib@1.14.1: {}
+  tslib@1.14.1:
+    optional: true
 
   tslib@2.8.1: {}
 

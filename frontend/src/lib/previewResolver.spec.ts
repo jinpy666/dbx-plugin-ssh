@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extensionFor, resolvePreview } from "./previewResolver";
+import { extensionFor, extensionForMime, resolvePreview } from "./previewResolver";
 
 describe("extensionFor", () => {
   it("extracts the normalized final extension", () => {
@@ -11,6 +11,21 @@ describe("extensionFor", () => {
     expect(extensionFor("/etc/profile.d/.env")).toBe("");
     expect(extensionFor("notes.")).toBe("");
     expect(extensionFor("Makefile")).toBe("");
+  });
+});
+
+describe("extensionForMime", () => {
+  it("maps known MIMEs (including charset params) to canonical extensions", () => {
+    expect(extensionForMime("application/pdf")).toBe("pdf");
+    expect(extensionForMime("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")).toBe("xlsx");
+    expect(extensionForMime("text/plain; charset=utf-8")).toBe("txt");
+    expect(extensionForMime("application/vnd.ms-excel")).toBe("xls");
+    expect(extensionForMime("image/jpeg")).toBe("jpg");
+  });
+
+  it("returns empty string for unknown or blank MIMEs", () => {
+    expect(extensionForMime("application/x-custom")).toBe("");
+    expect(extensionForMime("")).toBe("");
   });
 });
 

@@ -4,6 +4,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { FileViewer, type FileViewerOptions } from "@file-viewer/vue3";
 import { filesStudioRenderers } from "../lib/filesStudioRenderers";
+import { extensionFor, extensionForMime } from "../lib/previewResolver";
 import "@file-viewer/vue3/dist/file-viewer3.css";
 
 export type FileViewerPreviewSource = Blob | File | string;
@@ -73,6 +74,30 @@ watch(
 
 onUnmounted(revokeOwnedUrl);
 
+// @file-viewer/core 的 source.type（经 vue3 props.type -> resolveFileViewerRemoteSourcePlan
+// 与 normalizeSource）语义是「不含点的文件扩展名」（如 pdf/xlsx/docx），而非 MIME；
+// 传原始 MIME 会导致核心拼接 `.application/pdf` 而判为不支持或破坏 PDF 流式判定。
+function resolveViewerType(source: FileViewerPreviewSource, fileName?: string, mime?: string): string | undefined {
+  const nameCandidates = [
+    fileName,
+    source instanceof File ? source.name : undefined,
+    typeof source === "string" ? source.split(/[?#]/)[0] : undefined,
+  ];
+  for (const candidate of nameCandidates) {
+    if (!candidate) continue;
+    const ext = extensionFor(candidate);
+    if (ext) return ext;
+  }
+  const mimeCandidate = mime || (source instanceof Blob ? source.type : undefined);
+  if (mimeCandidate) {
+    const ext = extensionForMime(mimeCandidate);
+    if (ext) return ext;
+  }
+  return undefined;
+}
+
+const viewerType = computed(() => resolveViewerType(props.source, props.fileName, props.mime));
+
 // 预览外壳（搜索/缩放/下载/打印工具栏）由宿主预览弹窗头部承担，默认关闭；
 // 主题跟随插件外观配色，surfaceBackground 透明让内容融入预览面板。
 // 调用方仍可通过 props.options 覆盖任意默认值。
@@ -97,7 +122,7 @@ function emitError(error: unknown) {
     :url="url || undefined"
     :name="fileName"
     :filename="fileName"
-    :type="mime"
+    :type="viewerType"
     :size="file?.size"
     :options="viewerOptions"
     :class="props.class"
