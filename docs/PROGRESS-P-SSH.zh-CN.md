@@ -4914,3 +4914,11 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **修复**：`finishZmodemUpload` 改为返回是否真正完成收尾；`startZmodemReceive` 的完成回调只在本次调用真正收尾时 reveal/提示。新增 `useZmodem.spec.ts` 回归用例（完成收尾一次性）。
 
 **验证**：`pnpm typecheck` 通过；`pnpm test` 308 files / 3105 tests passed；`python3 scripts/validate_repo.py` 通过。
+
+## 多格式预览引擎升级至 `@file-viewer/*@3.3.7` 与 `:type` 语义修复（2026-12-05，0.7.19-beta.5）
+
+**背景**：同步升级全部 14 个 `@file-viewer/*` 依赖（`3.1.2` → `3.3.7`），并复用 `dbx-mail` 接入时排查出的 `@file-viewer/core` `source.type` 契约经验。
+
+**修复**：`@file-viewer/core` 将 `source.type` 视为文件扩展名而非 MIME（传入 `application/pdf` 会拼出 `.application/pdf`）。在 `previewResolver.ts` 新增 `extensionForMime`，`FileViewerPreview.vue` 改为传归一化扩展名 `viewerType`（保留 `File` 对象的真实 MIME），同步消除 `decodeTextDataUrls.spec.ts` 中硬编码的 `3.1.2` 路径并补齐回归单测。
+
+**验证**：`pnpm typecheck` 通过；`pnpm test` 308 files / 3108 tests passed；`pnpm build`、`python3 scripts/validate_repo.py` 与 RDP vendor 完整性校验通过。

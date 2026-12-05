@@ -4,6 +4,13 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19-beta.5] — 2026-12-05
+
+### 优化与修复
+
+- **升级多格式预览引擎至 `@file-viewer/*@3.3.7` 并修复 `:type` 扩展名语义**：将 14 个 `@file-viewer/*` 依赖从 `3.1.2` 统一升级至 `3.3.7`（改善电子表格网格与多格式渲染）；修正 `FileViewerPreview` 向 `@file-viewer/vue3` 传递 `:type` 时误传原始 MIME（导致核心拼出 `.application/pdf`）的问题，改为按文件名与 `extensionForMime` 传入归一化扩展名；同步解除单测中的 `3.1.2` 硬编码路径并补齐回归测试。
+  **Upgrade `@file-viewer/*` to `3.3.7` and fix `:type` extension contract.** Upgraded all 14 `@file-viewer/*` packages from `3.1.2` to `3.3.7`, fixed `FileViewerPreview` to pass normalized file extensions instead of raw MIME strings to `:type` (avoiding `.application/pdf` lookup failures), removed the hardcoded `3.1.2` test path, and added regression tests.
+
 ## [0.7.19-beta.4] — 2026-12-03
 
 ### 修复
