@@ -4,6 +4,37 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.19] — 2026-12-06
+
+正式版，汇总 beta.1～beta.6：只读连接 Quick Sudo 逐条确认 · Docker 面板 sudo 模式与空状态 · sz 下载兼容 lrzsz 0.13.x 与重复定位修复 · 补全菜单交互与删空恢复 · 多格式预览引擎升级。
+
+Stable release rolling up beta.1–beta.6: per-command Quick Sudo approval on read-only connections, Docker panel sudo mode and empty state, sz downloads with lrzsz 0.13.x plus duplicate-reveal fix, completion menu interaction and restore-after-clear, and the multi-format preview engine upgrade.
+
+### 新功能与增强
+
+- **只读连接上的 Quick Sudo 逐条确认（beta.6）**：只读连接新增连接级开关「只读连接允许 sudo」（`allow_read_only_sudo`，默认关闭）。开启后，终端输入 sudo 命令时 sidecar 先通过 `ssh/auto-sudo/approval-required` 把即将执行的命令原文交给工作台，用户确认后才注入本次密码或 TOTP，并照常发 `ssh/auto-sudo` 审计事件；拒绝、回到 shell 提示符或手动键入都会作废请求。裸 `Password:` 仍需 sudo 上下文；SFTP、Docker、extract 与内部 sudo 写入继续拒绝。
+  **Per-command Quick Sudo approval on read-only connections (beta.6).** An opt-in `allow_read_only_sudo` switch makes sudo work behind a per-command confirmation: the sidecar emits `ssh/auto-sudo/approval-required`, injects the password or TOTP only after the workbench approves, and still emits the `ssh/auto-sudo` audit event. Denial, a returned shell prompt or manual typing cancels the request; bare `Password:` still requires sudo context, and SFTP, Docker, extract and internal sudo writes stay blocked.
+
+- **Docker 面板 sudo 模式（beta.2）**：Docker 浮窗新增显式 sudo 开关（仅 SSH 目标）；未加入 docker 组但配置了 Quick Sudo 的连接可以 root 查看与操作容器，一次性命令走 sudo-first（复用连接级 sudoers 白名单，密码只走 stdin），流式日志与容器终端只接受预热的 `sudo -n`。
+  **Docker panel sudo mode (beta.2).** An explicit sudo switch on SSH targets lets connections outside the docker group list and mutate containers as root; one-shot commands go sudo-first through the connection's sudoers allowlist with the password kept on stdin, while streaming logs and container terminals only accept a pre-warmed `sudo -n`.
+
+### 修复
+
+- **Docker 容器列表空状态（beta.3）**：列表为空或筛选无结果时显示图标、说明与清空筛选提示，七语文案同步。
+  **Docker container list empty state (beta.3).** The list now shows an icon, explanation and clear-filter hint in all seven locales.
+
+- **sz 下载兼容 lrzsz 0.13.x（beta.2）**：修复 ZCRCW 帧尾不回 ZACK、每文件只接受一个 ZDATA 头导致的传输卡死，0.12.20 与 0.13.1 均可落盘。
+  **sz downloads work with lrzsz 0.13.x (beta.2).** ZCRCW frame ends are ACKed and fresh ZDATA headers stay accepted until ZEOF, restoring transfers for both 0.12.20 and 0.13.1.
+
+- **sz 下载后重复打开下载目录（beta.4）**：post-ZFIN 容错收尾与正常完成收尾都触发 `local/reveal`；完成收尾改为一次性，补齐回归测试（#350）。
+  **sz downloads reveal the folder once (beta.4).** Completion finalisation is now one-shot, so the download directory opens once (#350).
+
+- **补全菜单交互（beta.1）**：`↑`/`↓` 循环切换时高亮项自动滚入可视区并解除 hover 预选；默认高亮第 0 项可由 `Tab` 直接填充（不再停在公共前缀边界）；`↑` 召回历史或改写后删空当前行会自动恢复命令建议，新增 `LineTrustTracker` 兼容 CJK 双宽字符、ConPTY 重绘、`\b \b` 擦除与右侧 `RPROMPT`。
+  **Completion menu interaction (beta.1).** The highlighted item scrolls into view when cycling and hover pre-selection is disarmed; `Tab` accepts the default-highlighted first item instead of stalling at the common-prefix boundary; clearing the line after history recall or editing restores suggestions via a new `LineTrustTracker` that tolerates CJK widths, ConPTY repaints, `\b \b` erasure and a fixed `RPROMPT`.
+
+- **多格式预览引擎升级至 `@file-viewer/*@3.3.7`（beta.5）**：14 个包统一升级，并修正 `FileViewerPreview` 向 `:type` 误传原始 MIME（导致核心拼出 `.application/pdf`）的问题，按文件名与 `extensionForMime` 传入归一化扩展名。
+  **Multi-format preview engine upgraded to `@file-viewer/*@3.3.7` (beta.5).** All 14 packages are upgraded, and `FileViewerPreview` now passes normalized extensions to `:type` instead of raw MIME strings.
+
 ## [0.7.19-beta.6] — 2026-12-06
 
 ### 新功能与增强
