@@ -1853,10 +1853,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     }
     result = { results, sent: results.filter((row) => row.success).length, failed: results.filter((row) => !row.success).length };
   }
-  else if (method === "ssh/exec/cancel") result = { success: true };
-  // 只读 sudo 确认：mock 视为命中待决请求（真实 sidecar 按 requestId 配对，
-  // 过期点击返回 matched=false）；不改变只读门禁，仅补桩避免注册表缺口。
-  else if (method === "ssh/auto-sudo/decide") result = { success: true, matched: true };
+  else if (method === "ssh/exec/cancel") result = { success: true }; else if (method === "ssh/auto-sudo/decide") result = { success: true, matched: true };
   else if (method === "sudo/profiles/list") result = { profiles: [] };
   else if (method === "sudo/profiles/reveal") result = { profile: {} };
   else if (method === "sudo/profiles/save" || method === "sudo/profiles/delete") result = { success: true };
