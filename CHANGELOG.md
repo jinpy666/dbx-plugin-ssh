@@ -4,7 +4,7 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
-## [Unreleased]
+## [0.7.19-beta.6] — 2026-12-06
 
 ### 新功能与增强
 
