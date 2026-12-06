@@ -26,8 +26,40 @@ impl SshRuntime {
         sudo: bool,
         timeout_secs: Option<u64>,
     ) -> Result<Value, String> {
-        self.exec_inner(session_id, exec_id, command, sudo, timeout_secs, None)
-            .await
+        self.exec_inner(
+            session_id,
+            exec_id,
+            command,
+            sudo,
+            timeout_secs,
+            None,
+            false,
+        )
+        .await
+    }
+
+    /// Workbench `ssh/exec` entry: only this path may carry the user's
+    /// read-only sudo confirmation. SFTP/Docker/extract/internal sudo lanes
+    /// still call [`Self::exec`] and stay rejected on read-only sessions.
+    pub async fn exec_workbench(
+        &self,
+        session_id: &str,
+        exec_id: Option<&str>,
+        command: &str,
+        sudo: bool,
+        timeout_secs: Option<u64>,
+        read_only_sudo_confirmed: bool,
+    ) -> Result<Value, String> {
+        self.exec_inner(
+            session_id,
+            exec_id,
+            command,
+            sudo,
+            timeout_secs,
+            None,
+            read_only_sudo_confirmed,
+        )
+        .await
     }
 
     /// [`Self::exec`] for long-running commands that report their own progress:
@@ -52,10 +84,12 @@ impl SshRuntime {
             sudo,
             Some(idle_secs),
             Some(watch),
+            false,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn exec_inner(
         &self,
         session_id: &str,
@@ -64,13 +98,9 @@ impl SshRuntime {
         sudo: bool,
         timeout_secs: Option<u64>,
         watch: Option<exec::ExecWatch>,
+        read_only_sudo_confirmed: bool,
     ) -> Result<Value, String> {
         let session = self.session(session_id).await?;
-        if sudo && session.read_only {
-            return Err(
-                "Sudo execution is disabled by the read-only connection setting".to_string(),
-            );
-        }
         let timeout = Duration::from_secs(
             timeout_secs
                 .unwrap_or(if sudo {
@@ -89,6 +119,21 @@ impl SshRuntime {
             .get(&session.connection_id)
             .cloned()
             .ok_or("Connection is not active; reopen it from DBX".to_string())?;
+        // Read-only sudo is a per-connection opt-in and only the workbench
+        // entry can present the user's confirmation. Everything else keeps
+        // the historical hard rejection.
+        if sudo && session.read_only {
+            if !read_only_sudo_confirmed {
+                return Err(
+                    "Sudo execution is disabled by the read-only connection setting".to_string(),
+                );
+            }
+            if !connection.allow_read_only_sudo {
+                return Err(
+                    "Sudo on read-only connections is disabled for this connection".to_string(),
+                );
+            }
+        }
         if sudo && !connection.sudo_enabled() {
             return Err("Quick Sudo is disabled for this connection".to_string());
         }

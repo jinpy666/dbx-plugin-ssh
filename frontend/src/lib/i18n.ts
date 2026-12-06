@@ -46,6 +46,9 @@ export const messages = {
     // 工作台标签标题取自 iframe document.title（见 App.vue 对 locale 的 watch），
     // 插件名与 manifest localizations.name 保持一致。
     pluginName: "Terminal",
+    readOnlySudo: {
+      confirm: "Read-only connection: allow this sudo command?\n\n{command}\n\nOnly this prompt gets the stored credential; the connection stays read-only.",
+    },
     dividerResizeHint: "Drag or use the ←/→ arrow keys to resize",
     dividerResizeHintHeight: "Drag or use the ↑/↓ arrow keys to resize the height",
     showPassword: "Show password",
@@ -755,6 +758,9 @@ export const messages = {
       network: "Red",
     },
     pluginName: "Terminal",
+    readOnlySudo: {
+      confirm: "Conexión de solo lectura: ¿permitir este comando sudo?\n\n{command}\n\nSolo esta pregunta recibe la credencial guardada; la conexión sigue siendo de solo lectura.",
+    },
     dividerResizeHint: "Arrastra o usa las flechas ←/→ para ajustar el ancho",
     dividerResizeHintHeight: "Arrastra o usa las flechas ↑/↓ para ajustar la altura",
     showPassword: "Mostrar contraseña",
@@ -1455,6 +1461,9 @@ export const messages = {
       network: "Rete",
     },
     pluginName: "Terminal",
+    readOnlySudo: {
+      confirm: "Connessione di sola lettura: consentire questo comando sudo?\n\n{command}\n\nSolo questa richiesta riceve la credenziale salvata; la connessione resta di sola lettura.",
+    },
     dividerResizeHint: "Trascina o usa le frecce ←/→ per regolare la larghezza",
     dividerResizeHintHeight: "Trascina o usa le frecce ↑/↓ per regolare l'altezza",
     showPassword: "Mostra password",
@@ -2155,6 +2164,9 @@ export const messages = {
       network: "ネットワーク",
     },
     pluginName: "Terminal",
+    readOnlySudo: {
+      confirm: "読み取り専用接続: この sudo コマンドを許可しますか？\n\n{command}\n\nこのプロンプトにのみ保存済みの資格情報を送信します。接続は読み取り専用のままです。",
+    },
     dividerResizeHint: "ドラッグまたは ←/→ キーで幅を調整",
     dividerResizeHintHeight: "ドラッグまたは ↑/↓ キーで高さを調整",
     showPassword: "パスワードを表示",
@@ -2855,6 +2867,9 @@ export const messages = {
       network: "Rede",
     },
     pluginName: "Terminal",
+    readOnlySudo: {
+      confirm: "Conexão somente leitura: permitir este comando sudo?\n\n{command}\n\nSomente este prompt recebe a credencial salva; a conexão continua somente leitura.",
+    },
     dividerResizeHint: "Arraste ou use as setas ←/→ para ajustar a largura",
     dividerResizeHintHeight: "Arraste ou use as setas ↑/↓ para ajustar a altura",
     showPassword: "Mostrar senha",
@@ -3555,6 +3570,9 @@ export const messages = {
       network: "网络",
     },
     pluginName: "终端",
+    readOnlySudo: {
+      confirm: "只读连接：允许执行以下 sudo 命令？\n\n{command}\n\n确认后仅本次提示会收到 sudo 凭据，连接仍保持只读。",
+    },
     dividerResizeHint: "拖动或按 ←/→ 方向键调整宽度",
     dividerResizeHintHeight: "拖动或按 ↑/↓ 方向键调整高度",
     showPassword: "显示密码",
@@ -4264,6 +4282,9 @@ export const messages = {
       network: "網路",
     },
     pluginName: "終端",
+    readOnlySudo: {
+      confirm: "唯讀連線：允許執行以下 sudo 命令？\n\n{command}\n\n確認後僅本次提示會收到 sudo 憑證，連線仍保持唯讀。",
+    },
     dividerResizeHint: "拖動或按 ←/→ 方向鍵調整寬度",
     dividerResizeHintHeight: "拖動或按 ↑/↓ 方向鍵調整高度",
     showPassword: "顯示密碼",

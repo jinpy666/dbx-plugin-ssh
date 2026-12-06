@@ -153,3 +153,45 @@ describe("usePluginEvents session lifecycle isolation (issue #193a)", () => {
     expect(markLocalExited).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("read-only sudo approval events", () => {
+  it("shows the dialog for the owning session and refuses sibling sessions", () => {
+    const requestReadOnlySudoApproval = vi.fn();
+    const invoke = vi.fn().mockResolvedValue({ success: true, matched: true });
+    // 本 spec 跑在 node 环境：显式提供 workbench 的 window.dbxPlugin 桥。
+    vi.stubGlobal("window", { dbxPlugin: { invoke } });
+    const { handlePluginEvent } = buildHarness({ requestReadOnlySudoApproval });
+
+    handlePluginEvent(
+      backendEvent("ssh/auto-sudo/approval-required", {
+        sessionId: "session-A",
+        requestId: "req-1",
+        kind: "password",
+        command: "sudo systemctl restart nginx",
+      }),
+    );
+    expect(requestReadOnlySudoApproval).toHaveBeenCalledWith({
+      sessionId: "session-A",
+      requestId: "req-1",
+      kind: "password",
+      command: "sudo systemctl restart nginx",
+    });
+
+    // 另一个 tab 的提示：本工作台显示不了，直接拒绝，别让 sidecar 干等。
+    handlePluginEvent(
+      backendEvent("ssh/auto-sudo/approval-required", {
+        sessionId: "session-B",
+        requestId: "req-2",
+        kind: "otp",
+        command: "sudo -v",
+      }),
+    );
+    expect(requestReadOnlySudoApproval).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("ssh/auto-sudo/decide", {
+      sessionId: "session-B",
+      requestId: "req-2",
+      approved: false,
+    });
+    vi.unstubAllGlobals();
+  });
+});

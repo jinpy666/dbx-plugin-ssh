@@ -8451,10 +8451,38 @@ const {
   probeLocalCapabilities, saveHostFile,
   closeMetrics: () => closeMetrics(),
 });
+// 只读连接上的 Quick Sudo：sidecar 检测到 sudo 提示但不会自动应答，先让
+// 用户看到即将执行的命令原文，确认后经 `ssh/auto-sudo/decide` 放行本次凭据。
+// 未确认/关闭弹窗一律按拒绝处理；非当前会话的请求直接拒绝，避免阻塞对方 tab。
+async function handleReadOnlySudoApproval(request: {
+  sessionId: string;
+  requestId: string;
+  kind: string;
+  command: string;
+}): Promise<void> {
+  const decide = (approved: boolean) =>
+    window.dbxPlugin
+      .invoke("ssh/auto-sudo/decide", {
+        sessionId: request.sessionId,
+        requestId: request.requestId,
+        approved,
+      })
+      .catch(() => undefined);
+  if (request.sessionId !== session.value?.sessionId) {
+    void decide(false);
+    return;
+  }
+  const accepted = await confirmDialog(
+    t("readOnlySudo.confirm", { command: request.command || "sudo" }),
+  );
+  void decide(accepted);
+}
+
 // 后端事件分派：收口在 composables/usePluginEvents（30 个 method 分支整体
 // 平移，method 键互斥、命中即 return，与原 if 链语义一致）。
 const { handlePluginEvent } = usePluginEvents({
   t, session, terminalState, showError, showNotice,
+  requestReadOnlySudoApproval: handleReadOnlySudoApproval,
   terminalDiag, batchBarSourceId, applyRemoteBatchBarState,
   hostKeyPrompt, rdpCertPrompt, rdpCertRemember, connectLog,
   scheduleSessionReconnect, cancelSessionReconnect,

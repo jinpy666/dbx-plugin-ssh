@@ -59,8 +59,9 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `ssh/terminal/directoryTracking` | 目录跟踪开关（保留兼容）：`{sessionId, enabled}`。钩子自「不再拆除」起对会话全生命周期生效，`enabled:false` 为纯前端语义（只停 SFTP 导航跟随），不改变远端状态 |
 | `ssh/terminal/replay` | 从指定序号补发终端输出 |
 | `ssh/host-key/resolve` | 处理工作台内的主机密钥确认 |
-| `ssh/exec` | 在会话连接上执行远程命令，可选 Quick Sudo 提权 |
+| `ssh/exec` | 在会话连接上执行远程命令，可选 Quick Sudo 提权；只读连接仅在连接开启 `allow_read_only_sudo` 且调用方携带 `readOnlySudoConfirmed: true` 时放行 sudo |
 | `ssh/exec/cancel` | 中止进行中的远程命令（按 `execId`） |
+| `ssh/auto-sudo/decide` | 只读连接 Quick Sudo 二次确认：`{sessionId, requestId, approved}`。`requestId` 来自 `ssh/auto-sudo/approval-required` 事件，单次有效；过期/不匹配的请求返回 `matched: false` 且不注入凭据 |
 | `task/validate`、`task/execute`、`task/start`、`task/stop`、`task/status` | Scheduler Task Provider（`io.dbx.ssh.tasks`，冻结契约固定 RPC 面，调用方是宿主 Scheduler，详见「Scheduler Task Provider（task/\* 固定 RPC）」节） |
 | `completion/execute` | FIG 补全引擎的 generator 命令执行（local / ssh 双 target、超时竞速、输出上限、只读拒绝，见「completion/execute（补全 generator 执行）」节） |
 | `ssh/forward/interfaces` | 本机网卡地址探测（供端口映射面板的监听地址选择器）：无参 → `{interfaces: [{name, addr, isLoopback}]}`，回环优先、v4 先于 v6、按 IP 去重；探测失败返回空数组（选择器隐藏，手输不受影响）。`if-addrs`（getifaddrs）实现，无会话依赖 |
@@ -325,7 +326,7 @@ sidecar 方法提供）。
 
 ## Quick Sudo 远程执行
 
-`ssh/exec` 参数为 `sessionId`、`command`、`sudo`（可选，默认 false）、`timeoutSecs`（可选，5–300 秒）、`execId`（可选，用于取消），返回 `output` 与 `exitCode`；`ssh/exec/cancel` 携带 `execId` 中止执行中的命令并返回取消错误。命令通道（sudo 与非 sudo）会先注入连接的 `set_env` 条目（见「会话环境与会话命令」），注入失败即报错。
+`ssh/exec` 参数为 `sessionId`、`command`、`sudo`（可选，默认 false）、`timeoutSecs`（可选，5–300 秒）、`execId`（可选，用于取消）、`readOnlySudoConfirmed`（可选，默认 false；仅工作台入口用于只读连接上已由用户确认的 sudo），返回 `output` 与 `exitCode`；`ssh/exec/cancel` 携带 `execId` 中止执行中的命令并返回取消错误。命令通道（sudo 与非 sudo）会先注入连接的 `set_env` 条目（见「会话环境与会话命令」），注入失败即报错。
 
 Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 
@@ -334,7 +335,7 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 - TOTP 密钥来自 `connection_secrets.totp_secret`，支持 `otpauth://totp/…` URI、base32 密钥或 4–10 位静态码；按 RFC 6238（SHA1/SHA256/SHA512，6–8 位）现场计算验证码。多个密钥按行/分号分隔，轮换选择规则：未被提交过（含仍在重放窗口内）的验证码优先、剩余有效期 ≥5s 者优先、最久未被选中的密钥优先（选择历史进程内保留 24h，跨 TOTP 窗口继续 A→B→C 轮换，不会每到新窗口就回到第一条）、剩余有效时长最长者优先，配置顺序兜底。**同一验证码在提交后的重放窗口（自身有效窗 + ±1 步长）内不会被再次注入**——服务器普遍接受相邻窗口验证码，重复提交必然失败；选择阶段就会跳过仍处于重放窗口内的码并落到下一条可用密钥，真正无码可用时不再重放旧码，并在编排日志标注 `otp auto-answer deferred/skipped`。**exec 车道（`ssh/exec{sudo}` 与 SFTP sudo 文件操作）遇到被重放保护挡住的 OTP 提示时不会把提示晾到超时**：等待到下一个 TOTP 窗口边界（+1s）后用新码补答，必要时把该次 exec 的截止时间顺延一个窗口（至多一次，宽限 `OTP_DEFER_GRACE`=70s）；下一窗口仍超出宽限（静态码无法轮转、密钥与主机不匹配等）则立即失败并说明原因。使用/防重放/轮换历史三本台账驻留 **sidecar 进程全局**（按 **目标作用域** `user@host:port` + 密钥 SHA-256 指纹 + 窗口 + 验证码键控，只存指纹不存密钥；轮换历史只记 `作用域|指纹 -> 最后选中时刻`，24h 后清理），跨 exec 调用、跨终端会话共享——MCP `ssh_exec_sudo` 每次调用独立解析编排实例，轮换状态依然连续；作用域隔离使共用同一密钥的多个连接互不吞码（A 机烧掉的码在 B 机仍可提交）；静态码的 usage 记账不随 `now+窗口` 漂移（键控不含时间戳）。sidecar 重启即清零。
 - `external_config.sudo_source` 选择凭据来源：`custom` 本连接凭据（默认）、`global` 全局 Quick Sudo 配置（`sudo_profile` 按名称或 id 引用，未解析到时回落工作台绑定，再退化为本连接凭据，连接不失败）、`off` 停用；旧连接缺省时按 `quick_sudo` 布尔映射（true→`custom`、false→`off`）。`sudo_use_pty` 可为需要 TTY 的 PAM 栈请求 PTY（默认关闭，此时提示走 stderr；`global` 模式下配置自带的 PTY 偏好优先）。注意 sudo 的时间戳按 tty（无 tty 时按父进程）记账，**跨 exec 通道不共享**：每个 SFTP sudo 文件操作都会重新认证一次，这也是 exec 车道需要下一窗口补答的原因。
 - 检测到 `sorry, try again` 等认证失败标记立即报错；认证应答最多三轮。sudo 执行成功后按连接启动 `sudo -nv` 保活循环：每 4 分钟（`SUDO_KEEPALIVE_INTERVAL`）校验/续期时间戳，连续 2 次（`SUDO_KEEPALIVE_MAX_FAILURES`）校验失败自动停止（时间戳已失效，下次 sudo 执行会重新注册）；同一连接只保留一个循环，连接断开或会话清理时确定性中止。
-- 只读连接拒绝 sudo 执行；密码与 TOTP 密钥仅停留在 sidecar 内存中，不下发工作台。
+- 只读连接默认拒绝 sudo 执行。连接显式开启 `allow_read_only_sudo` 后，仅工作台 `ssh/exec` 携带 `readOnlySudoConfirmed: true`（前端已展示命令并由用户确认）时放行；SFTP sudo、Docker、extract 与其它内部 sudo 车道仍走 `exec` 的硬拒绝，不受该开关影响。密码与 TOTP 密钥仅停留在 sidecar 内存中，不下发工作台。
 
 ## 登录期 2FA（keyboard-interactive）
 
@@ -358,7 +359,9 @@ Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 - **裸 `Password:` 提示只在 sudo 上下文内应答**：`[sudo] password for …` 自报家门，见到即可应答。裸 `Password: ` / `Passphrase: ` / `密码：` 与 `docker login`、`podman login`、`gh auth login`、`mysql -p`、`psql`、`ssh-add`、`gpg`、`passwd` 等**所有交互式密码程序**逐字符相同，单看文本无法区分，因此判据是**「操作者刚提交的那条命令行是不是 sudo 调用」**——这是通用规则，不是工具名单：任何新增或不常见的密码程序都自动落在「不自动应答」一侧，无需登记。判定先按 shell 语义切分 `;`/`&`/`|`/`&&`/`||`/换行/子 shell，再跳过 `NAME=value` 赋值与 `command`/`nohup`/`env`/`nice`/`timeout`/`setsid`/`stdbuf` 等包装器（含其自身参数）取其命令词，并递归展开 `sh -c '…'`（含 `-lc` 合并短选项）、`$(…)` 与反引号；`/usr/bin/sudo` 全路径与 `"sudo"` 引号形式同样识别。上下文在应答该提示或回到 shell 提示符后立即失效（一次性），避免 `sudo -v && docker login` 残留武装。`remote_command` 连接的会话没有键入行，改由该配置本身是否含 sudo 决定。若某个真正的 sudo 提示未被识别（例如命令经方向键改写过），sidecar 日志会记一条 `bare password prompt left to the running program`，此时为该连接配置 `password_prompt_hint` 即可。
 - 通用提示仅在配置自定义提示词时应答，避免误答其他交互程序（保守策略）。
 - **并发同靶排队**：批量发送把 sudo 命令写入同一 host:port 的多个会话时，各会话的 OTP 提示几乎同时出现，而当前窗口唯一的码已被先到的会话提交、重放保护拒绝重复注入——后到的提示不再永远搁置，而是推迟到下一个 TOTP 窗口边界（+1s）由终端读循环（250ms tick）自动补答新窗口的码（静态恢复码不变，不推迟）；期间检测到 shell 提示符即照常复位。
-- 检测到 shell 提示符（行尾 `$` / `#`）即重置状态机。`sudo_source=off`（旧 `quick_sudo=false` 同义）或只读连接时整体停用；每次自动应答（含推迟补答）发出 `ssh/auto-sudo` 事件（`kind` 为 `password` / `otp`）供宿主审计。
+- 检测到 shell 提示符（行尾 `$` / `#`）即重置状态机。`sudo_source=off`（旧 `quick_sudo=false` 同义）时整体停用；只读连接默认也整体停用。
+- **只读连接逐条确认（`allow_read_only_sudo`，默认关闭）**：连接表单显式开启后，只读会话的 watcher 进入审批模式——检测到归属 sudo 的密码/2FA 提示时**不写凭据**，先发 `ssh/auto-sudo/approval-required` 事件 `{sessionId, requestId, kind: "password"|"otp", command}`（`command` 为操作者刚提交的命令行，去控制字符并截断 400 字符；`remote_command` 会话取该配置）。工作台弹出确认框展示命令原文，用户确认后调用 `ssh/auto-sudo/decide {sessionId, requestId, approved}`；sidecar 在决策时重新取密码/当前 TOTP 窗口的码并注入，随后照常发 `ssh/auto-sudo` 审计事件。拒绝、请求过期、回到 shell 提示符、用户自行键入、会话关闭都会作废该请求，远端提示保持原样留给手工输入。裸 `Password:` 仍要求 sudo 上下文；只读连接上通用自定义提示词不自动应答，只有可证明属于 sudo 的提示才进入确认。`disable_auto_input` 优先于本开关。
+- 每次自动应答（含推迟补答与只读确认后的注入）发出 `ssh/auto-sudo` 事件（`kind` 为 `password` / `otp`）供宿主审计。
 
 ## 自动交互触发器（Expect）与外部密码管理器
 

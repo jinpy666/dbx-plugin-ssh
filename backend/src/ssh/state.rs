@@ -29,6 +29,12 @@ pub(super) struct SessionEntry {
     /// opened, or the Quick Sudo toggle, must apply without reconnecting);
     /// the read loop re-locks it on every output chunk.
     pub(super) auto_sudo: Arc<Mutex<Option<exec::TerminalAutoSudo>>>,
+    /// Read-only sudo approval currently waiting for the workbench. Inserted
+    /// by the read loop on `AutoSudoObservation::ApprovalRequired`; the
+    /// decision RPC removes it (matching by request id) and queues a
+    /// `TerminalCommand::AutoSudoDecision`. The read loop also clears it when
+    /// the prompt disappears (shell prompt, user typing, session close).
+    pub(super) auto_sudo_approval: Arc<Mutex<Option<PendingAutoSudoApproval>>>,
     /// Expect-style trigger engine (tssh parity). Attached when the
     /// connection carries a `triggers` configuration; the read loop feeds it
     /// BEFORE the auto-sudo watcher (contract D1: a chunk answered by one of
@@ -54,6 +60,13 @@ pub(super) struct SessionEntry {
     /// un-approved command cannot be raced by a second one. `Arc`-wrapped so
     /// a run can hold an owned guard across awaits.
     pub(super) agent_exec_lock: Arc<AsyncMutex<()>>,
+}
+
+/// One open read-only sudo confirmation. Request ids are single-use: a stale
+/// approve click from a dismissed/different prompt must never answer a newer
+/// one.
+pub(super) struct PendingAutoSudoApproval {
+    pub(super) request_id: String,
 }
 
 pub(super) struct UploadState {

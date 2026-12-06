@@ -3962,6 +3962,7 @@ fn stored_connection_from_arguments(arguments: &Value) -> Result<StoredConnectio
         terminal_keepalive_secs: 0,
         disable_auto_input: false,
         read_only: false,
+        allow_read_only_sudo: false,
         sudo_password: arguments
             .get("sudoPassword")
             .and_then(Value::as_str)

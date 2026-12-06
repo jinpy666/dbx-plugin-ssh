@@ -424,8 +424,11 @@ impl SshRuntime {
             .unwrap_or_else(|poison| poison.into_inner())
             .useful();
         // #108：禁用自动键入的连接不挂终端自动应答（不向 PTY 键入 sudo 凭据）。
+        // 只读连接仅在显式开启 allow_read_only_sudo 时挂载，且 watcher 进入
+        // 逐条审批模式——密码不会在没有工作台确认的情况下写进 PTY。
+        let read_only_approval = connection.read_only && connection.allow_read_only_sudo;
         let attach = connection.sudo_enabled()
-            && !connection.read_only
+            && (!connection.read_only || connection.allow_read_only_sudo)
             && !connection.disable_auto_input
             && useful;
         let mut watcher = entry
@@ -434,23 +437,30 @@ impl SshRuntime {
             .unwrap_or_else(|poison| poison.into_inner());
         if attach && watcher.is_none() {
             let mut auto = exec::TerminalAutoSudo::new(entry.orchestration.clone());
+            auto.set_read_only_approval(read_only_approval);
             // A connection whose `remote_command` runs sudo replaces the shell,
             // so no typed line ever reaches the watcher: seed the context from
             // the configuration or the bare `Password:` prompt goes unanswered.
             auto.seed_sudo_context(exec::remote_command_invokes_sudo(
                 &connection.remote_command,
             ));
+            auto.set_display_command(&connection.remote_command);
             *watcher = Some(auto);
         } else if !attach && watcher.is_some() {
             // Disarm transitions are logged so "why didn't the terminal
             // auto-answer" is diagnosable from the sidecar log alone.
             eprintln!(
-                "[ssh] terminal auto-sudo disarmed: sudoSource={}, readOnly={}, credentials configured={}",
+                "[ssh] terminal auto-sudo disarmed: sudoSource={}, readOnly={}, allowReadOnlySudo={}, credentials configured={}",
                 connection.sudo_source.name(),
                 connection.read_only,
+                connection.allow_read_only_sudo,
                 useful,
             );
             *watcher = None;
+        } else if let Some(auto) = watcher.as_mut() {
+            // Runtime settings updates can flip read-only/allow_read_only_sudo
+            // without a reconnect; keep the live watcher's policy in sync.
+            auto.set_read_only_approval(read_only_approval);
         }
     }
 

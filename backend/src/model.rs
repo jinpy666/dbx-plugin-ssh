@@ -218,6 +218,12 @@ pub struct StoredConnection {
     /// authentication (including keyboard-interactive MFA) is unaffected.
     pub disable_auto_input: bool,
     pub read_only: bool,
+    /// Read-only connections keep Quick Sudo off unless this per-connection
+    /// switch is on. When on, a sudo prompt typed in the terminal (or an
+    /// explicit workbench `ssh/exec`) is answered only after the workbench
+    /// shows the command and the user confirms it. Every other write gate
+    /// (SFTP, Docker, internal sudo paths) stays closed.
+    pub allow_read_only_sudo: bool,
     /// Quick Sudo orchestration: sudo password override, TOTP secret, and
     /// prompt hints. Secrets come from `connection_secrets`, tuning from
     /// `external_config`. `sudo_source` selects the credential source and
@@ -397,6 +403,7 @@ impl JumpHost {
             terminal_keepalive_secs: 0,
             disable_auto_input: false,
             read_only: false,
+            allow_read_only_sudo: false,
             sudo_password: String::new(),
             totp_secret: self.totp_secret.clone(),
             sudo_source: SudoSource::Custom,
@@ -696,6 +703,12 @@ impl StoredConnection {
                     .get("read_only")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+            // 只读连接默认禁用 Quick Sudo；显式开启后仍要求每条 sudo 命令
+            // 在工作台二次确认（见 sync_auto_sudo / exec_inner）。
+            allow_read_only_sudo: external_config
+                .and_then(|config| config.get("allow_read_only_sudo"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             triggers_enabled,
             sudo_password,
             totp_secret,
@@ -1273,6 +1286,42 @@ mod tests {
     }
 
     #[test]
+    fn allow_read_only_sudo_is_opt_in() {
+        let read_only = StoredConnection::from_lifecycle_params(&serde_json::json!({
+            "connection": {
+                "id": "ro",
+                "host": "example.com",
+                "port": 22,
+                "username": "user",
+                "password": "secret",
+                "external_config": { "read_only": true }
+            }
+        }))
+        .unwrap();
+        assert!(read_only.read_only);
+        assert!(
+            !read_only.allow_read_only_sudo,
+            "read-only sudo must default to off"
+        );
+
+        let opted_in = StoredConnection::from_lifecycle_params(&serde_json::json!({
+            "connection": {
+                "id": "ro-sudo",
+                "host": "example.com",
+                "port": 22,
+                "username": "user",
+                "password": "secret",
+                "external_config": {
+                    "read_only": true,
+                    "allow_read_only_sudo": true
+                }
+            }
+        }))
+        .unwrap();
+        assert!(opted_in.read_only && opted_in.allow_read_only_sudo);
+    }
+
+    #[test]
     fn manifest_connection_fields_stay_in_sync_with_parsing() {
         // 契约：manifest.json 的 connection-provider 字段与 from_lifecycle_params
         // 的解析覆盖互为镜像——manifest 加字段而解析不消费（或反向）都会漂移，
@@ -1316,6 +1365,7 @@ mod tests {
             "password_prompt_hint",
             "advanced_options",
             "read_only",
+            "allow_read_only_sudo",
             "connect_timeout_secs",
             "keepalive_interval_secs",
             "terminal_keepalive_secs",
@@ -3250,6 +3300,7 @@ mod manifest_contract_tests {
             "sudo_use_pty",
             "sudo_whitelist",
             "read_only",
+            "allow_read_only_sudo",
             "auth_flow_mode",
             "password_prompt_hint",
             "totp_prompt_hint",

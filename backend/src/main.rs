@@ -655,6 +655,14 @@ impl Plugin {
                 let sudo = params.get("sudo").and_then(Value::as_bool).unwrap_or(false);
                 let timeout_secs = params.get("timeoutSecs").and_then(Value::as_u64);
                 let exec_id = params.get("execId").and_then(Value::as_str);
+                // Read-only workbench exec: the confirmation itself happens
+                // in the workbench (dialog shows the command); the sidecar
+                // still requires the connection opt-in. Internal sudo lanes
+                // never set this flag.
+                let read_only_sudo_confirmed = params
+                    .get("readOnlySudoConfirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 // Connection-level sudoers-style allowlist (mirrors the MCP
                 // gate); structured sudo_fs ops stay exempt. With the gate on
                 // the rebuild — not the raw text — is what executes.
@@ -664,18 +672,29 @@ impl Plugin {
                 } else {
                     command.to_string()
                 };
-                self.runtime.block_on(self.ssh.exec(
+                self.runtime.block_on(self.ssh.exec_workbench(
                     session_id,
                     exec_id,
                     &command,
                     sudo,
                     timeout_secs,
+                    read_only_sudo_confirmed,
                 ))
             }
             "ssh/exec/cancel" => {
                 let exec_id = required_string(&params, "execId")?;
                 self.ssh.cancel_exec(exec_id)?;
                 Ok(json!({ "success": true }))
+            }
+            "ssh/auto-sudo/decide" => {
+                let session_id = required_string(&params, "sessionId")?;
+                let request_id = required_string(&params, "requestId")?;
+                let approved = params
+                    .get("approved")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.runtime
+                    .block_on(self.ssh.decide_auto_sudo(session_id, request_id, approved))
             }
             // FIG 补全引擎 generator 执行（wave-1 lane B）：反序列化 →
             // 安全校验/收紧 → 按 target 分派（local 短子进程 / ssh 复用

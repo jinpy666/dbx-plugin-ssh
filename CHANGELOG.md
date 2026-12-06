@@ -4,6 +4,13 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [Unreleased]
+
+### 新功能与增强
+
+- **只读连接上的 Quick Sudo 逐条确认**：只读连接新增连接级开关「只读连接允许 sudo」（`allow_read_only_sudo`，默认关闭）。开启后，在终端输入 sudo 命令时不再直接失效：sidecar 先通过 `ssh/auto-sudo/approval-required` 事件把即将执行的命令原文交给工作台，用户确认后才注入本次 sudo 密码或 TOTP，并照常发 `ssh/auto-sudo` 审计事件；拒绝、回到 shell 提示符或手动键入都会作废该请求。裸 `Password:` 仍需 sudo 上下文，通用自定义提示词在只读连接上不自动应答。SFTP、Docker、extract 与内部 sudo 写入仍保持只读拒绝；工作台 `ssh/exec` 仅在携带用户确认标记时放行。
+  **Per-command confirmation for Quick Sudo on read-only connections.** Read-only connections gain an opt-in "Allow sudo on read-only connections" switch (`allow_read_only_sudo`, default off). When on, a sudo command typed in the terminal no longer fails outright: the sidecar emits `ssh/auto-sudo/approval-required` with the exact command, and only injects the sudo password or TOTP after the workbench confirms, still emitting the `ssh/auto-sudo` audit event. Denial, a returned shell prompt, or manual typing cancels the request. Bare `Password:` prompts still require sudo context, and generic custom hints are not auto-answered on read-only connections. SFTP, Docker, extract, and internal sudo writes remain blocked; workbench `ssh/exec` only passes with the explicit confirmation flag.
+
 ## [0.7.19-beta.5] — 2026-12-05
 
 ### 优化与修复

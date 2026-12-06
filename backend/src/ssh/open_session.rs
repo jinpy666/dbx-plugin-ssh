@@ -220,6 +220,7 @@ impl SshRuntime {
             transport_lease,
             orchestration: orchestration.clone(),
             auto_sudo: Arc::new(Mutex::new(None)),
+            auto_sudo_approval: Arc::new(Mutex::new(None)),
             triggers: Arc::new(Mutex::new(None)),
             terminal_tx,
             replay: replay.clone(),
@@ -513,10 +514,22 @@ impl SshRuntime {
                             // writing: it needs the submitted command line to tell
                             // sudo's bare `Password:` prompt from `docker login`'s
                             // identical one. Lock released before the await.
+                            let mut approval_cancelled = false;
                             if let Ok(mut slot) = entry.auto_sudo.lock() {
                                 if let Some(auto) = slot.as_mut() {
                                     auto.note_input(&data);
+                                    approval_cancelled = !auto.is_approval_pending();
                                 }
+                            }
+                            if approval_cancelled {
+                                // Typing means the operator took the prompt over
+                                // manually; drop the dialog request so a late
+                                // approve cannot inject credentials.
+                                let _ = entry
+                                    .auto_sudo_approval
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .take();
                             }
                             if channel.data(&data[..]).await.is_err() { break; }
                         }
@@ -631,6 +644,50 @@ impl SshRuntime {
                                 }
                             }
                         }
+                        Some(TerminalCommand::AutoSudoDecision { request_id, approved }) => {
+                            // Only the request still on screen may be answered:
+                            // a late click from a dismissed prompt is ignored.
+                            let matched = {
+                                let mut slot = entry
+                                    .auto_sudo_approval
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                if slot.as_ref().is_some_and(|pending| pending.request_id == request_id) {
+                                    slot.take().is_some()
+                                } else {
+                                    false
+                                }
+                            };
+                            if matched {
+                                let answer = if approved {
+                                    entry
+                                        .auto_sudo
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner())
+                                        .as_mut()
+                                        .and_then(|auto| auto.take_approved_answer())
+                                } else {
+                                    if let Some(auto) = entry
+                                        .auto_sudo
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner())
+                                        .as_mut()
+                                    {
+                                        auto.deny_approval();
+                                    }
+                                    None
+                                };
+                                if let Some((kind, answer)) = answer {
+                                    let mut payload = answer.into_bytes();
+                                    payload.push(b'\r');
+                                    if channel.data(&payload[..]).await.is_err() { break; }
+                                    let _ = emitter.event("ssh/auto-sudo", json!({
+                                        "sessionId": task_id,
+                                        "kind": if kind == exec::AutoSudoKind::Totp { "otp" } else { "password" },
+                                    }));
+                                }
+                            }
+                        }
                         Some(TerminalCommand::Close { reason }) => {
                             disconnect_reason = reason;
                             let _ = channel.close().await;
@@ -706,13 +763,13 @@ impl SshRuntime {
                                     })
                                 })
                             };
-                            let auto_answer = if trigger_hit.is_none() {
+                            let auto_observation = if trigger_hit.is_none() {
                                 entry
                                     .auto_sudo
                                     .lock()
                                     .unwrap_or_else(|poison| poison.into_inner())
                                     .as_mut()
-                                    .and_then(|auto| auto.observe(&chunk_text))
+                                    .and_then(|auto| auto.observe_with_approval(&chunk_text))
                             } else {
                                 None
                             };
@@ -781,14 +838,51 @@ impl SshRuntime {
                                         }),
                                     );
                                 }
-                            } else if let Some((kind, answer)) = auto_answer {
-                                let mut payload = answer.into_bytes();
-                                payload.push(b'\r');
-                                if channel.data(&payload[..]).await.is_err() { break; }
-                                let _ = emitter.event("ssh/auto-sudo", json!({
-                                    "sessionId": task_id,
-                                    "kind": if kind == exec::AutoSudoKind::Totp { "otp" } else { "password" },
-                                }));
+                            } else if let Some(observation) = auto_observation {
+                                match observation {
+                                    exec::AutoSudoObservation::Answer(kind, answer) => {
+                                        let mut payload = answer.into_bytes();
+                                        payload.push(b'\r');
+                                        if channel.data(&payload[..]).await.is_err() { break; }
+                                        let _ = emitter.event("ssh/auto-sudo", json!({
+                                            "sessionId": task_id,
+                                            "kind": if kind == exec::AutoSudoKind::Totp { "otp" } else { "password" },
+                                        }));
+                                    }
+                                    exec::AutoSudoObservation::ApprovalRequired { kind, command } => {
+                                        // Read-only opt-in: nothing is written
+                                        // until the workbench confirms. The
+                                        // request id is single-use and only the
+                                        // RPC matching it can queue a decision.
+                                        let request_id = Uuid::new_v4().to_string();
+                                        *entry
+                                            .auto_sudo_approval
+                                            .lock()
+                                            .unwrap_or_else(|poison| poison.into_inner()) =
+                                            Some(PendingAutoSudoApproval {
+                                                request_id: request_id.clone(),
+                                            });
+                                        let _ = emitter.event(
+                                            "ssh/auto-sudo/approval-required",
+                                            json!({
+                                                "sessionId": task_id,
+                                                "requestId": request_id,
+                                                "kind": if kind == exec::AutoSudoKind::Totp { "otp" } else { "password" },
+                                                "command": command,
+                                            }),
+                                        );
+                                    }
+                                    exec::AutoSudoObservation::ApprovalCancelled => {
+                                        // The prompt disappeared (shell prompt
+                                        // returned); a dialog still open in the
+                                        // workbench can no longer match.
+                                        let _ = entry
+                                            .auto_sudo_approval
+                                            .lock()
+                                            .unwrap_or_else(|poison| poison.into_inner())
+                                            .take();
+                                    }
+                                }
                             }
                             // Agent terminal capture: feed the recorder
                             // installed by `exec_in_terminal` so the AI sees

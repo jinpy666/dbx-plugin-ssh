@@ -37,6 +37,13 @@ pub(super) enum TerminalCommand {
     InstallPromptHook {
         shell: RemoteShell,
     },
+    /// Workbench answer to a read-only sudo confirmation. The read loop has
+    /// the PTY sender, so the decision travels through the same FIFO queue as
+    /// keystrokes and is applied without blocking the read loop.
+    AutoSudoDecision {
+        request_id: String,
+        approved: bool,
+    },
     Close {
         reason: Option<&'static str>,
     },

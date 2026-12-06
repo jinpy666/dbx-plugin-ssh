@@ -28,8 +28,10 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // join_all 并发助手与相关单测整体删除（能力留在工作台 RPC `ssh/multi-exec`）；
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
     // +1：#108 StoredConnection 新增 disable_auto_input 字段，MCP 构造字面量补 false。
-    ("mcp.rs", 8921),
-    ("exec.rs", 4843),
+    // +1：只读连接 Quick Sudo 的 allow_read_only_sudo 字段（MCP 构造字面量补 false）。
+    ("mcp.rs", 8922),
+    // +363：只读连接 Quick Sudo 逐条确认——审批态机/拒绝抑制/事件/单测。
+    ("exec.rs", 5208),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -43,11 +45,13 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("connection_import.rs", 4545),
     // +15：#108 disable_auto_input 连接字段（结构体/默认/解析/清单对账表）；
     // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
-    ("model.rs", 3575),
+    // +51：allow_read_only_sudo 字段/解析/清单对账/默认关闭用例。
+    ("model.rs", 3626),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
-    ("main.rs", 3415),
+    // +19：ssh/exec 只读确认参数与 ssh/auto-sudo/decide 决策入口。
+    ("main.rs", 3434),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),
@@ -69,7 +73,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("sudo_profiles.rs", 968),
     // +65：#108 会话打开自动键入的证据门——hook 四条隐式路径 + 显式目录跟随
     // 各接一道 ssh/hook_gate.rs 的判定，启动命令/保活/探测按连接开关跳过。
-    ("ssh/open_session.rs", 955),
+    // +94：终端读循环接入只读 sudo 审批（请求入队/决策消费/失效清理）。
+    ("ssh/open_session.rs", 1049),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),
     ("sudo_fs.rs", 853),

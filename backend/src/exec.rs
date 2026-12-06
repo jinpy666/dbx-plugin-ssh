@@ -2553,6 +2553,42 @@ pub enum AutoSudoKind {
     Totp,
 }
 
+/// One evaluated output chunk. Normal mode only yields `Answer`; read-only
+/// approval mode yields `ApprovalRequired` instead and writes nothing until
+/// the workbench confirms the displayed command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoSudoObservation {
+    Answer(AutoSudoKind, String),
+    ApprovalRequired {
+        kind: AutoSudoKind,
+        command: String,
+    },
+    /// A pending approval was invalidated by a returned shell prompt.
+    ApprovalCancelled,
+}
+
+/// Copy of a submitted command safe to put in a UI event: control characters
+/// (including newlines and terminal escapes) collapse to spaces, runs of
+/// whitespace collapse, and the result is bounded so a huge pasted line cannot
+/// bloat the event payload.
+fn sanitize_display_command(command: &str) -> String {
+    const MAX_CHARS: usize = 400;
+    let cleaned: String = command
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let mut text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > MAX_CHARS {
+        text = text.chars().take(MAX_CHARS).collect::<String>();
+        text.push('…');
+    }
+    if text.is_empty() {
+        "sudo".to_string()
+    } else {
+        text
+    }
+}
+
 /// In-terminal Quick Sudo, ported from tiny-rdm's detectAndHandleSudo and
 /// handleOrchestrationPrompt: watches PTY output and answers sudo password /
 /// 2FA prompts automatically while the user keeps typing normal commands.
@@ -2581,6 +2617,24 @@ pub struct TerminalAutoSudo {
     alt_screen: bool,
     /// Tail of an escape sequence split across chunk boundaries.
     escape_carry: String,
+    /// Read-only connections with the explicit per-connection opt-in: answer
+    /// only after the workbench confirms each command, never silently.
+    approval_mode: bool,
+    /// True between `ApprovalRequired` and the decision (or any invalidation).
+    /// Blocks duplicate prompts while the dialog is open.
+    approval_pending: bool,
+    /// Set when the operator starts typing over a prompt that had a dialog:
+    /// no new dialog may pop up until Enter (a new command) or the shell
+    /// prompt, or typing the password by hand would reopen it mid-keystroke.
+    approval_suppressed: bool,
+    /// Prompt kind captured for the pending approval, used to recompute the
+    /// answer at decision time (a TOTP code may have rolled while waiting).
+    approval_prompt: Option<PromptKind>,
+    /// The pending prompt was a bare `Password:` (one-shot sudo context).
+    approval_bare: bool,
+    /// The submitted command behind the current sudo context, shown in the
+    /// confirmation dialog. Sanitized and bounded when recorded.
+    last_sudo_command: String,
 }
 
 impl TerminalAutoSudo {
@@ -2596,7 +2650,107 @@ impl TerminalAutoSudo {
             otp_deferred_until: None,
             alt_screen: false,
             escape_carry: String::new(),
+            approval_mode: false,
+            approval_pending: false,
+            approval_suppressed: false,
+            approval_prompt: None,
+            approval_bare: false,
+            last_sudo_command: String::new(),
         }
+    }
+
+    /// Enables per-command confirmation for read-only connections. Switching
+    /// the mode invalidates any pending approval: it was captured under the
+    /// previous policy.
+    pub fn set_read_only_approval(&mut self, enabled: bool) {
+        if self.approval_mode != enabled {
+            self.approval_mode = enabled;
+            self.approval_suppressed = false;
+            self.cancel_approval();
+        }
+    }
+
+    /// Records the configured `remote_command` for the confirmation dialog;
+    /// sessions with a shell never need this (the typed line is captured).
+    pub fn set_display_command(&mut self, command: &str) {
+        if !command.trim().is_empty() {
+            self.last_sudo_command = sanitize_display_command(command);
+        }
+    }
+
+    pub fn is_approval_pending(&self) -> bool {
+        self.approval_pending
+    }
+
+    /// Drops a pending approval without answering the prompt. The frontend
+    /// treats a missing pending request as "no decision" and closes its dialog
+    /// on the next event; the remote prompt stays untouched for manual input.
+    pub fn cancel_approval(&mut self) {
+        self.approval_pending = false;
+        self.approval_prompt = None;
+        self.approval_bare = false;
+        // A deferred OTP belongs to the auto-answer policy. If approval mode
+        // took over (or the operator typed), it must not be injected later by
+        // the periodic retry without a fresh confirmation.
+        self.otp_deferred_kind = None;
+        self.otp_deferred_until = None;
+    }
+
+    /// The workbench refused (or could not answer) the pending prompt. Keep
+    /// the dialog closed on redraws until the operator submits a new line or
+    /// reaches a shell prompt.
+    pub fn deny_approval(&mut self) {
+        self.cancel_approval();
+        self.approval_suppressed = true;
+    }
+
+    /// Called after the workbench approved the pending command. Recomputes the
+    /// answer from the live auth state so a waiting TOTP window is not stale.
+    pub fn take_approved_answer(&mut self) -> Option<(AutoSudoKind, String)> {
+        if !self.approval_pending {
+            return None;
+        }
+        let Some(prompt) = self.approval_prompt.take() else {
+            self.approval_pending = false;
+            self.approval_bare = false;
+            return None;
+        };
+        let bare = std::mem::take(&mut self.approval_bare);
+        self.approval_pending = false;
+        let auth = self
+            .auth
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let (answer, _) = auth.answer_for_with_retry(prompt);
+        let Some(answer) = answer else {
+            // Confirmed but no credential is available (source turned off, no
+            // OTP code in this window): do not reopen the dialog on redraws.
+            self.approval_suppressed = true;
+            return None;
+        };
+        if matches!(prompt, PromptKind::Password | PromptKind::Combined) {
+            self.password_sent = true;
+        }
+        if prompt == PromptKind::Totp
+            || (prompt == PromptKind::Combined && auth.flow_mode().answers_merged_prompt_with_otp())
+        {
+            self.otp_sent = true;
+        }
+        self.sudo_pending = true;
+        if bare {
+            self.sudo_context = false;
+        }
+        let kind = if prompt == PromptKind::Totp {
+            AutoSudoKind::Totp
+        } else {
+            AutoSudoKind::Password
+        };
+        Some((kind, answer))
+    }
+
+    fn display_command(&self) -> String {
+        sanitize_display_command(&self.last_sudo_command)
     }
 
     /// Tracks `CSI ? <modes> h|l` transitions for the alternate screen buffer.
@@ -2678,6 +2832,16 @@ impl TerminalAutoSudo {
     /// real operator input reaches this: the watcher's own answers are written
     /// straight to the channel, never back through the input queue.
     pub fn note_input(&mut self, data: &[u8]) {
+        // Submitting a line or cancelling while a confirmation dialog is open
+        // means the operator took the prompt over manually; a later approval
+        // must not double-answer. Plain characters are not enough: the
+        // terminal keepalive injects space+backspace on its own schedule.
+        if self.approval_pending && data.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0x03)) {
+            self.cancel_approval();
+            // Keep the dialog from reopening on every echoed prompt redraw
+            // until a new command or shell prompt.
+            self.approval_suppressed = true;
+        }
         // Escape sequences (arrows, function keys) only move the cursor or
         // edit the line, so their effect cannot be reconstructed reliably —
         // drop them and keep the plain text. A line the user edited with the
@@ -2728,11 +2892,36 @@ impl TerminalAutoSudo {
             return;
         }
         self.sudo_context = submitted_command_uses_sudo(&line);
+        // A finished line is a fresh command: manual takeover no longer
+        // suppresses dialogs (a re-prompt after a wrong password may ask
+        // again).
+        self.approval_suppressed = false;
+        if self.sudo_context {
+            self.last_sudo_command = sanitize_display_command(&line);
+        }
     }
 
     /// Feeds one terminal output chunk and returns the answer to type back
-    /// (without the carriage return), if any prompt was answered.
+    /// (without the carriage return), if any prompt was answered. Test-only:
+    /// production goes through [`Self::observe_with_approval`] so read-only
+    /// sessions can hold the answer for confirmation.
+    #[cfg(test)]
     pub fn observe(&mut self, chunk: &str) -> Option<(AutoSudoKind, String)> {
+        match self.observe_inner(chunk) {
+            Some(AutoSudoObservation::Answer(kind, answer)) => Some((kind, answer)),
+            _ => None,
+        }
+    }
+
+    /// Read-loop entry point: same evaluation as [`Self::observe`], but a
+    /// read-only session in approval mode yields `ApprovalRequired` instead of
+    /// an answer. Callers that never confirm must keep using `observe` (its
+    /// approval results are intentionally invisible).
+    pub fn observe_with_approval(&mut self, chunk: &str) -> Option<AutoSudoObservation> {
+        self.observe_inner(chunk)
+    }
+
+    fn observe_inner(&mut self, chunk: &str) -> Option<AutoSudoObservation> {
         self.track_alternate_screen(chunk);
         if self.alt_screen {
             // A full-screen program is repainting the terminal: prompt-shaped
@@ -2758,6 +2947,17 @@ impl TerminalAutoSudo {
             // The submitted command has finished: whatever it asked for is
             // answered, and the next prompt belongs to a new program.
             self.sudo_context = false;
+            self.approval_suppressed = false;
+            if self.approval_pending {
+                self.cancel_approval();
+                return Some(AutoSudoObservation::ApprovalCancelled);
+            }
+            return None;
+        }
+        // One dialog per prompt: redraws of the same prompt must not open a
+        // second request, and manual takeover blocks re-arming until the
+        // operator submits a new command or reaches a shell prompt.
+        if self.approval_pending || self.approval_suppressed {
             return None;
         }
         let lower = normalized.to_lowercase();
@@ -2822,6 +3022,18 @@ impl TerminalAutoSudo {
                 );
                 return None;
             }
+            if self.approval_mode {
+                // Read-only opt-in: show the command and wait. State flags stay
+                // untouched until `take_approved_answer` so a denial leaves the
+                // prompt exactly as the remote printed it.
+                self.approval_pending = true;
+                self.approval_prompt = Some(PromptKind::Password);
+                self.approval_bare = matches!(password_shape, Some(PasswordPromptShape::Bare));
+                return Some(AutoSudoObservation::ApprovalRequired {
+                    kind: AutoSudoKind::Password,
+                    command: self.display_command(),
+                });
+            }
             self.sudo_pending = true;
             self.password_sent = true;
             // One-shot: the context was earned by the submitted command and is
@@ -2830,7 +3042,10 @@ impl TerminalAutoSudo {
             if matches!(password_shape, Some(PasswordPromptShape::Bare)) {
                 self.sudo_context = false;
             }
-            return Some((AutoSudoKind::Password, auth.password.clone()));
+            return Some(AutoSudoObservation::Answer(
+                AutoSudoKind::Password,
+                auth.password.clone(),
+            ));
         }
 
         // Generic prompts are only auto-answered when custom hints are
@@ -2854,6 +3069,27 @@ impl TerminalAutoSudo {
         if !can_respond_to_prompt(mode, kind, self.password_sent) {
             return None;
         }
+        if self.approval_mode {
+            // Only prompts that provably belong to the sudo command may wake
+            // the confirmation dialog; custom-hint answers for unrelated
+            // programs stay off on a read-only connection.
+            let sudo_origin = sudo_like_merged
+                || (kind == PromptKind::Totp && (self.sudo_pending || self.sudo_context));
+            if !sudo_origin {
+                return None;
+            }
+            self.approval_pending = true;
+            self.approval_prompt = Some(kind);
+            self.approval_bare = false;
+            return Some(AutoSudoObservation::ApprovalRequired {
+                kind: if kind == PromptKind::Totp {
+                    AutoSudoKind::Totp
+                } else {
+                    AutoSudoKind::Password
+                },
+                command: self.display_command(),
+            });
+        }
         let (answer, otp_retry_at) = auth.answer_for_with_retry(kind);
         let Some(answer) = answer else {
             // 码已在重放窗口内被同靶的其他会话提交：不注入、不晾死，
@@ -2875,7 +3111,7 @@ impl TerminalAutoSudo {
             self.otp_sent = true;
         }
         self.sudo_pending = true;
-        Some((auto_kind, answer))
+        Some(AutoSudoObservation::Answer(auto_kind, answer))
     }
 
     /// 重试被推迟的 OTP 应答；由终端读循环周期性调用（`now` 为调用方传入的
@@ -3698,6 +3934,135 @@ mod tests {
         assert_eq!(
             auto.observe("We trust you... [sudo] password for user:"),
             Some((AutoSudoKind::Password, "pw".to_string()))
+        );
+    }
+
+    #[test]
+    fn terminal_auto_sudo_read_only_waits_for_approval() {
+        let mut auto = TerminalAutoSudo::new(Arc::new(RwLock::new(terminal_auth())));
+        auto.set_read_only_approval(true);
+        auto.note_input(b"sudo systemctl restart nginx\r");
+        let observation = auto.observe_with_approval("[sudo] password for user: ");
+        match observation {
+            Some(AutoSudoObservation::ApprovalRequired { kind, command }) => {
+                assert_eq!(kind, AutoSudoKind::Password);
+                assert_eq!(command, "sudo systemctl restart nginx");
+            }
+            other => panic!("expected approval request, got {other:?}"),
+        }
+        // Nothing is written before the workbench confirms.
+        assert!(auto.is_approval_pending());
+        // The approval path recomputes the credential at decision time.
+        assert_eq!(
+            auto.take_approved_answer(),
+            Some((AutoSudoKind::Password, "pw".to_string()))
+        );
+        assert!(!auto.is_approval_pending());
+        assert_eq!(auto.take_approved_answer(), None);
+    }
+
+    #[test]
+    fn terminal_auto_sudo_read_only_denial_and_cancel_leave_prompt_alone() {
+        let mut auto = TerminalAutoSudo::new(Arc::new(RwLock::new(terminal_auth())));
+        auto.set_read_only_approval(true);
+        auto.note_input(b"sudo -i\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+        auto.cancel_approval();
+        assert_eq!(auto.take_approved_answer(), None);
+
+        // A returned shell prompt invalidates a pending request.
+        auto.note_input(b"sudo -i\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+        assert_eq!(
+            auto.observe_with_approval("user@host:~$ "),
+            Some(AutoSudoObservation::ApprovalCancelled)
+        );
+        assert!(!auto.is_approval_pending());
+
+        // Typing over the prompt takes it over; a late approval must not fire.
+        auto.note_input(b"sudo -i\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+        auto.note_input(b"\x03");
+        assert!(!auto.is_approval_pending());
+        assert_eq!(auto.take_approved_answer(), None);
+
+        // A workbench refusal keeps redraws from reopening the dialog until a
+        // new command line is submitted.
+        auto.note_input(b"sudo -i\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+        auto.deny_approval();
+        assert_eq!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            None
+        );
+        auto.note_input(b"sudo -i\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn terminal_auto_sudo_read_only_ignores_non_sudo_prompts() {
+        let mut auth = terminal_auth();
+        auth.password_prompt_hint = "password".into();
+        let mut auto = TerminalAutoSudo::new(Arc::new(RwLock::new(auth)));
+        auto.set_read_only_approval(true);
+        // Bare prompt without a submitted sudo command belongs to another
+        // program (docker login/passwd/ssh-add): no approval dialog.
+        assert_eq!(auto.observe_with_approval("Password: "), None);
+        // Custom-hint matches are equally not sudo on a read-only connection.
+        auto.note_input(b"docker login\r");
+        assert_eq!(auto.observe_with_approval("Password: "), None);
+        // The named sudo prompt still asks.
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn terminal_auto_sudo_read_only_requires_approval_for_otp() {
+        let _otp_ledger = otp_ledger_test_guard();
+        let mut auth = terminal_auth();
+        auth.totp_prompt_hint = "verification code".into();
+        let mut auto = TerminalAutoSudo::new(Arc::new(RwLock::new(auth)));
+        auto.set_read_only_approval(true);
+        auto.note_input(b"sudo -v\r");
+        assert!(matches!(
+            auto.observe_with_approval("[sudo] password for user: "),
+            Some(AutoSudoObservation::ApprovalRequired {
+                kind: AutoSudoKind::Password,
+                ..
+            })
+        ));
+        assert_eq!(
+            auto.take_approved_answer(),
+            Some((AutoSudoKind::Password, "pw".to_string()))
+        );
+        // The 2FA prompt that follows the approved password is confirmed again.
+        assert!(matches!(
+            auto.observe_with_approval("verification code: "),
+            Some(AutoSudoObservation::ApprovalRequired {
+                kind: AutoSudoKind::Totp,
+                ..
+            })
+        ));
+        assert_eq!(
+            auto.take_approved_answer(),
+            Some((AutoSudoKind::Totp, "654321".to_string()))
         );
     }
 

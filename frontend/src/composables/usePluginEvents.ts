@@ -38,6 +38,14 @@ export function usePluginEvents(options: {
   terminalState: Ref<string>;
   showError: (cause: unknown, target?: "terminal" | "sftp") => void;
   showNotice: (message: string) => void;
+  /** Read-only sudo confirmation: the workbench (dialog host owner) shows the
+   * command and replies through `ssh/auto-sudo/decide`. */
+  requestReadOnlySudoApproval?: (request: {
+    sessionId: string;
+    requestId: string;
+    kind: string;
+    command: string;
+  }) => void;
   // 连接生命周期域
   terminalDiag: { keys: number; sends: number; acks: number; errors: number; swallowed: number };
   batchBarSourceId: string;
@@ -90,6 +98,7 @@ export function usePluginEvents(options: {
     terminalState,
     showError,
     showNotice,
+    requestReadOnlySudoApproval,
     terminalDiag,
     batchBarSourceId,
     applyRemoteBatchBarState,
@@ -154,6 +163,35 @@ let vncClipboardLastReceived = "";
     // env（locale/theme）由 shared/frontend/hostThemeRuntime 的订阅分发；
     // 此处只做窄化排除，后端事件走下方 method 分派。
     if (event.type === "env") return;
+    if (event.method === "ssh/auto-sudo/approval-required") {
+      const params = event.params as {
+        sessionId?: string;
+        requestId?: string;
+        kind?: string;
+        command?: string;
+      };
+      if (!params.sessionId || !params.requestId) return;
+      if (params.sessionId !== session.value?.sessionId) {
+        // The prompt belongs to a tab this workbench is not showing: refuse
+        // immediately instead of leaving the sidecar waiting on a dialog that
+        // can never appear here.
+        void window.dbxPlugin
+          .invoke("ssh/auto-sudo/decide", {
+            sessionId: params.sessionId,
+            requestId: params.requestId,
+            approved: false,
+          })
+          .catch(() => undefined);
+        return;
+      }
+      requestReadOnlySudoApproval?.({
+        sessionId: params.sessionId,
+        requestId: params.requestId,
+        kind: params.kind || "password",
+        command: params.command || "",
+      });
+      return;
+    }
     if (event.method === "ssh/terminal/inputAck") {
       terminalDiag.acks += 1;
       return;

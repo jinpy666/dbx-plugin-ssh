@@ -422,4 +422,42 @@ impl SshRuntime {
     pub async fn session_read_only(&self, session_id: &str) -> Result<bool, String> {
         Ok(self.session(session_id).await?.read_only)
     }
+
+    /// `ssh/auto-sudo/decide`: resolves a read-only sudo confirmation. Only
+    /// the request id still pending may be answered; a stale click from a
+    /// dismissed prompt is ignored and never answers a newer prompt.
+    pub async fn decide_auto_sudo(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        approved: bool,
+    ) -> Result<Value, String> {
+        let entry = self.session(session_id).await?;
+        let matched = {
+            let mut slot = entry
+                .auto_sudo_approval
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|pending| pending.request_id == request_id)
+            {
+                slot.take().is_some()
+            } else {
+                false
+            }
+        };
+        if !matched {
+            return Ok(json!({ "success": true, "matched": false }));
+        }
+        entry
+            .terminal_tx
+            .send(TerminalCommand::AutoSudoDecision {
+                request_id: request_id.to_string(),
+                approved,
+            })
+            .await
+            .map_err(|error| format!("SSH input queue is closed: {error}"))?;
+        Ok(json!({ "success": true, "matched": true }))
+    }
 }

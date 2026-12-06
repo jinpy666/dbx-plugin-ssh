@@ -24,9 +24,11 @@ const MAX_SPEC_LINES = 1_200;
 
 /** 迁移期白名单：路径 → 当前允许的行数。 */
 const LINE_ALLOWLIST: Record<string, number> = {
-  "./App.vue": 12720,
+  // +28：只读连接 Quick Sudo 审批回调（确认弹窗 + 决策 RPC）。
+  "./App.vue": 12748,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
-  "./lib/i18n.ts": 4988,
+  // +21：只读连接 sudo 逐条确认弹窗七语文案。
+  "./lib/i18n.ts": 5009,
   "./mockDbxHost.ts": 2422,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,
