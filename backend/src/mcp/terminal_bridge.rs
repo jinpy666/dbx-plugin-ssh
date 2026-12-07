@@ -39,14 +39,23 @@ pub(super) fn strip_bridge_hop_flag(arguments: &mut Value) -> bool {
         .unwrap_or(false)
 }
 
+/// True when the bridge reached the running app and the app answered
+/// `/call-plugin-tool` with a non-200 status: a real tool-level refusal or
+/// failure (read-only gate, sudo whitelist, missing session, dial timeout).
+/// A 404 means the route itself is missing (older app) and transport
+/// failures (reset, connect, timeout) mean the app never answered — those
+/// stay in the "bridge unavailable" bucket and keep the self-heal fallthrough.
+pub(super) fn app_answered_with_refusal(error: &str) -> bool {
+    error.starts_with("DBX app bridge returned HTTP ")
+        && !error.starts_with("DBX app bridge returned HTTP 404")
+}
+
 /// `ssh_terminal_input` has no inline-credential fallback: when the DBX app
 /// bridge answered `/call-plugin-tool` with a real tool-level HTTP error
 /// (anything other than 404 route-missing), surface that refusal (read-only,
 /// sudo whitelist, or missing session) instead of swallowing it.
 pub(super) fn should_surface_bridge_error(tool_name: &str, error: &str) -> bool {
-    tool_name == "ssh_terminal_input"
-        && error.starts_with("DBX app bridge returned HTTP ")
-        && !error.starts_with("DBX app bridge returned HTTP 404")
+    tool_name == "ssh_terminal_input" && app_answered_with_refusal(error)
 }
 
 impl McpState {
@@ -81,16 +90,35 @@ impl McpState {
         }
         match self.registered_connection_by_ref(arguments).await {
             Ok(Some(_)) | Err(_) => Ok(None),
-            Ok(None) => match self.resolve_connection_via_bridge(arguments).await {
-                Ok(id) => {
-                    let mut forwarded = arguments.clone();
-                    if let Some(map) = forwarded.as_object_mut() {
-                        map.insert("connectionId".to_string(), json!(id.clone()));
-                    }
-                    Ok(Some((id, forwarded)))
+            Ok(None) => {
+                match app_bridge::list_plugin_connections_in(self.bridge_app_data_dir()).await {
+                    // The bridge list is authoritative: a miss or ambiguity
+                    // with no local path left is answered with the resolution
+                    // guidance (closest names, candidate list) instead of the
+                    // generic "not registered" rewrite. Inline credentials
+                    // still fall through to the local dial.
+                    Ok(entries) => match resolve_connection_in_bridge_list(&entries, arguments) {
+                        Ok(id) => {
+                            let mut forwarded = arguments.clone();
+                            if let Some(map) = forwarded.as_object_mut() {
+                                map.insert("connectionId".to_string(), json!(id.clone()));
+                            }
+                            Ok(Some((id, forwarded)))
+                        }
+                        Err(error) => {
+                            if self.bridge_failure_leaves_no_local_path(arguments).await {
+                                Err(error)
+                            } else {
+                                Ok(None)
+                            }
+                        }
+                    },
+                    // No authoritative answer (app down, route missing): keep
+                    // the legacy fallthrough so local validation and inline
+                    // dials still run.
+                    Err(_) => Ok(None),
                 }
-                Err(_) => Ok(None),
-            },
+            }
         }
     }
 

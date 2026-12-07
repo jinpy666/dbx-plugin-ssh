@@ -29,7 +29,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
     // +1：#108 StoredConnection 新增 disable_auto_input 字段，MCP 构造字面量补 false。
     // +1：只读连接 Quick Sudo 的 allow_read_only_sudo 字段（MCP 构造字面量补 false）。
-    ("mcp.rs", 8922),
+    ("mcp.rs", 9135),
     // +363：只读连接 Quick Sudo 逐条确认——审批态机/拒绝抑制/事件/单测。
     ("exec.rs", 5208),
     // 纯搬移的结果，总量未增、只是换了位置：

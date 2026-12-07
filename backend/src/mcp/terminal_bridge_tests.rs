@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use super::terminal_bridge::{stamp_bridge_hop, strip_bridge_hop_flag, BRIDGE_HOP_KEY};
+use super::terminal_bridge::{
+    app_answered_with_refusal, stamp_bridge_hop, strip_bridge_hop_flag, BRIDGE_HOP_KEY,
+};
 use super::*;
 use crate::agent_terminal::{self, AgentTerminalMode};
 
@@ -138,6 +140,28 @@ fn lifecycle_payload(id: &str) -> Value {
     })
 }
 
+/// Only a real HTTP answer from the app counts as a tool-level failure;
+/// transport failures and a missing route keep the "bridge unavailable"
+/// semantics (and therefore the self-heal fallthrough).
+#[test]
+fn app_answered_with_refusal_only_matches_real_http_answers() {
+    assert!(app_answered_with_refusal(
+        "DBX app bridge returned HTTP 502: {\"error\":\"SSH connection timed out after 15 seconds\"}"
+    ));
+    assert!(app_answered_with_refusal(
+        "DBX app bridge returned HTTP 500: refusal"
+    ));
+    assert!(!app_answered_with_refusal(
+        "DBX app bridge returned HTTP 404: not found"
+    ));
+    assert!(!app_answered_with_refusal(
+        "DBX app bridge read failed: Connection reset by peer (os error 54)"
+    ));
+    assert!(!app_answered_with_refusal(
+        "DBX app bridge port not found: the DBX app has not published mcp-bridge-port"
+    ));
+}
+
 #[tokio::test]
 async fn stdio_ssh_terminal_input_forwards_via_app_bridge_and_resolves_connection_name() {
     let envelope = json!({
@@ -215,6 +239,126 @@ async fn stdio_ssh_terminal_input_surfaces_app_side_refusal_instead_of_swallowin
         .await
         .expect_err("HTTP 500 refusal from DBX.app must surface");
     assert!(error.contains("read-only"), "unexpected error: {error}");
+
+    server_task.abort();
+}
+
+/// A forwarded call whose app-side execution fails has no local path left
+/// (name-only selector, empty lifecycle registry). The app's real error must
+/// surface instead of being rewritten into a "connection not registered"
+/// lookup miss that reads like a naming problem.
+#[tokio::test]
+async fn stdio_bridge_failure_surfaces_app_error_instead_of_a_lookup_miss() {
+    let (app_dir, recorded, server_task) = spawn_stub_app_bridge(
+        502,
+        json!({ "error": "SSH connection timed out after 15 seconds" }),
+    )
+    .await;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut state = McpState::new(data_dir.path().to_path_buf());
+    state.bridge_app_data_dir = Some(app_dir.path().to_path_buf());
+
+    for selector in [
+        json!({ "connectionName": "prod-web-01", "path": "/" }),
+        json!({ "connectionId": "conn-stub-1", "path": "/" }),
+    ] {
+        let error = state
+            .call_tool("sftp_stat", &selector, None)
+            .await
+            .expect_err("an app-side 502 must surface, not be rewritten");
+        assert!(
+            error.contains("SSH connection timed out after 15 seconds"),
+            "the app-side error must survive: {error}"
+        );
+        assert!(
+            error.contains("app-side failure"),
+            "the error must say where it came from: {error}"
+        );
+        assert!(
+            !error.contains("No connection named") && !error.contains("is not registered"),
+            "a forwarded-and-failed call must not be re-labelled as a lookup miss: {error}"
+        );
+    }
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        2,
+        "both selectors must reach the app bridge before failing"
+    );
+
+    server_task.abort();
+}
+
+/// The honesty fix must not break the local inline-credential path: a
+/// complete endpoint still leaves the call servable locally, so a bridge
+/// failure keeps the existing fallthrough instead of surfacing early.
+#[tokio::test]
+async fn bridge_failure_keeps_local_path_for_complete_inline_credentials() {
+    let data_dir = tempfile::tempdir().unwrap();
+    let state = McpState::new(data_dir.path().to_path_buf());
+
+    assert!(
+        state
+            .bridge_failure_leaves_no_local_path(&json!({ "connectionName": "prod-web-01" }))
+            .await,
+        "a name-only call has no local path"
+    );
+    assert!(
+        state
+            .bridge_failure_leaves_no_local_path(&json!({ "connectionId": "conn-stub-1" }))
+            .await,
+        "an unknown id has no local path"
+    );
+    assert!(
+        !state
+            .bridge_failure_leaves_no_local_path(&json!({
+                "host": "192.0.2.10",
+                "username": "ops",
+                "password": "unit-test-placeholder",
+            }))
+            .await,
+        "a complete inline endpoint must keep the local fallback"
+    );
+    assert!(
+        !state
+            .bridge_failure_leaves_no_local_path(&json!({
+                "host": "192.0.2.10",
+                "username": "ops",
+            }))
+            .await,
+        "an endpoint-only selector keeps inline-dial semantics (validation first)"
+    );
+}
+
+/// A name the bridge list does not contain is answered with the closest
+/// saved names (or the ambiguity list) instead of the generic "not
+/// registered + bridge unavailable" message that reads like a connection
+/// registry problem.
+#[tokio::test]
+async fn stdio_bridge_resolution_miss_surfaces_name_guidance() {
+    let (app_dir, _recorded, server_task) =
+        spawn_stub_app_bridge(200, json!({ "content": [], "isError": false })).await;
+
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut state = McpState::new(data_dir.path().to_path_buf());
+    state.bridge_app_data_dir = Some(app_dir.path().to_path_buf());
+
+    let error = state
+        .call_tool(
+            "sftp_stat",
+            &json!({ "connectionName": "prod-web-02", "path": "/" }),
+            None,
+        )
+        .await
+        .expect_err("an unresolvable name must surface the resolution guidance");
+    assert!(
+        error.contains("Closest saved names") && error.contains("prod-web-01"),
+        "near miss must suggest the saved name: {error}"
+    );
+    assert!(
+        !error.contains("is registered with this plugin session"),
+        "a name miss must not be re-labelled as a registration problem: {error}"
+    );
 
     server_task.abort();
 }

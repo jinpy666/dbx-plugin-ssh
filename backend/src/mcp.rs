@@ -1325,6 +1325,21 @@ impl McpState {
                     Err(error) if terminal_bridge::should_surface_bridge_error(name, &error) => {
                         return Err(error);
                     }
+                    // L0 honesty: the app answered and refused/failed the
+                    // call, and this session's lifecycle registry cannot
+                    // serve it either, so the fallthrough could only rewrite
+                    // the app's answer into a misleading "not registered"
+                    // lookup miss. Transport failures keep the fallthrough —
+                    // there "the bridge is unavailable" is accurate.
+                    Err(error)
+                        if terminal_bridge::app_answered_with_refusal(&error)
+                            && self.bridge_failure_leaves_no_local_path(arguments).await =>
+                    {
+                        return Err(format!(
+                            "{error} (the saved connection was resolved through the DBX app \
+                             bridge; this is the app-side failure, not a connection lookup miss)"
+                        ));
+                    }
                     Err(_) => {}
                 }
             }
@@ -1343,6 +1358,29 @@ impl McpState {
             "content": [{ "type": "text", "text": serde_json::to_string_pretty(&text).unwrap_or_default() }],
             "isError": false,
         }))
+    }
+
+    /// True when a forwarded name/id call has no local execution path left:
+    /// the lifecycle registry cannot resolve the reference and the arguments
+    /// do not carry a complete inline endpoint (host + username +
+    /// credentials). `stored_connection_from_arguments` validates exactly that
+    /// contract, so its error is the signal. Endpoint-only selectors keep the
+    /// legacy fallthrough — they are inline dials first, saved matches second.
+    async fn bridge_failure_leaves_no_local_path(&self, arguments: &Value) -> bool {
+        let saved_selector = ["connectionId", "connectionName"].iter().any(|key| {
+            arguments
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+        saved_selector
+            && self
+                .registered_connection_by_ref(arguments)
+                .await
+                .ok()
+                .flatten()
+                .is_none()
+            && stored_connection_from_arguments(arguments).is_err()
     }
 
     /// True when the call must pass the read-only gates: either the DBX
@@ -3455,12 +3493,20 @@ fn connection_matches_selectors(
     name: Option<&str>,
     endpoint: Option<&EndpointSelector<'_>>,
 ) -> bool {
-    name.is_none_or(|wanted| connection.name.as_deref() == Some(wanted))
-        && endpoint.is_none_or(|selector| {
-            connection.host.trim().eq_ignore_ascii_case(selector.host)
-                && connection.port == selector.port
-                && connection.username == selector.username
-        })
+    // Name comparison folds case and surrounding whitespace so a name that
+    // resolved case-insensitively through the bridge also passes the app-side
+    // re-validation of the forwarded payload (id + name together). Exact
+    // equality still wins: this only widens what counts as a match.
+    name.is_none_or(|wanted| {
+        connection
+            .name
+            .as_deref()
+            .is_some_and(|actual| actual.trim().eq_ignore_ascii_case(wanted))
+    }) && endpoint.is_none_or(|selector| {
+        connection.host.trim().eq_ignore_ascii_case(selector.host)
+            && connection.port == selector.port
+            && connection.username == selector.username
+    })
 }
 
 fn endpoint_selector_label(selector: &EndpointSelector<'_>) -> String {
@@ -3479,7 +3525,40 @@ fn resolve_connection_in_bridge_list(
 ) -> Result<String, String> {
     let name = non_empty_argument(arguments, "connectionName");
     let endpoint = endpoint_selector(arguments);
-    let mut hits: Vec<(&str, &str)> = Vec::new();
+    let hits = bridge_list_hits(entries, name, endpoint.as_ref(), false);
+    match hits.len() {
+        1 => return Ok(hits[0].0.to_string()),
+        0 => {}
+        _ => return Err(bridge_ambiguity_error(name, endpoint.as_ref(), &hits)),
+    }
+    // Exact miss: retry case-insensitively before answering "no such
+    // connection", so a hand-typed name differing only in case still works.
+    if let Some(wanted) = name {
+        let folded = bridge_list_hits(entries, name, endpoint.as_ref(), true);
+        match folded.len() {
+            1 => return Ok(folded[0].0.to_string()),
+            0 => return Err(bridge_name_miss_error(entries, wanted)),
+            _ => return Err(bridge_ambiguity_error(name, endpoint.as_ref(), &folded)),
+        }
+    }
+    Err(format!(
+        "No saved connection matched {}",
+        endpoint
+            .as_ref()
+            .map(endpoint_selector_label)
+            .unwrap_or_else(|| "connection selectors".to_string())
+    ))
+}
+
+/// Bridge entries matching the selectors; `fold_case` retries the name
+/// comparison case-insensitively (only reached after an exact miss).
+fn bridge_list_hits<'a>(
+    entries: &'a [Value],
+    name: Option<&str>,
+    endpoint: Option<&EndpointSelector<'_>>,
+    fold_case: bool,
+) -> Vec<(&'a str, &'a str)> {
+    let mut hits = Vec::new();
     for entry in entries {
         let entry_name = entry.get("name").and_then(Value::as_str).map(str::trim);
         let entry_host = entry.get("host").and_then(Value::as_str).unwrap_or("");
@@ -3490,7 +3569,11 @@ fn resolve_connection_in_bridge_list(
             .filter(|value| *value > 0)
             .unwrap_or(22);
         let entry_username = entry.get("username").and_then(Value::as_str).unwrap_or("");
-        let name_matches = name.is_none_or(|wanted| entry_name == Some(wanted));
+        let name_matches = name.is_none_or(|wanted| match entry_name {
+            Some(actual) if fold_case => actual.eq_ignore_ascii_case(wanted),
+            Some(actual) => actual == wanted,
+            None => false,
+        });
         let endpoint_matches = endpoint.is_none_or(|selector| {
             entry_host.trim().eq_ignore_ascii_case(selector.host)
                 && entry_port == selector.port
@@ -3502,21 +3585,84 @@ fn resolve_connection_in_bridge_list(
             }
         }
     }
+    hits
+}
+
+fn bridge_ambiguity_error(
+    name: Option<&str>,
+    endpoint: Option<&EndpointSelector<'_>>,
+    hits: &[(&str, &str)],
+) -> String {
     let selector = name
         .map(|value| format!("connection name '{value}'"))
-        .or_else(|| endpoint.as_ref().map(endpoint_selector_label))
+        .or_else(|| endpoint.map(endpoint_selector_label))
         .unwrap_or_else(|| "connection selectors".to_string());
-    match hits.len() {
-        1 => Ok(hits[0].0.to_string()),
-        0 => Err(format!("No saved connection matched {selector}")),
-        _ => Err(format!(
-            "{selector} is ambiguous: {}; pass connectionId instead",
-            hits.iter()
-                .map(|(id, host)| format!("{id} (host {host})"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+    format!(
+        "{selector} is ambiguous: {}; pass connectionId instead",
+        hits.iter()
+            .map(|(id, host)| format!("{id} (host {host})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// Miss guidance: closest saved names by edit distance, so a typo or a
+/// case/whitespace slip self-heals without dumping the whole list.
+fn bridge_name_miss_error(entries: &[Value], wanted: &str) -> String {
+    let suggestions = closest_bridge_names(entries, wanted);
+    // Keep the full recovery order in every miss: list → id, then inline
+    // credentials. The generic "not registered" wording was misleading, but
+    // the fallback ladder it described was not.
+    if suggestions.is_empty() {
+        format!(
+            "No saved connection matched connection name '{wanted}'; list saved connections \
+             with ssh_list_connections and pass connectionId, or provide inline credentials \
+             (host/username plus password or private key)"
+        )
+    } else {
+        format!(
+            "No saved connection matched connection name '{wanted}'. Closest saved names: {}; \
+             pass connectionId from ssh_list_connections, or provide inline credentials \
+             (host/username plus password or private key)",
+            suggestions.join(", ")
+        )
     }
+}
+
+/// Up to three saved names within edit distance 3 of the requested one.
+fn closest_bridge_names(entries: &[Value], wanted: &str) -> Vec<String> {
+    let wanted_lower = wanted.to_ascii_lowercase();
+    let mut scored: Vec<(usize, &str)> = entries
+        .iter()
+        .filter_map(|entry| entry.get("name").and_then(Value::as_str).map(str::trim))
+        .map(|name| (levenshtein(&name.to_ascii_lowercase(), &wanted_lower), name))
+        .filter(|(distance, _)| *distance <= 3)
+        .collect();
+    scored.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
+    scored.dedup_by(|left, right| left.1 == right.1);
+    scored
+        .into_iter()
+        .take(3)
+        .map(|(_, name)| format!("'{name}'"))
+        .collect()
+}
+
+/// Classic Levenshtein distance over chars (saved names are short; no crate).
+fn levenshtein(left: &str, right: &str) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=right.len()).collect();
+    let mut current = vec![0usize; right.len() + 1];
+    for (index, left_char) in left.chars().enumerate() {
+        current[0] = index + 1;
+        for (column, right_char) in right.iter().enumerate() {
+            let cost = usize::from(left_char != *right_char);
+            current[column + 1] = (previous[column + 1] + 1)
+                .min(current[column] + 1)
+                .min(previous[column] + cost);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[right.len()]
 }
 
 /// Renders registry candidates for the ambiguous-connectionName error.
@@ -7221,6 +7367,73 @@ mod tests {
                 .contains("No saved connection matched"),
             "missing selector must be a clear error"
         );
+    }
+
+    /// Exact matching still wins; a case-only miss folds; a genuine typo gets
+    /// the closest saved names instead of a bare "no such connection".
+    #[test]
+    fn resolve_connection_in_bridge_list_folds_case_and_suggests_names() {
+        let entries = vec![
+            json!({ "id": "a", "name": "Prod-Web-01", "host": "h1", "port": 22, "username": "ops" }),
+            json!({ "id": "b", "name": "prod-db-01", "host": "h2", "port": 22, "username": "ops" }),
+        ];
+        assert_eq!(
+            resolve_connection_in_bridge_list(
+                &entries,
+                &json!({ "connectionName": "prod-web-01" })
+            )
+            .unwrap(),
+            "a",
+            "a case-only difference must still resolve"
+        );
+
+        // Exact equality is never widened into an ambiguity.
+        let case_twins = vec![
+            json!({ "id": "a", "name": "Prod", "host": "h1", "port": 22, "username": "ops" }),
+            json!({ "id": "b", "name": "prod", "host": "h2", "port": 22, "username": "ops" }),
+        ];
+        assert_eq!(
+            resolve_connection_in_bridge_list(&case_twins, &json!({ "connectionName": "Prod" }))
+                .unwrap(),
+            "a"
+        );
+        let folded_ambiguity =
+            resolve_connection_in_bridge_list(&case_twins, &json!({ "connectionName": "PROD" }))
+                .unwrap_err();
+        assert!(
+            folded_ambiguity.contains("ambiguous")
+                && folded_ambiguity.contains("h1")
+                && folded_ambiguity.contains("h2"),
+            "folded ambiguity must list every candidate: {folded_ambiguity}"
+        );
+
+        let typo = resolve_connection_in_bridge_list(
+            &entries,
+            &json!({ "connectionName": "Prod-Web-11" }),
+        )
+        .unwrap_err();
+        assert!(
+            typo.contains("Closest saved names") && typo.contains("Prod-Web-01"),
+            "a near miss must carry the closest names: {typo}"
+        );
+        let far = resolve_connection_in_bridge_list(
+            &entries,
+            &json!({ "connectionName": "something-else-entirely" }),
+        )
+        .unwrap_err();
+        assert!(
+            far.contains("No saved connection matched") && !far.contains("Closest saved names"),
+            "a far miss must not invent suggestions: {far}"
+        );
+    }
+
+    #[test]
+    fn levenshtein_counts_edits() {
+        assert_eq!(levenshtein("prod", "prod"), 0);
+        assert_eq!(levenshtein("prod", "prodc"), 1);
+        assert_eq!(levenshtein("prod", "prd"), 1);
+        assert_eq!(levenshtein("prod", ""), 4);
+        assert_eq!(levenshtein("", "abcd"), 4);
     }
 
     /// L3: lifecycle payloads carry the display name through; absent names
