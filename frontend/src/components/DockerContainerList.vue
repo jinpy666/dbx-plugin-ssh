@@ -18,9 +18,12 @@ export interface DockerContainerRow {
 // RemoteX：空白分词 AND 搜索（标识字段支持子序列）、状态 all/running/stopped。
 import { computed, onScopeDispose, ref } from "vue";
 import {
+  Camera,
   ChevronDown,
   Container,
   FolderOpen,
+  Pause,
+  Pencil,
   Play,
   RotateCw,
   ScrollText,
@@ -50,6 +53,8 @@ const emit = defineEmits<{
   logs: [container: DockerContainerRow];
   files: [container: DockerContainerRow];
   terminal: [container: DockerContainerRow];
+  rename: [container: DockerContainerRow];
+  commit: [container: DockerContainerRow];
   select: [container: DockerContainerRow];
 }>();
 
@@ -74,6 +79,10 @@ function running(container: DockerContainerRow): boolean {
   return container.state === "running";
 }
 
+function paused(container: DockerContainerRow): boolean {
+  return container.state === "paused";
+}
+
 function rowBusy(container: DockerContainerRow): boolean {
   return props.busyIds.includes(container.id);
 }
@@ -82,6 +91,16 @@ function rowBusy(container: DockerContainerRow): boolean {
 function dispatchAction(container: DockerContainerRow, action: DockerActionName): void {
   rowMenu.close();
   emit("action", container, action);
+}
+
+function dispatchCommit(container: DockerContainerRow): void {
+  rowMenu.close();
+  emit("commit", container);
+}
+
+function dispatchRename(container: DockerContainerRow): void {
+  rowMenu.close();
+  emit("rename", container);
 }
 
 function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "terminal"): void {
@@ -181,6 +200,12 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
               <button type="button" class="docker-row-menu-item" :disabled="!running(container) || rowBusy(container)" @click="dispatchAction(container, 'restart')">
                 <RotateCw />{{ props.t("docker.actionRestart") }}
               </button>
+              <button v-if="!paused(container)" type="button" class="docker-row-menu-item" :disabled="!running(container) || rowBusy(container)" @click="dispatchAction(container, 'pause')">
+                <Pause />{{ props.t("docker.actionPause") }}
+              </button>
+              <button v-else type="button" class="docker-row-menu-item" :disabled="rowBusy(container)" @click="dispatchAction(container, 'unpause')">
+                <Play />{{ props.t("docker.actionResume") }}
+              </button>
               <button type="button" class="docker-row-menu-item docker-row-menu-item--danger" :disabled="rowBusy(container)" @click="dispatchAction(container, 'kill')">
                 <X />{{ props.t("docker.actionKill") }}
               </button>
@@ -188,6 +213,12 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
                 <Trash2 />{{ props.t("docker.actionRemove") }}
               </button>
               <div class="docker-row-menu-sep" role="separator" />
+              <button type="button" class="docker-row-menu-item" @click="dispatchRename(container)">
+                <Pencil />{{ props.t("docker.actionRename") }}
+              </button>
+              <button type="button" class="docker-row-menu-item" @click="dispatchCommit(container)">
+                <Camera />{{ props.t("docker.actionCommit") }}
+              </button>
               <button type="button" class="docker-row-menu-item" @click="dispatchOpen(container, 'logs')">
                 <ScrollText />{{ props.t("docker.actionLogs") }}
               </button>

@@ -1,10 +1,5 @@
 <script setup lang="ts">
-// Docker 独立浮窗（对齐参考实现 RemoteX 的容器管理分屏交互）：
-// 左侧容器列表 + 右侧选中容器详情，详情页签 = 日志 / 文件 / 终端 / 资源。
-// 列表首轮非空后自动选中第一个运行中容器并以日志打开（只发生一次）；行点击
-// 重开快照、行菜单可直达日志/文件/终端；轮询只更新已打开的详情。分栏线可
-// 拖拽或方向键调整（25%–70%）。数据面（轮询/引擎/动作）在 useDockerContainers，
-// 页头与页签壳在 DockerDetailPane，各页签自治（日志流/文件/PTY/指标）。
+// Docker 独立浮窗：容器列表 + 详情分屏，一级页签另有镜像/卷/网络/Compose/引擎。
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { Loader2 } from "@lucide/vue";
 import DockerContainerList, { type DockerContainerRow } from "./DockerContainerList.vue";
@@ -15,6 +10,11 @@ import DockerLogsPane from "./DockerLogsPane.vue";
 import DockerFilesPane from "./DockerFilesPane.vue";
 import DockerTerminalPane from "./DockerTerminalPane.vue";
 import DockerMonitorPane from "./DockerMonitorPane.vue";
+import DockerViewTabs from "./DockerViewTabs.vue";
+import DockerResourceViews from "./DockerResourceViews.vue";
+import DockerContainerDialogs from "./DockerContainerDialogs.vue";
+import type { DockerCreateContainerRequest } from "../lib/dockerCreate";
+import type { DockerWindowView } from "../lib/dockerResources";
 import { useDockerContainers, type DockerInspectSummary } from "../composables/useDockerContainers";
 
 const props = defineProps<{
@@ -48,6 +48,18 @@ const {
   confirmBusy,
   confirmAction,
   requestAction,
+  creating,
+  createError,
+  createContainer,
+  renamingId,
+  renameError,
+  renameContainer,
+  commitTarget,
+  commitBusy,
+  commitError,
+  requestCommit,
+  closeCommit,
+  submitCommit,
   refresh,
   retryPolling,
   dockerParams,
@@ -56,6 +68,51 @@ const {
   connectionId: () => props.connectionId,
   targetMode: () => props.targetMode,
 });
+
+// 一级视图 / 全局刷新信号：资源与引擎视图按需懒加载，页头刷新与引擎设置变更通过 refreshSignal 重采。
+const view = ref<DockerWindowView>("containers");
+const refreshSignal = ref(0);
+
+function refreshAll(): void {
+  refreshSignal.value += 1;
+  void refresh();
+}
+
+function onApplyEngineSettings(settings: Parameters<typeof applyEngineSettings>[0]): void {
+  applyEngineSettings(settings);
+  refreshSignal.value += 1;
+}
+
+function onSetSudoMode(enabled: boolean): void {
+  setSudoMode(enabled);
+  refreshSignal.value += 1;
+}
+
+// —— 创建 / 重命名弹窗 ————————————————————————————————————————
+const createOpen = ref(false);
+const renameTarget = ref<DockerContainerRow | null>(null);
+
+async function submitCreate(request: DockerCreateContainerRequest): Promise<void> {
+  if (await createContainer(request)) createOpen.value = false;
+}
+
+function requestRename(container: DockerContainerRow): void {
+  renameTarget.value = container;
+}
+
+async function submitRename(name: string): Promise<void> {
+  const target = renameTarget.value;
+  if (!target) return;
+  if (await renameContainer(target, name)) renameTarget.value = null;
+}
+
+// 切目标时资源/引擎视图必须重采；容器列表由 useDockerContainers 自己监听 props。
+watch(
+  () => [props.targetMode, props.sessionId, props.connectionId],
+  () => {
+    refreshSignal.value += 1;
+  },
+);
 
 // —— 选中 / 页签（显式点击与首轮自动打开分开，轮询不抢用户选择）——————
 const selectedId = ref("");
@@ -258,122 +315,140 @@ onScopeDispose(stopDrag);
       :t="props.t"
       :mode="mode"
       :available="available"
-      :container-count="containers.length"
+      :container-count="view === 'containers' ? containers.length : 0"
       :engine-settings="engineSettings"
       :poll-paused="pollPaused"
       :loading="loading"
-      @refresh="refresh"
+      :can-create="view === 'containers' && available === true"
+      @refresh="refreshAll"
       @retry-polling="retryPolling"
-      @set-sudo="setSudoMode"
-      @apply-settings="applyEngineSettings"
+      @set-sudo="onSetSudoMode"
+      @apply-settings="onApplyEngineSettings"
+      @create="createOpen = true"
       @close="emit('close')"
     />
 
-    <p v-if="pollPaused" class="docker-hint docker-hint-warn">{{ props.t("docker.pollStopped") }}</p>
-    <p v-if="listError && !pollPaused" class="docker-hint docker-hint-warn" :title="listError">
-      {{ props.t("docker.listFailed") }}
-    </p>
-    <p v-if="actionError" class="docker-hint docker-hint-error" :title="actionError">
-      {{ props.t("docker.actionFailed", { error: actionError }) }}
-    </p>
+    <DockerViewTabs :t="props.t" :active="view" @select="view = $event" />
 
-    <p v-if="loading && available === null" class="docker-empty">
-      <Loader2 class="spinning" />{{ props.t("docker.loading") }}
-    </p>
-
-    <div v-else-if="available === false" class="docker-empty docker-unavailable">
-      <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
-      <p class="docker-empty-hint">
-        <template v-if="mode === 'ssh' && engineSettings.sudo && needsSudo">{{ props.t("docker.sudoModeFailed") }}</template>
-        <template v-else-if="!needsSudo">{{ props.t("docker.unavailableMissing") }}</template>
-        <template v-else-if="mode === 'local'">{{ props.t("docker.unavailableSudoLocal") }}</template>
-        <template v-else>{{ props.t("docker.unavailableSudo") }}</template>
+    <template v-if="view === 'containers'">
+      <p v-if="pollPaused" class="docker-hint docker-hint-warn">{{ props.t("docker.pollStopped") }}</p>
+      <p v-if="listError && !pollPaused" class="docker-hint docker-hint-warn" :title="listError">
+        {{ props.t("docker.listFailed") }}
       </p>
-    </div>
+      <p v-if="actionError" class="docker-hint docker-hint-error" :title="actionError">
+        {{ props.t("docker.actionFailed", { error: actionError }) }}
+      </p>
 
-    <div v-else ref="bodyRef" class="docker-float-body">
-      <div class="docker-list-pane" :style="{ flexBasis: selected ? `${listWidth}%` : '100%' }">
-        <DockerContainerList
-          :t="props.t"
-          :containers="containers"
-          :busy-ids="busyContainerId ? [busyContainerId] : []"
-          :selected-id="selectedId"
-          @select="selectContainer"
-          @action="requestAction"
-          @logs="openLogsTab"
-          @files="openFilesTab"
-          @terminal="openTerminalTab"
-        />
+      <p v-if="loading && available === null" class="docker-empty">
+        <Loader2 class="spinning" />{{ props.t("docker.loading") }}
+      </p>
+
+      <div v-else-if="available === false" class="docker-empty docker-unavailable">
+        <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
+        <p class="docker-empty-hint">
+          <template v-if="mode === 'ssh' && engineSettings.sudo && needsSudo">{{ props.t("docker.sudoModeFailed") }}</template>
+          <template v-else-if="!needsSudo">{{ props.t("docker.unavailableMissing") }}</template>
+          <template v-else-if="mode === 'local'">{{ props.t("docker.unavailableSudoLocal") }}</template>
+          <template v-else>{{ props.t("docker.unavailableSudo") }}</template>
+        </p>
       </div>
 
-      <template v-if="selected">
-        <div
-          class="docker-divider"
-          role="separator"
-          aria-orientation="vertical"
-          aria-valuemin="25"
-          aria-valuemax="70"
-          :aria-valuenow="Math.round(listWidth)"
-          tabindex="0"
-          data-test="docker-divider"
-          @pointerdown.prevent="startDrag"
-          @keydown="onDividerKeydown"
-        />
-        <DockerDetailPane
-          :t="props.t"
-          :container="selected"
-          :active-tab="activeTab"
-          @update:active-tab="onDetailTab"
-          @close="closeDetail"
-        >
-          <template #logs>
-            <DockerLogsPane
-              :key="`${selected.id}-logs`"
-              :t="props.t"
-              :active="activeTab === 'logs'"
-              :target="selected"
-              :text="logsText"
-              :meta="logsMeta"
-              :busy="logsBusy"
-              :error="logsError"
-              :tail="logsTail"
-              :stream-base="dockerParams()"
-              @update:tail="onTailChange"
-              @refresh="loadLogs"
-            />
-          </template>
-          <template #files>
-            <DockerFilesPane
-              v-if="visitedTabs.includes('files')"
-              :key="`${selected.id}-files`"
-              :t="props.t"
-              :target="selected"
-              :params="dockerParams"
-            />
-          </template>
-          <template #terminal>
-            <DockerTerminalPane
-              v-if="visitedTabs.includes('terminal')"
-              :key="`${selected.id}-terminal`"
-              :t="props.t"
-              :target="selected"
-              :params="dockerParams"
-              :active="activeTab === 'terminal'"
-            />
-          </template>
-          <template #monitor>
-            <DockerMonitorPane
-              v-if="selectedStats && selectedStats.stats.length"
-              :t="props.t"
-              :snapshot="selectedStats"
-              :history="selectedHistory"
-              :error="statsError"
-            />
-            <p v-else class="docker-empty">{{ props.t("docker.statsUnavailable") }}</p>
-          </template>
-        </DockerDetailPane>
-      </template>
-    </div>
+      <div v-else ref="bodyRef" class="docker-float-body">
+        <div class="docker-list-pane" :style="{ flexBasis: selected ? `${listWidth}%` : '100%' }">
+          <DockerContainerList
+            :t="props.t"
+            :containers="containers"
+            :busy-ids="busyContainerId ? [busyContainerId] : []"
+            :selected-id="selectedId"
+            @select="selectContainer"
+            @action="requestAction"
+            @logs="openLogsTab"
+            @files="openFilesTab"
+            @terminal="openTerminalTab"
+            @rename="requestRename"
+      @commit="requestCommit"
+          />
+        </div>
+
+        <template v-if="selected">
+          <div
+            class="docker-divider"
+            role="separator"
+            aria-orientation="vertical"
+            aria-valuemin="25"
+            aria-valuemax="70"
+            :aria-valuenow="Math.round(listWidth)"
+            tabindex="0"
+            data-test="docker-divider"
+            @pointerdown.prevent="startDrag"
+            @keydown="onDividerKeydown"
+          />
+          <DockerDetailPane
+            :t="props.t"
+            :container="selected"
+            :active-tab="activeTab"
+            @update:active-tab="onDetailTab"
+            @close="closeDetail"
+          >
+            <template #logs>
+              <DockerLogsPane
+                :key="`${selected.id}-logs`"
+                :t="props.t"
+                :active="activeTab === 'logs'"
+                :target="selected"
+                :text="logsText"
+                :meta="logsMeta"
+                :busy="logsBusy"
+                :error="logsError"
+                :tail="logsTail"
+                :stream-base="dockerParams()"
+                @update:tail="onTailChange"
+                @refresh="loadLogs"
+              />
+            </template>
+            <template #files>
+              <DockerFilesPane
+                v-if="visitedTabs.includes('files')"
+                :key="`${selected.id}-files`"
+                :t="props.t"
+                :target="selected"
+                :params="dockerParams"
+              />
+            </template>
+            <template #terminal>
+              <DockerTerminalPane
+                v-if="visitedTabs.includes('terminal')"
+                :key="`${selected.id}-terminal`"
+                :t="props.t"
+                :target="selected"
+                :params="dockerParams"
+                :active="activeTab === 'terminal'"
+              />
+            </template>
+            <template #monitor>
+              <DockerMonitorPane
+                v-if="selectedStats && selectedStats.stats.length"
+                :t="props.t"
+                :snapshot="selectedStats"
+                :history="selectedHistory"
+                :error="statsError"
+              />
+              <p v-else class="docker-empty">{{ props.t("docker.statsUnavailable") }}</p>
+            </template>
+          </DockerDetailPane>
+        </template>
+      </div>
+    </template>
+
+    <DockerResourceViews
+      v-else
+      :t="props.t"
+      :view="view"
+      :params="dockerParams"
+      :refresh-signal="() => refreshSignal"
+      :cli="engineSettings.cli"
+      @pruned="refreshAll"
+    />
 
     <DockerActionConfirmDialog
       :t="props.t"
@@ -381,6 +456,26 @@ onScopeDispose(stopDrag);
       :busy="confirmBusy"
       :cli="engineSettings.cli"
       @confirm="confirmAction"
+    />
+
+    <DockerContainerDialogs
+      :t="props.t"
+      :create-open="createOpen"
+      :creating="creating"
+      :create-error="createError"
+      :params="dockerParams"
+      :rename-target="renameTarget"
+      :commit-target="commitTarget"
+      :commit-busy="commitBusy"
+      :commit-error="commitError"
+      :renaming-id="renamingId"
+      :rename-error="renameError"
+      @close-create="createOpen = false"
+      @submit-create="submitCreate"
+      @close-rename="renameTarget = null"
+      @submit-rename="submitRename"
+      @close-commit="closeCommit"
+      @submit-commit="submitCommit"
     />
   </section>
 </template>

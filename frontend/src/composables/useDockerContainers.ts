@@ -24,8 +24,24 @@ import {
   type DockerActionName,
   type DockerActionTarget,
 } from "../lib/dockerActions";
+import type { DockerCreateContainerRequest } from "../lib/dockerCreate";
 
 export type DockerContainer = DockerContainerRow;
+
+export interface DockerCommitRequest {
+  repository: string;
+  tag: string;
+  message: string;
+  pause: boolean;
+}
+
+interface DockerCreateResult {
+  id: string;
+}
+
+interface DockerRenameResult {
+  success: boolean;
+}
 
 export interface DockerInspectSummary {
   id: string;
@@ -44,6 +60,9 @@ const POLL_MS = 10_000;
 const POLL_MAX_FAILURES = 3;
 const LIST_TIMEOUT_MS = 20_000;
 const ACTION_TIMEOUT_MS = 70_000;
+const CREATE_TIMEOUT_MS = 130_000;
+const COMMIT_TIMEOUT_MS = 320_000;
+const RENAME_TIMEOUT_MS = 40_000;
 
 export interface DockerContainersOptions {
   /** 工作台当前连接的 SSH 会话；缺省回落最近存活会话。 */
@@ -305,6 +324,88 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     }
   }
 
+  // —— 创建 / 重命名 / 提交镜像（破坏性写入；后端做最终校验与审计）——————————
+  const creating = ref(false);
+  const createError = ref("");
+  const renamingId = ref("");
+  const renameError = ref("");
+  const commitTarget = ref<DockerContainer | null>(null);
+  const commitBusy = ref(false);
+  const commitError = ref("");
+
+  async function createContainer(request: DockerCreateContainerRequest): Promise<boolean> {
+    // No resolveMode here: an expired SSH session must surface an error, not
+    // silently create the container on the local daemon.
+    creating.value = true;
+    createError.value = "";
+    try {
+      await window.dbxPlugin.invoke<DockerCreateResult>(
+        "docker/create",
+        dockerParams({ request }),
+        { timeoutMs: CREATE_TIMEOUT_MS },
+      );
+      await refresh();
+      return true;
+    } catch (cause) {
+      createError.value = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    } finally {
+      creating.value = false;
+    }
+  }
+
+  async function renameContainer(container: DockerContainer, name: string): Promise<boolean> {
+    renamingId.value = container.id;
+    renameError.value = "";
+    try {
+      await window.dbxPlugin.invoke<DockerRenameResult>(
+        "docker/rename",
+        dockerParams({ containerId: container.id, name }),
+        { timeoutMs: RENAME_TIMEOUT_MS },
+      );
+      await refresh();
+      return true;
+    } catch (cause) {
+      renameError.value = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    } finally {
+      renamingId.value = "";
+    }
+  }
+
+  function requestCommit(container: DockerContainer): void {
+    commitError.value = "";
+    commitTarget.value = container;
+  }
+
+  function closeCommit(): void {
+    commitTarget.value = null;
+    commitBusy.value = false;
+    commitError.value = "";
+  }
+
+  async function submitCommit(payload: DockerCommitRequest): Promise<boolean> {
+    const target = commitTarget.value;
+    if (!target) return false;
+    commitBusy.value = true;
+    commitError.value = "";
+    try {
+      await window.dbxPlugin.invoke(
+        "docker/commit",
+        dockerParams({ containerId: target.id, ...payload }),
+        { timeoutMs: COMMIT_TIMEOUT_MS },
+      );
+      await refresh();
+      commitTarget.value = null;
+      return true;
+    } catch (cause) {
+      commitError.value = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    } finally {
+      commitBusy.value = false;
+    }
+  }
+
   // kill/rm 确认弹窗的 Esc 取消：浮窗内状态不在 App 的分层 Esc 链里，而
   // DialogContent 的 @escape-key-down.prevent 又挡掉了 reka 自带关闭。
   // document 捕获阶段监听先于 App 冒泡链与 reka 触发，打开时挂、关闭即卸；
@@ -341,6 +442,18 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     confirmBusy,
     confirmAction,
     requestAction,
+    creating,
+    createError,
+    createContainer,
+    renamingId,
+    renameError,
+    renameContainer,
+    commitTarget,
+    commitBusy,
+    commitError,
+    requestCommit,
+    closeCommit,
+    submitCommit,
     refresh,
     retryPolling,
     dockerParams,
