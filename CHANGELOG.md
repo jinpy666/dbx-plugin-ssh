@@ -4,6 +4,33 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.20-beta.1] — 2026-12-07
+
+预发布：Docker 工作台能力对齐参考插件。容器、镜像、卷与网络、引擎清理与
+Compose 五块补齐，跨十批提交。
+
+Pre-release: the Docker workbench catches up with the reference plugin across
+containers, images, volumes and networks, engine cleanup and Compose.
+
+### 新功能与增强
+
+- **Docker 资源视图**：浮窗一级页签扩展为容器 / 镜像 / 卷 / 网络 / Compose / 引擎。镜像按 id 合并多标签，卷与网络展示驱动/范围/挂载点，搜索按空白分词 AND；卷与网络支持创建（名称/驱动/label 校验）与删除。
+  **Docker resource views.** The window now has containers / images / volumes / networks / Compose / engine tabs. Images merge tags by id, volumes and networks show driver/scope/mountpoint, search is whitespace-token AND, and volumes/networks can be created (name/driver/label validation) and removed.
+- **镜像操作**：拉取、推送、导出为 `.tar`（引擎主机绝对路径）、打标签、按标签删除、层历史。推送沿用引擎已有的 registry 登录；导出不经过 sidecar 转发大文件。
+  **Image operations.** Pull, push, export to a `.tar` on the engine host, tag, delete one tag and inspect layer history. Push reuses the engine's registry login; export never streams large blobs through the sidecar.
+- **容器增量**：创建（名称/镜像/命令/环境变量/端口/挂载/网络/重启策略）、重命名、暂停/恢复、提交为镜像（仓库/标签/备注/暂停开关，备注不入审计）。
+  **Container additions.** Create (name/image/command/env/ports/mounts/network/restart policy), rename, pause/resume and commit to an image (repository/tag/message/pause; the message never reaches the audit log).
+- **引擎清理**：`docker system df` 概览与按目标清理（已停止容器 / 悬空镜像 / 未使用卷 / 未使用网络 / 构建缓存）。先预览对象与可回收空间，执行要求显式确认并携带预览数量，引擎侧漂移即拒绝。
+  **Engine cleanup.** `docker system df` overview plus per-target prune (stopped containers, dangling images, unused volumes, unused networks, build cache). Preview lists objects and reclaimable space; execution needs explicit confirmation and the previewed count, and is refused when the engine drifted.
+- **Compose**：项目清单（名称/状态/配置文件）与受控动作 stop/restart/down/up；`up` 使用绝对 `.yml`/`.yaml` 文件并可选 `--build`，`down` 保留项目卷。
+  **Compose.** Project listing (name/status/config files) with controlled stop/restart/down/up; `up` takes an absolute `.yml`/`.yaml` file and optionally `--build`, while `down` keeps project volumes.
+
+### 安全与验证
+
+- 全部写入面沿用既有模型：只读连接拒绝、执行前审计、显式 sudo 一旦执行即终态、仅 daemon 权限失败回落 Quick Sudo；审计文本不含环境变量、命令参数、label 值、提交备注与 Compose 文件内容。
+- 单测：后端 1683 通过，前端 324 文件 / 3211 用例；`clippy -D warnings`、`fmt --check`、typecheck、build 全通过。
+- 真机：`scripts/smoke_docker_local.py` 覆盖各方法非法参数门禁；`scripts/simulate_docker_workbench.py` 跑通 Compose up/list/restart/stop/down、卷网络创建删除、容器 create→commit→export→清理与清理预览，结束后零残留。
+
 ## [0.7.19] — 2026-12-06
 
 正式版，汇总 beta.1～beta.6：只读连接 Quick Sudo 逐条确认 · Docker 面板 sudo 模式与空状态 · sz 下载兼容 lrzsz 0.13.x 与重复定位修复 · 补全菜单交互与删空恢复 · 多格式预览引擎升级。
