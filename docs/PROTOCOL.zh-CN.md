@@ -141,7 +141,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `serial/ports/list` | 本机串口清单（连接弹窗端口下拉数据源）：`{ports: [path], portDetails: [{path, description}]}`，按路径排序；枚举失败回落空清单，USB/PCI/Bluetooth 描述尽力标注 |
 | `serial/start`、`serial/write`、`serial/close` | 串口会话生命周期（回放见「串口终端回放」、写回压见「写序列化与回压」节）：`start {workbenchId, portName, baudRate(50–4000000，越界报错不静默钳制), dataBits?, parity?, stopBits?, flowControl?(缺省 none), backspaceMode?}` → `{sessionId, port, baudRate, binaryInput: true}`（binaryInput 为旧前端 JSON 兼容探测位），线路参数校验失败即 start 报错（绝不静默降级），开端口为阻塞 syscall 走 spawn_blocking；`write {sessionId, dataBase64(≤64KiB)}` → `{success: true}`——JSON 兜底车道（主路径 `serial/terminal/in` 二进制通道），Backspace 改写后进专用写线程队列，超限/队满整包丢弃并发 `serial/input/dropped`（不报错）、会话死亡报错；`close {sessionId}` → `{success: true}`，摘除会话并唤醒写线程退出 |
 | `local/wallpaper/get`、`local/wallpaper/set`、`local/wallpaper/clear` | 工作台背景图（桌面形态）：`get` 返回 `{dataUrl: "data:image/<png|jpeg|webp>;base64,…"}`，无背景时返回 `{}`；`set` 接受 `{imageBase64}`，≤8 MiB 且仅 png/jpeg/webp 魔数，原子落盘 `<plugin_data_dir>/wallpaper`，返回与 `get` 相同的 data URL 载荷；`clear` 幂等删除，返回 `{}` |
-| `docker/list`、`docker/logs`、`docker/action`、`docker/stats`、`docker/files/list`、`docker/files/read`、`docker/files/write`、`docker/files/delete`、`docker/logs/stream/start`、`docker/logs/stream/stop`、`docker/terminal/open`、`docker/terminal/close`、`docker/terminal/resize`、`docker/terminal/replay` | Docker 管理面板（参数 `target`/`cli`/`socket`/`host`/`sudo` 与全部语义见「Docker 管理面板」节）：`sudo` 为可选布尔显式 sudo 模式（缺省 `false`）——一次性命令在 `true` 时先走 Quick Sudo（失败回退 plain 一次），流式只用 `sudo -n`；`target:"local"` 传 `true` 返回 `Sudo mode is only available for SSH targets`。list 探针+七列容器清单，`needsSudo` 且配置 Quick Sudo 时自动提权重采（只读连接/白名单拒绝一律退回原 payload 不报错）；logs `tail` 钳 10–2000（缺省 200）、容器消失降级 `container: null`；action 动词白名单 `start/stop/restart/kill/rm`、`containerId` 限 12–64 位小写十六进制、执行前写审计、kill/rm 走确认门、只读连接直接拒绝；stats 对 1–50 个容器批量只读采样 CPU/内存/网络/块 IO/PIDs，CLI 或 daemon 不可用时 `available:false` 降级；files/list、files/read 只读浏览容器内目录与普通文件（最多 500 条 / 单次读取 1–8 MiB，只读连接放行）；files/write、files/delete 为破坏性写删（写 ≤64 KiB、原子覆盖、删除禁区与只读连接拒绝，执行前写审计） |
+| `docker/list`、`docker/logs`、`docker/action`、`docker/create`、`docker/rename`、`docker/commit`、`docker/prune/preview`、`docker/prune/apply`、`docker/images/pull`、`docker/images/push`、`docker/images/export`、`docker/images/tag`、`docker/images/untag`、`docker/images/history`、`docker/compose/list`、`docker/compose/action`、`docker/compose/up`、`docker/resources/list`、`docker/resources/create`、`docker/resources/remove`、`docker/engine/info`、`docker/stats`、`docker/files/list`、`docker/files/read`、`docker/files/write`、`docker/files/delete`、`docker/logs/stream/start`、`docker/logs/stream/stop`、`docker/terminal/open`、`docker/terminal/close`、`docker/terminal/resize`、`docker/terminal/replay` | Docker 管理面板（参数 `target`/`cli`/`socket`/`host`/`sudo` 与全部语义见「Docker 管理面板」节）：`sudo` 为可选布尔显式 sudo 模式（缺省 `false`）——一次性命令在 `true` 时先走 Quick Sudo（失败回退 plain 一次），流式只用 `sudo -n`；`target:"local"` 传 `true` 返回 `Sudo mode is only available for SSH targets`。list 探针+七列容器清单，`needsSudo` 且配置 Quick Sudo 时自动提权重采（只读连接/白名单拒绝一律退回原 payload 不报错）；logs `tail` 钳 10–2000（缺省 200）、容器消失降级 `container: null`；action 动词白名单 `start/stop/restart/pause/unpause/kill/rm`、`containerId` 限 12–64 位小写十六进制、执行前写审计、kill/rm 走确认门、只读连接直接拒绝；stats 对 1–50 个容器批量只读采样 CPU/内存/网络/块 IO/PIDs，CLI 或 daemon 不可用时 `available:false` 降级；files/list、files/read 只读浏览容器内目录与普通文件（最多 500 条 / 单次读取 1–8 MiB，只读连接放行）；files/write、files/delete 为破坏性写删（写 ≤64 KiB、原子覆盖、删除禁区与只读连接拒绝，执行前写审计）；images/pull|push|export|tag|untag 为镜像写入（只读连接拒绝、执行前审计、显式 sudo 语义同动作族），images/history 只读列层；create 以表单子集创建容器（`docker run -d` / `docker create`，请求在 sidecar 全量校验、审计不含环境变量值与命令参数）；rename 修改容器名称（与动作同只读门与审计），commit 把容器当前文件系统固化为镜像（仓库/标签/备注校验，备注不入审计）；resources/list 只读采集镜像/卷/网络清单（`items` 逐 kind 形状见「资源清单与引擎概览」节），resources/create 创建卷/网络（名称/驱动/label 校验，内部网络开关；镜像走 images/pull|tag），resources/remove 删除单个镜像/卷/网络（id/name 门、只读连接拒绝、执行前审计），engine/info 返回版本/主机摘要与 `system df` 磁盘占用；compose/list 只读列出 Compose 项目（名称/状态/配置文件，插件缺失时降级），compose/action 按项目名执行 stop/restart/down、compose/up 用指定 compose 文件 `up -d`（均需 confirm + 只读门 + 审计）；prune/preview 只读列出各清理目标对象与可回收空间，prune/apply 需 `confirm:true` 并可带 `expectedCount` 防漂移（只读连接拒绝、执行前审计） |
 | `telnet/list`、`vnc/list`、`rdp/list`、`serial/list` | 活跃非 SSH 会话清单（均含 `sessionId`、`workbenchId`、逻辑端点和创建时间；Telnet/VNC saved connection 会额外带 `connectionId`、`runtimeHost`、`runtimePort`）。工作台重建只按相同 `workbenchId` 回附，绝不按连接抢占另一标签页会话。 |
 | `telnet/replay`、`serial/replay`、`vnc/replay`、`rdp/replay` | Webview 重建回附的输出恢复：Telnet/Serial 重发序号制终端帧；VNC 重发当前完整 framebuffer；RDP 重发一张有明确内存预算的完整合成 framebuffer，绝不重放不能独立恢复画面的增量 patch 序列。 |
 | `telnet/start`、`telnet/write`、`telnet/resize`、`telnet/close` | Telnet 会话生命周期（明文协议，逻辑/拨号端点分工见「生命周期与状态隔离」节，二进制通道见「二进制通道」节）：`start {workbenchId, host, port?(23), connectionId?, runtimeHost?, runtimePort?, enterMode?("crlf"\|"cr"\|"lf"), backspaceMode?("del"\|"ctrl_h"), cols?(120), rows?(32), autoLogin?}` → `{sessionId, host, port}`——实际拨号只用 runtime 端点（缺省回落逻辑端点），`autoLogin` 为 expect `rules`（tssh/JSON 文法，同 `triggers/validate`）或 NyaTerm 式 `declarative`（提示词正则+凭据+成功/失败判定+重试预算）二选一，配置非法即 start 报错、凭据 Debug 全程脱敏。请求未带 `autoLogin` 且 `connectionId` 命中连接表单暂存密码（`connection/connect` 生命周期投递的 `connection.password`，见「非 SSH 连接凭据暂存」）时，sidecar 以内置默认提示词正则合成 `declarative` 自动登录——表单存了密码即自动登录的用户意图；弹窗路径显式携带 `autoLogin` 时以请求为准；`write {sessionId, dataBase64(≤64KiB)}` → `{success: true}`——JSON 兜底（主路径 `telnet/terminal/in`），死会话报 `Telnet session was not found or expired`；`resize {sessionId, cols, rows}` 钳 1..=65535 后经泵发 NAWS；`close {sessionId}` → `{success: true}` |
@@ -712,6 +712,87 @@ Docker 家族（`docker/list` / `docker/logs` / `docker/action` / `docker/stats`
 - **docker/files/write|delete 审计**（§5.8）：审计命令文本只含引擎、容器 id、动作、路径与字节数，例如 `<cli> exec <id> ... write <path> <bytes> bytes` / `<cli> exec <id> ... delete <path>`；**绝不包含文件内容或 `dataBase64`**。意图行在真正执行前落盘（sidecar 在执行前崩溃也能追溯），失败时追加错误行。
 
 MCP 面同名工具已随 #203 瘦身移出——容器巡检/生命周期走 `ssh_exec` 执行 `docker ps` 等命令（`docker ps` 在只读白名单内，需要 daemon 权限时由 Quick Sudo/`ssh_exec_sudo` 提权）；工作台 Docker 面板继续走上述 sidecar 方法族。
+
+### 镜像拉取 / 推送 / 导出 / 标签 / 层历史（docker/images/pull、push、export、tag、untag、history）
+
+写入面沿用 `docker/action` 的只读门、意图审计与 Quick Sudo 语义；历史是只读采集，只读连接放行。认证不接受请求内凭据：拉取/推送沿用引擎已有的 registry 登录状态。
+
+- **docker/images/pull**：`{sessionId|target, image, cli?, socket?, host?, sudo?}` → `{image, output}`。执行 `docker pull --quiet <image>`，单次等待上限 600s；`image` 过镜像引用字符集门（`[A-Za-z0-9_.-/:@+]`、1–512 字符、不得以 `-` 开头）。只读连接拒绝；审计 `<cli> pull <image>`。不做隐式进度事件，UI 以不确定进度展示。
+- **docker/images/push**：`{sessionId|target, image, cli?, socket?, host?, sudo?}` → `{success: true, image, output}`。执行 `docker push <image>`，单次等待上限 900s；`image` 必须是 `repository[:tag]`，拒绝 digest（`@`）与裸镜像 id（不可推送）。认证沿用引擎已有的 registry 登录，请求内不接受凭据；仓库未登录时返回 CLI 原始错误。只读连接拒绝；审计 `<cli> push <image>`。
+- **docker/images/export**：`{sessionId|target, image, path, ...}` → `{success: true, image, path, output}`。执行 `docker image save -o <path> <image>`，上限 600s；`path` 必须是**绝对路径**、以 `.tar` 结尾、不含 `..`/NUL/换行（在引擎主机落盘，随后可用 SFTP 下载）。`image` 可为 id 或引用。只读连接拒绝；审计 `<cli> image save -o <path> <image>`。不做流式下载，避免 sidecar 承担超大二进制转发。
+- **docker/images/tag**：`{sessionId|target, image, targetReference, ...}` → `{success: true, image, targetReference}`。`image` 可为镜像 id 或引用；`targetReference` 必须是 `repository[:tag]`，拒绝 digest（`@`）与裸镜像 id。执行 `docker tag <image> <targetReference>`，审计 `<cli> tag <image> <targetReference>`；只读连接拒绝。
+- **docker/images/untag**：`{sessionId|target, reference, ...}` → `{success: true, reference, output}`。按 tag/reference 执行 `docker rmi <reference>`，拒绝裸镜像 id 与 digest（按 id 删除走 `docker/resources/remove`）。只读连接拒绝；审计 `<cli> rmi <reference>`；若该 reference 是镜像最后一个标签，Docker 可能连带删除镜像，属预期破坏性语义。
+- **docker/images/history**（只读）：`{sessionId|target, image, ...}` → `{image, layers: [{id, createdAt, createdBy, size, sizeBytes, comment}]}`。执行 `docker history --no-trunc --format`（列：ID/CreatedAt/CreatedBy/Size/Comment），`<missing>` 层 id 原样返回；`sizeBytes` 按十进制单位换算。只读连接放行；显式 sudo-first，daemon 权限失败时自动 Quick Sudo 重采一次。
+
+### 容器创建与重命名（docker/create、docker/rename）
+
+写入面沿用 `docker/action` 的只读门、意图审计与 Quick Sudo 语义；请求在 sidecar 完成全部校验后才渲染 CLI 参数，用户输入永不进入脚本本体。
+
+- **docker/create**：`{sessionId|target, request: {name, image, command?: string[], environment?: string[], ports?: [{hostIp?, hostPort?, containerPort, protocol?}], mounts?: [{type: "bind"|"volume", source, target, readOnly?}], network?, restartPolicy?, start?}, cli?, socket?, host?, sudo?}` → `{id, name, started, output}`。
+  - `name` 必填，`[A-Za-z0-9][A-Za-z0-9_.-]{0,127}`；`image` 必填，字符集 `[A-Za-z0-9_.-/:@+]`、1–512 字符、不得以 `-` 开头。
+  - `environment` 每项必须 `KEY=VALUE`，KEY 为 `[A-Za-z_][A-Za-z0-9_]*`；`command` 1 项上限 8 KiB、最多 128 项；环境变量最多 128 项。
+  - `ports`: containerPort 1–65535，hostPort 0–65535（0 = 随机），protocol 仅 tcp/udp；hostIp 存在时必须同时给 hostPort，渲染为 `[ip]:host:container/proto`。
+  - `mounts`: `bind` 源必须是绝对路径，`volume` 源按卷名门禁；target 必须是绝对容器路径且不含 `..`/逗号；渲染为 `--mount type=...,source=...,target=...[ ,readonly]`。
+  - `restartPolicy`: `no`（缺省）/`always`/`unless-stopped`/`on-failure`/`on-failure:N`（N≤1000）。
+  - `start: true` 时执行 `docker run -d`，否则 `docker create`；返回输出中的容器 id（跳过 warning 行），解析不到 id 时返回错误。
+  - **安全**：远端命令由每个参数单独 shell 单引号转义后组合，固定 flag 不接收用户输入；本地目标 argv 直呼、无 shell。审计文本只含 `<cli> <run|create> <image> (name=<name>)`，**绝不包含环境变量值、命令参数或挂载源**。只读连接拒绝；显式 sudo 一旦实际执行即终态，仅提权管线不可用时回退 plain；plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+- **docker/rename**：`{sessionId|target, containerId, name, cli?, socket?, host?, sudo?}` → `{success: true, id, name}`。`containerId` 过 12–64 位小写十六进制门；`name` 规则同 create。执行 `docker rename <id> <name>`，只读连接拒绝、执行前审计（`docker rename <id> <name>`）、失败补错误行。Compose 管理的容器改名后 Compose 标签不会同步更新。
+
+### 容器提交为镜像（docker/commit）
+
+- `{sessionId|target, containerId, repository, tag?, message?, pause?, cli?, socket?, host?, sudo?}` → `{success, containerId, image, imageId|null, output}`。
+  - `containerId` 过 12–64 位小写十六进制门；`repository` 必须是仓库名（可带注册表端口 `host:5000/...`），**不接受 tag、digest 与裸镜像 id**——tag 由 `tag` 参数单独给，缺省 `latest`，字符集 `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`。
+  - `message` ≤512 字节、不含 NUL/换行；`pause` 缺省 `true`（传 `false` 追加 `--no-pause`，提交时不停容器）。
+  - 执行 `docker commit [-m <msg>] [--no-pause] <container> <repo:tag>`，上限 300s；返回值里的 `imageId` 从 CLI 输出的镜像 id 解析，解析不到为 `null`。
+  - 只读连接拒绝；审计工具名 `docker/commit`，文本只含 `<cli> commit <containerId> <repo:tag>`，**备注不会进入审计**；显式 sudo 一旦执行即终态，plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+
+### 清理（docker/prune/preview、docker/prune/apply）
+
+先预览再执行的两段式清理。目标参数名是 `pruneTarget`，与引擎选择参数 `target` 区分。
+
+- **docker/prune/preview**（只读）：`{sessionId|target, pruneTarget, cli?, socket?, host?, sudo?}` → `{available, needsSudo, target, count, items, reclaimable, reclaimableBytes}`。
+  - `pruneTarget`：`containers`（已停止/已创建/已死容器）、`images`（悬空镜像）、`volumes`（未使用卷）、`networks`（未使用网络）、`buildCache`（构建缓存）。其他值返回带可选值的可读错误。
+  - `items` 形状 `{id, label, detail}`：容器 `id/名称/镜像·状态`，镜像 `id/仓库:标签/大小`，卷 `名称/名称/驱动`，网络 `id/名称/驱动`；`buildCache` 没有可枚举对象，恒为空数组。
+  - `reclaimable` / `reclaimableBytes` 取 `docker system df` 中对应行；老引擎没有该行时降级为 `0B` / `0`。
+  - 只读连接放行；`sudo:true` 走 Quick Sudo-first（失败回退 plain 一次），`needsSudo` 时自动提权重采一次；任何提权失败都保留降级 payload，不报 RPC 错误。
+- **docker/prune/apply**（破坏性）：`{sessionId|target, pruneTarget, confirm: true, expectedCount?, cli?, socket?, host?, sudo?}` → `{success, target, reclaimed, output}`。
+  - 必须 `confirm: true`（缺省或其他值在任何 I/O 之前拒绝）。
+  - `expectedCount` 可选：执行前重采一次预览数量，与给定值不一致即拒绝（`Refusing to prune: ...`），避免预览后环境漂移误删。
+  - 执行 `docker container|image|volume|network|builder prune -f`；审计工具名 `docker/prune/apply`，审计/错误文本只含 `<cli> <verb> prune -f`（该动词不含任何用户输入）。只读连接拒绝；显式 sudo 一旦实际执行即终态，plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+  - `reclaimed` 解析输出中的 `Total reclaimed space:` 值，没有则为空串。
+  - **风险提示**：`volumes` 目标会删除未被容器引用的卷（其中可能仍有数据），UI 确认弹窗对此有显式警告；`images` 只清理悬空镜像，带标签的镜像不受影响。
+
+### Compose 项目清单（docker/compose/list）
+
+只读列出现有 Compose 项目，不做编排执行（up/down/restart 尚未接入）。
+
+- **docker/compose/up**（破坏性）：`{sessionId|target, configFile, project?, build?, confirm: true, cli?, socket?, host?, sudo?}` → `{success: true, project, configFile, build, output}`。
+  - `configFile` 必须是**绝对路径**、`.yml`/`.yaml` 结尾、不含 `..`/NUL/换行（引擎主机上的路径）；`project` 可选，给了就过项目名门，不给则由 CLI 从文件/目录推导。
+  - 必须 `confirm: true`（会创建或重建容器）；`build: true` 追加 `--build`。执行 `<cli> compose [-p <project>] -f <file> up -d [--build]`，上限 600s。
+  - 只读连接拒绝；审计工具名 `docker/compose/up`，文本只含 cli、`-p`/`-f` 与动作；sudo 语义同动作族。
+
+- **docker/compose/action**（破坏性）：`{sessionId|target, project, action: "stop"|"restart"|"down", confirm: true, cli?, socket?, host?, sudo?}` → `{success: true, project, action, output}`。
+  - `project` 过 1–63 字符门（字母数字开头，允许 `_ . -`），在进入 CLI 前拒绝；`action` 只接受 `stop` / `restart` / `down`，`up` 需要配置文件与环境变量，明确不开放。
+  - 必须 `confirm: true`；执行 `<cli> compose -p <project> <action>`，上限 300s。`down` 只移除项目容器，不加 `-v`，项目声明的卷保留。
+  - 只读连接拒绝；审计工具名 `docker/compose/action`，文本只含 `<cli> compose -p <project> <action>`；显式 sudo 一旦实际执行即终态，plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+- `{sessionId|target, cli?, socket?, host?, sudo?}` → `{available, needsSudo, composeVersion, projects: [{name, status, state, running, total, configFiles}]}`。
+  - 采集：`<cli> compose version --short` 判断插件是否存在，随后 `<cli> compose ls --all --format json`；两段都走固定脚本 / 本机 argv，无用户输入进入命令。
+  - `status` 保留 CLI 原文（如 `running(2)`），`state` 是括号前状态词小写，`running`/`total` 由 `(N)` 解析（无括号时总量记 0）；`configFiles` 兼容字符串逗号分隔与数组两种 CLI 输出。
+  - compose 插件缺失（版本输出为空）或 daemon 不可达时返回 `available:false`（`needsSudo` 区分 daemon 权限失败），不报 RPC 错误；只读连接放行，显式 sudo-first 与自动提权语义同 `docker/resources/list`。
+
+### 资源清单与引擎概览（docker/resources/list、docker/resources/remove、docker/engine/info）
+
+只读采集镜像 / 卷 / 网络与引擎摘要，沿用同一套 `target` / `cli` / `socket` / `host` / `sudo` 参数与探针语义（`available` / `needsSudo` 判定同 `docker/list`）。
+
+- **docker/resources/list**：`{sessionId|target, resource: "images"|"volumes"|"networks", cli?, socket?, host?, sudo?}` → `{available, needsSudo, resource, items}`。`items` 按 `resource` 取形状：
+  - `images`：`{id, repoTags, repoDigests, createdAt, size, sizeBytes}`；同一镜像 id 的多行标签合并为一条，`<none>` 标签/摘要不返回；`size` 是 CLI 原文（如 `142MB`），`sizeBytes` 按十进制单位换算供排序。
+  - `volumes`：`{name, driver, scope, mountpoint}`；老 CLI 无 `.Mountpoint` 时该字段为空串。
+  - `networks`：`{id, name, driver, scope, internal}`；老 CLI 无 `.Internal` 时恒 `false`。
+  采集脚本先跑现代格式模板，输出为空时回退到不含新字段的老 CLI 模板（与 `PS_FORMAT_LEGACY` 同思路），不会把「模板不兼容」误报成空列表。本机目标 argv 直呼 CLI，无 shell。只读连接放行；`sudo:true` 走 Quick Sudo-first，失败回退 plain 一次，`needsSudo` 自动提权重采同 `docker/list`。
+- **docker/resources/create**（写入）：`{sessionId|target, resource: "volumes"|"networks", name, driver?, internal?, labels?: string[], cli?, socket?, host?, sudo?}` → `{success: true, resource, name, output}`。`resource` 只接受 `volumes` / `networks`（镜像由 `docker/images/pull|tag` 产生，传 `images` 返回带指引的错误）。`name`：卷 1–255、网络 1–128，字符集 `[A-Za-z0-9][A-Za-z0-9_.-]*`；`driver` 可选，`[A-Za-z0-9_.-]{1,64}`，缺省由 CLI 决定（卷 `local`、网络 `bridge`）；`internal` 只对网络生效，卷上出现即拒绝；`labels` 为 `KEY=VALUE` 字符串数组，最多 16 条、key `[A-Za-z0-9_.-]{1,64}`、value ≤256 字节且不含 NUL/换行。执行 `docker volume create` / `docker network create`，label 通过 `--label` 传入；审计工具名 `docker/resources/create`，审计文本只含 `<cli> <verb> create <name>`，**不含 label 值**。只读连接拒绝；显式 sudo 一旦实际执行即终态，plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+- **docker/resources/remove**（破坏性）：`{sessionId|target, resource, id, cli?, socket?, host?, sudo?}` → `{success: true, id, output}`。删除动词固定为 `image rm` / `volume rm` / `network rm`；`id` 按资源类型过门——镜像 `^(sha256:)?[0-9a-f]{12,64}$`、卷名 `[A-Za-z0-9][A-Za-z0-9_.-]{0,254}`、网络 id `^[0-9a-f]{12,64}$`。`target:"ssh"` 在只读连接上直接拒绝；审计工具名为 `docker/resources/remove`，意图行先落盘、失败补错误行（只含 cli/资源类型/id，不含内容）。显式 sudo 一旦实际执行即终态（非零退出也不回退重跑），仅提权管线不可用时回落 plain；plain 命中 daemon 权限失败才走 Quick Sudo 回落。
+- **docker/engine/info**（只读）：`{sessionId|target, cli?, socket?, host?, sudo?}` → `{available, needsSudo, version, info, summary, diskUsage}`。`version` / `info` 是 `docker version --format '{{json .}}'` 与 `docker info --format '{{json .}}'` 的原始 JSON（解析失败为 `null`）；`summary` 投影 `engineVersion` / `apiVersion` / `operatingSystem` / `architecture` / `kernelVersion` / `storageDriver` / `containers*` / `images` / `dockerRootDir` / `securityOptions` / `warnings`；`diskUsage` 解析 `docker system df`（`images` / `containers` / `volumes` / `buildCache` 等行，含 size 原文、字节数与可回收百分比）。CLI 或 daemon 不可用时 `available:false` 降级，不返回 RPC 错误。只读连接放行；自动提权语义同 `docker/resources/list`。
+- **Windows 远端**：新方法目前只走 POSIX 采集器；Windows OpenSSH 默认 shell 无 `sh` 时按 `available:false` 降级（不自动改走 cmd 版），容器列表的 cmd 兜底不受影响。
 
 ### Sudo 模式（显式）
 

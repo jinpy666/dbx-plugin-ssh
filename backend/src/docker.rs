@@ -22,6 +22,16 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+mod audit;
+pub mod compose;
+#[cfg(test)]
+mod compose_tests;
+pub mod container_commit;
+#[cfg(test)]
+mod container_commit_tests;
+pub mod container_ops;
+#[cfg(test)]
+mod container_ops_tests;
 mod engine;
 mod files;
 #[cfg(test)]
@@ -29,11 +39,26 @@ mod files_tests;
 mod files_write;
 #[cfg(test)]
 mod files_write_tests;
+pub mod image_ops;
+#[cfg(test)]
+mod image_ops_tests;
 mod local;
 mod logs_batch;
 mod logs_stream;
 mod mutations;
 mod parse;
+pub mod prune;
+#[cfg(test)]
+mod prune_tests;
+mod resources;
+pub mod resources_create;
+#[cfg(test)]
+mod resources_create_tests;
+mod resources_engine;
+mod resources_local;
+pub mod resources_rpc;
+#[cfg(test)]
+mod resources_tests;
 pub mod rpc;
 mod scripts;
 mod stats;
@@ -55,6 +80,9 @@ pub use local::*;
 pub use logs_batch::*;
 pub use logs_stream::*;
 pub use parse::*;
+pub use resources::*;
+pub use resources_engine::*;
+pub use resources_local::*;
 pub use scripts::*;
 pub use stats::*;
 pub use streams::*;

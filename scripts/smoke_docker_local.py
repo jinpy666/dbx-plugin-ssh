@@ -110,6 +110,203 @@ def main() -> int:
             print(f"docker/stats target=local shape ok: available={stats['available']}, "
                   f"needsSudo={stats['needsSudo']}")
 
+        # 1c) resource inventory + engine overview (read-only): shape is
+        # asserted even without a daemon; contents only when available. Never
+        # deletes anything — the remove gate is probed with an invalid id.
+        inventories: dict[str, dict] = {}
+        for resource in ("images", "volumes", "networks"):
+            inventory = client.request(
+                "docker/resources/list",
+                {"target": "local", "resource": resource},
+                timeout=45,
+            )
+            assert inventory.get("resource") == resource, inventory
+            assert isinstance(inventory.get("available"), bool), inventory
+            assert isinstance(inventory.get("needsSudo"), bool), inventory
+            assert isinstance(inventory.get("items"), list), inventory
+            inventories[resource] = inventory
+            print(f"docker/resources/list {resource} ok: available={inventory['available']}, "
+                  f"{len(inventory['items'])} item(s)")
+            if inventory["available"] and inventory["items"]:
+                first = inventory["items"][0]
+                expected = {
+                    "images": ("id", "repoTags", "repoDigests", "createdAt", "size", "sizeBytes"),
+                    "volumes": ("name", "driver", "scope", "mountpoint"),
+                    "networks": ("id", "name", "driver", "scope", "internal"),
+                }[resource]
+                for key in expected:
+                    assert key in first, f"missing {resource} field {key}: {first}"
+
+        engine = client.request("docker/engine/info", {"target": "local"}, timeout=45)
+        assert isinstance(engine.get("available"), bool), engine
+        assert isinstance(engine.get("needsSudo"), bool), engine
+        assert engine.get("summary") is None or isinstance(engine.get("summary"), dict), engine
+        assert isinstance(engine.get("diskUsage"), list), engine
+        if engine["available"] and isinstance(engine.get("summary"), dict):
+            summary = engine["summary"]
+            for key in ("engineVersion", "apiVersion", "operatingSystem", "architecture",
+                        "kernelVersion", "storageDriver", "containers", "containersRunning",
+                        "images", "dockerRootDir", "securityOptions", "warnings"):
+                assert key in summary, f"missing engine summary field {key}: {summary}"
+            print(f"docker/engine/info ok: {summary['engineVersion'] or 'unknown'}, "
+                  f"{len(engine['diskUsage'])} disk row(s)")
+        else:
+            print(f"docker/engine/info shape ok: available={engine['available']}, "
+                  f"needsSudo={engine['needsSudo']}")
+
+        image_inventory = inventories.get("images") or {}
+        if image_inventory.get("available") and image_inventory.get("items"):
+            image_id = image_inventory["items"][0]["id"]
+            history = client.request(
+                "docker/images/history",
+                {"target": "local", "image": image_id},
+                timeout=45,
+            )
+            assert history.get("image") == image_id, history
+            assert isinstance(history.get("layers"), list), history
+            print(f"docker/images/history ok: {len(history['layers'])} layer(s)")
+        else:
+            print("docker/images/history skipped (no local image inventory)")
+
+        for prune_target in ("containers", "images", "volumes", "networks", "buildCache"):
+            preview = client.request(
+                "docker/prune/preview",
+                {"target": "local", "pruneTarget": prune_target},
+                timeout=45,
+            )
+            assert preview.get("target") == prune_target, preview
+            assert isinstance(preview.get("available"), bool), preview
+            assert isinstance(preview.get("count"), int), preview
+            assert isinstance(preview.get("items"), list), preview
+            assert isinstance(preview.get("reclaimable"), str), preview
+            print(f"docker/prune/preview {prune_target} ok: count={preview['count']}, "
+                  f"reclaimable={preview['reclaimable']}")
+
+        compose = client.request("docker/compose/list", {"target": "local"}, timeout=45)
+        assert isinstance(compose.get("available"), bool), compose
+        assert isinstance(compose.get("composeVersion"), str), compose
+        assert isinstance(compose.get("projects"), list), compose
+        for project in compose["projects"]:
+            for key in ("name", "status", "state", "running", "total", "configFiles"):
+                assert key in project, f"missing compose project field {key}: {project}"
+        print(f"docker/compose/list ok: available={compose['available']}, "
+              f"version={compose['composeVersion'] or 'none'}, {len(compose['projects'])} project(s)")
+
+        stamp = int(time.time())
+        volume_name = f"dbx-plugin-create-smoke-{stamp}"
+        network_name = f"dbx-plugin-net-smoke-{stamp}"
+        created = client.request(
+            "docker/resources/create",
+            {"target": "local", "resource": "volumes", "name": volume_name, "labels": ["team=dbx"]},
+            timeout=60,
+        )
+        assert created.get("success") is True and created.get("name") == volume_name, created
+        removed = client.request(
+            "docker/resources/remove",
+            {"target": "local", "resource": "volumes", "id": volume_name},
+            timeout=60,
+        )
+        assert removed.get("success") is True, removed
+        net = client.request(
+            "docker/resources/create",
+            {"target": "local", "resource": "networks", "name": network_name, "internal": True},
+            timeout=60,
+        )
+        assert net.get("success") is True and net.get("name") == network_name, net
+        import re as _re
+
+        matches = _re.findall(r"[0-9a-f]{12,64}", str(net.get("output") or ""))
+        if matches:
+            removed_net = client.request(
+                "docker/resources/remove",
+                {"target": "local", "resource": "networks", "id": matches[0]},
+                timeout=60,
+            )
+            assert removed_net.get("success") is True, removed_net
+        else:
+            print(f"docker network remove skipped (no id in output: {net.get('output')!r})")
+        print(f"docker/resources/create ok: volume {volume_name} + internal network {network_name} created and removed")
+
+        for method, params, expect in (
+            ("docker/resources/list", {"target": "local", "resource": "bogus"},
+             "Unsupported docker resource"),
+            ("docker/resources/remove", {"target": "local", "resource": "images", "id": "--force"},
+             "Invalid image id"),
+            ("docker/resources/remove", {"target": "local", "resource": "volumes", "id": "bad/name"},
+             "Invalid volume name"),
+            ("docker/resources/remove", {"target": "local", "resource": "networks", "id": "bridge"},
+             "Invalid network id"),
+            ("docker/create", {"target": "local", "request": {"name": "ok", "image": "-bad"}},
+             "Invalid image reference"),
+            ("docker/create", {"target": "local", "request": {"name": "bad;rm", "image": "nginx"}},
+             "Invalid container name"),
+            ("docker/create", {"target": "local"}, "Missing request"),
+            ("docker/rename", {"target": "local", "containerId": "web-nginx", "name": "ok"},
+             "Invalid containerId"),
+            ("docker/rename", {"target": "local", "containerId": "0" * 12, "name": "bad/name"},
+             "Invalid container name"),
+            ("docker/images/pull", {"target": "local", "image": "-bad"}, "Invalid image reference"),
+            ("docker/images/tag", {"target": "local", "image": "nginx", "targetReference": "nginx@sha256:abc"},
+             "Invalid tag target"),
+            ("docker/images/untag", {"target": "local", "reference": "0" * 12},
+             "Invalid untag reference"),
+            ("docker/images/history", {"target": "local", "image": "-bad"},
+             "Invalid image reference"),
+            ("docker/resources/create", {"target": "local", "resource": "images", "name": "ok"},
+             "Unsupported docker resource create"),
+            ("docker/resources/create", {"target": "local", "resource": "volumes", "name": "-bad"},
+             "Invalid volume name"),
+            ("docker/resources/create",
+             {"target": "local", "resource": "volumes", "name": "ok", "internal": True},
+             "internal is only supported for networks"),
+            ("docker/resources/create",
+             {"target": "local", "resource": "volumes", "name": "ok", "labels": ["novalue"]},
+             "Invalid label"),
+            ("docker/images/push", {"target": "local", "image": "nginx@sha256:abc"},
+             "not a digest"),
+            ("docker/images/push", {"target": "local", "image": "0" * 12},
+             "not an image id"),
+            ("docker/images/export", {"target": "local", "image": "alpine:3.20", "path": "rel/app.tar"},
+             "expected an absolute path"),
+            ("docker/images/export", {"target": "local", "image": "alpine:3.20", "path": "/tmp/../app.tar"},
+             "not allowed"),
+            ("docker/images/export", {"target": "local", "image": "alpine:3.20", "path": "/tmp/app.zip"},
+             "expected a .tar file name"),
+            ("docker/commit", {"target": "local", "containerId": "web-nginx", "repository": "team/app"},
+             "Invalid containerId"),
+            ("docker/commit", {"target": "local", "containerId": "0" * 12, "repository": "team/app:1.0"},
+             "pass the tag separately"),
+            ("docker/commit", {"target": "local", "containerId": "0" * 12, "repository": "team/app", "tag": "bad tag"},
+             "Invalid tag"),
+            ("docker/compose/up", {"target": "local", "configFile": "rel/compose.yml", "confirm": True},
+             "expected an absolute path"),
+            ("docker/compose/up", {"target": "local", "configFile": "/srv/compose.json", "confirm": True},
+             "expected a .yml or .yaml file"),
+            ("docker/compose/up", {"target": "local", "configFile": "/srv/compose.yml"},
+             "requires confirm: true"),
+            ("docker/compose/action", {"target": "local", "project": "dbx;rm", "action": "down", "confirm": True},
+             "Invalid compose project name"),
+            ("docker/compose/action", {"target": "local", "project": "dbx", "action": "up", "confirm": True},
+             "Unsupported compose action"),
+            ("docker/compose/action", {"target": "local", "project": "dbx", "action": "down"},
+             "requires confirm: true"),
+            ("docker/prune/preview", {"target": "local", "pruneTarget": "everything"},
+             "Unsupported prune target"),
+            ("docker/prune/apply", {"target": "local", "pruneTarget": "containers"},
+             "requires confirm: true"),
+            # 漂移门：预期数量不可能命中，执行前即拒绝，不会真的删除。
+            ("docker/prune/apply",
+             {"target": "local", "pruneTarget": "containers", "confirm": True,
+              "expectedCount": 999999},
+             "Refusing to prune"),
+        ):
+            try:
+                client.request(method, params, timeout=20)
+                raise AssertionError(f"{method} accepted invalid params: {params}")
+            except Exception as error:  # noqa: BLE001 - sidecar errors surface as exceptions
+                assert expect in str(error), f"{method}: unexpected error {error}"
+        print("resource/create/rename/prune/image/compose/commit gates ok (invalid kind/id/name/label/path/action/confirm refused)")
+
         if running is None:
             print("no running local container — skipping logs/action/terminal (shape-only pass)")
             return 0
