@@ -4922,3 +4922,61 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **修复**：`@file-viewer/core` 将 `source.type` 视为文件扩展名而非 MIME（传入 `application/pdf` 会拼出 `.application/pdf`）。在 `previewResolver.ts` 新增 `extensionForMime`，`FileViewerPreview.vue` 改为传归一化扩展名 `viewerType`（保留 `File` 对象的真实 MIME），同步消除 `decodeTextDataUrls.spec.ts` 中硬编码的 `3.1.2` 路径并补齐回归单测。
 
 **验证**：`pnpm typecheck` 通过；`pnpm test` 308 files / 3108 tests passed；`pnpm build`、`python3 scripts/validate_repo.py` 与 RDP vendor 完整性校验通过。
+
+## Docker 能力对齐参考工作台：资源面/引擎概览、容器创建/重命名、镜像拉取/标签/历史（2026-12-06，分支 `codex/ssh/docker-resources`）
+
+**背景**：对标参考插件 Docker 工作台补齐能力面。本插件 Docker 面板原先只覆盖容器（列表/日志/终端/文件/指标/启停），按三批推进：资源清单 + 引擎概览 + 容器暂停/恢复 → 容器创建 + 重命名 → 镜像拉取/打标签/层历史。零新依赖，沿用固定 POSIX 采集脚本 + argv/白名单安全门 + Quick Sudo 管线 + 执行前审计模式。
+
+**批次一（资源清单 + 引擎概览 + 暂停/恢复）**：后端 `docker/resources/list`（镜像/卷/网络清单，老 CLI 模板回退，本机 argv 直呼）、`docker/resources/remove`（id/name 门、只读连接拒绝、显式 sudo 终态）、`docker/engine/info`（`version`/`info` JSON + `docker system df`）；动作白名单新增 `pause`/`unpause`。前端浮窗一级页签扩为容器/镜像/卷/网络/引擎（`DockerViewTabs`/`DockerResourceList`/`DockerEnginePane`），镜像按 id 合并多标签；七语 `docker-resources.ts`。
+
+**批次二（容器创建 + 重命名）**：后端 `docker/create`（表单在 sidecar 全量校验后执行 `docker run -d`/`docker create`，参数级 shell 单引号转义，审计不含环境变量值/命令参数/挂载源）、`docker/rename`（容器 id 门 + 名称门）。前端页头「+」创建弹窗（名称/镜像/命令参数/环境变量/端口/挂载/网络/重启策略/创建后启动，前端即时聚合错误）与行菜单「重命名」；七语 `docker-create.ts`。
+
+**批次三（镜像拉取/打标签/层历史）**：后端 `docker/images/pull`（`pull --quiet`，600s 上限，镜像引用字符集门）、`docker/images/tag`（目标必须 `repository[:tag]`，拒绝 digest/裸 id）、`docker/images/untag`（拒绝裸 id/digest，按 id 删除走 `resources/remove`；最后一个标签可能连带删镜像属预期）、`docker/images/history`（`history --no-trunc --format`，`<missing>` 层 id 原样，`sizeBytes` 十进制换算，只读放行 + sudo-first Quick Sudo 回落）。前端镜像页工具栏「拉取镜像」与行内「打标签」「镜像历史」（`DockerImageDialogs`，untag 暂只后端提供、UI 暴露整镜像删除）；七语 `docker-images.ts`。
+
+**验证**（2026-12-06）：`cargo test --locked` 1644 passed；`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 通过；`pnpm typecheck`、`pnpm test` 314 files / 3149 tests passed、`pnpm build` 通过；`validate_repo.py`、vendor lockstep/integrity、connection-forms、mock 注册表（backend 217 方法 / mock 136 / docs 218）PASS；`smoke_docker_local.py` 真机（OrbStack engine 29.8.2）：47 容器、100 镜像、159 卷、11 网络清单，引擎 4 行磁盘占用，`images/history` 26 层，13 个资源/创建/重命名/镜像非法参数门禁全拒，日志流/终端/文件读写/action 全链路正常；真机闭环另验：alpine 创建→重命名→改回→rm、`run -d` 启动→列表 running→kill+rm 清理。
+
+**剩余差距**（对照参考插件）：镜像推送/导出、按标签删除 UI、卷/网络创建、清理（prune）、Compose 管理、参考插件的 AI/MCP Docker 工具面。
+
+## Docker 能力对齐第四批：清理（prune）预览与执行（2026-12-06，分支 `codex/ssh/docker-resources`）
+
+**背景**：参考工作台提供资源清理（prune）入口；本插件此前只有单项删除，缺少「先看再删」的批量清理面。本批新增两段式清理，仍然零新增依赖、固定 POSIX 采集 + argv/白名单执行。
+
+**实现**：后端 `docker/prune/preview`（只读）按 `pruneTarget` 列对象——已停止/已创建/已死容器、悬空镜像、未使用卷、未使用网络，`buildCache` 只报可回收量；可回收量取 `docker system df` 对应行。`docker/prune/apply` 要求 `confirm:true`，可选 `expectedCount` 在执行前重采一次数量做漂移门，执行 `container|image|volume|network|builder prune -f`，审计工具名 `docker/prune/apply`、文本只含固定动词，复用动作族的只读门 / 显式 sudo 终态 / daemon 权限回落。目标参数命名为 `pruneTarget`，避免与引擎 `target` 冲突。前端引擎页新增「回收空间」目标按钮与确认弹窗（`DockerPruneDialog`），展示对象清单、可回收量与「卷可能仍含数据」警告，执行后回显回收量并刷新引擎与资源页；七语 `docker-prune.ts`。
+
+**验证**（2026-12-06）：`cargo test --locked`（含新增 10 个 prune 单测）、clippy `-D warnings`、fmt 通过；`pnpm typecheck`、`pnpm test`、`pnpm build` 通过；`validate_repo.py`、mock 注册表、`structure.spec` 行数预算通过；真机本机 Docker 预览（containers/images/volumes/networks/buildCache）与确认门、漂移门、非法目标门均按预期。
+
+## Docker 能力对齐第五批：卷/网络创建 + 镜像按标签删除（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/resources/create` 只接 `volumes` / `networks`（镜像仍走 pull/tag），名称（卷 1–255 / 网络 1–128 同字符集）、驱动、label 数量/键值字符集全部在进入 CLI 前校验；`internal` 仅网络有效，卷上出现即拒绝。执行 `docker volume|network create`，label 走 `--label`，审计文本只含 `<cli> <verb> create <name>`、不含 label 值；复用动作族只读门 / sudo 终态 / daemon 权限回落。前端资源页工具栏新增「创建」表单（名称/驱动/内部网络/标签，即时错误），镜像行新增「删除标签」下拉（按 `repoTags` 逐条 `docker/images/untag`，删最后一个标签会连带删层，弹窗显式提示）；七语 `docker-resource-actions.ts`。
+
+**验证**（2026-12-07）：新增后端 8 个 create 单测与前端 9（表单解析）+11（资源表格）+4（删标签弹窗）用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表、结构预算全部通过；真机 smoke 创建/删除一次性卷与网络并验证名称/资源类型/label 门禁。
+
+## Docker 能力对齐第六批：镜像推送与导出（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/images/push`（`docker push`，900s 上限，引用必须是 `repository[:tag]`，拒绝 digest 与裸 id，认证沿用引擎已有 registry 登录）与 `docker/images/export`（`docker image save -o <path>`，600s；路径要求绝对、`.tar` 结尾、无 `..`/NUL/换行，落在引擎主机后可用 SFTP 下载）。两者复用动作族只读门 / 执行前审计 / 显式 sudo 终态 / daemon 权限回落，审计文本只含 cli、动词、引用与路径。前端镜像行新增「推送」「导出」入口与对应弹窗（推送引用可编辑，无标签镜像禁用推送；导出路径做前端同规则预校验）；七语 `docker-image-transfer.ts`。
+
+**验证**（2026-12-07）：新增后端 2 组 push/export 单测（argv、引用与路径门）、前端数据面与表格用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；真机 smoke 覆盖 digest/裸 id 推送拒绝与相对路径/`..`/非 `.tar` 导出拒绝。
+
+## Docker 能力对齐第七批：Compose 项目清单（只读）与新一级视图（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/compose/list` 只读采集——先 `compose version --short` 探测插件，再 `compose ls --all --format json`；解析项目名、状态原文、`running/total`（兼容 `running(2)` 与无括号）、配置文件（兼容字符串与数组两种输出）。插件缺失/daemon 拒绝降级为 `available:false`（`needsSudo` 区分）。前端浮窗新增 Compose 页签与只读表格（状态徽标 `2/2`、配置文件列、未安装/需 sudo/空态/加载失败），并把资源侧视图分发抽到 `DockerResourceViews.vue`，让 `DockerWindow.vue` 从 600 行压回 590 行后仍有空间。七语 `docker-compose.ts`。
+
+**验证**（2026-12-07）：后端新增 8 个 compose 解析单测；前端新增 compose 归一化用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；真机 smoke 覆盖 compose 清单形状与插件缺失降级。
+
+## Docker 能力对齐第八批：Compose 受控动作（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/compose/action` 支持 `stop` / `restart` / `down`（`up` 需要配置文件与环境变量，明确不开放）。项目名过 1–63 字符门、动作白名单、`confirm: true` 在任何 I/O 前校验；执行 `docker compose -p <project> <action>`，300s 上限，`down` 不带 `-v` 以保留项目卷；复用动作族只读门 / 执行前审计 / sudo 终态 / daemon 权限回落。前端 Compose 行内新增三个动作按钮与确认弹窗（动作名 + 项目名 + 影响面），成功后自动重载清单；七语 `docker-compose-actions.ts`。mock 夹具拆出 `mockDockerOpsFixtures.ts`，让 `mockDockerFixtures.ts` 回到行数预算内。
+
+**验证**（2026-12-07）：后端新增 compose 动作单测（动作白名单/argv、项目名门）；前端新增 compose 数据面 3 个用例（加载、confirm 动作并重载、失败保留清单）；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；smoke 覆盖非法项目名 / 非法动作 / 缺 confirm 三类门禁（不执行真实编排动作）。
+
+## Docker 能力对齐第九批：Compose up（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/compose/up`——`configFile` 必须绝对路径、`.yml`/`.yaml`、无 `..`/NUL/换行；`project` 可选并过项目名门；`confirm: true` 与 `build` 开关。执行 `docker compose [-p <project>] -f <file> up -d [--build]`，600s 上限；只读门 / 执行前审计（只含 cli、`-p`/`-f` 与动作）/ sudo 终态 / daemon 权限回落同动作族。前端 Compose 行新增「启动」按钮，确认弹窗内可编辑 compose 文件路径（默认取 `ConfigFiles[0]`），前端同规则预校验；七语补 4 条文案。
+
+**验证**（2026-12-07）：后端新增 compose 文件门与 up argv 单测；前端新增 up 调用形状用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；smoke 覆盖相对路径 / 非 YAML / 缺 confirm 三类门禁（不执行真实 up）。
+
+## Docker 能力对齐第十批：容器提交为镜像（2026-12-07，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/commit`——`containerId` 过 12–64 位十六进制门；`repository` 必须是仓库名（允许注册表端口，拒绝 tag/digest/裸 id），`tag` 单独给（缺省 `latest`），`message` ≤512 字节且不含 NUL/换行，`pause` 缺省 true（false 时 `--no-pause`）。执行 `docker commit [-m msg] [--no-pause] <id> <repo:tag>`，300s 上限；审计只含 cli/容器 id/镜像名，**备注不入审计**；复用动作族只读门 / sudo 终态 / daemon 权限回落。前端容器行菜单新增「提交为镜像」与表单弹窗（仓库/标签/备注/暂停开关 + 即时校验）；七语 `docker-container-commit.ts`。
+
+**验证**（2026-12-07）：后端新增 5 个 commit 单测（仓库/tag/备注门、argv、审计脱敏）；前端补 row 事件与数据面用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；smoke 覆盖非法容器 id / 带 tag 的仓库 / 非法标签三类门禁。
