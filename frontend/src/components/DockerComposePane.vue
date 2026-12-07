@@ -3,6 +3,7 @@
 // 编排执行（up/down/restart）尚未接入，面板明确说明这一点，避免误以为可操作。
 import { ref } from "vue";
 import { Loader2, RefreshCw } from "@lucide/vue";
+import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import { useDockerCompose } from "../composables/useDockerCompose";
 import { dockerComposeStatusLabel } from "../lib/dockerCompose";
 import DockerComposeConfirmDialog from "./DockerComposeConfirmDialog.vue";
@@ -79,16 +80,18 @@ async function confirmAction(): Promise<void> {
       {{ props.t("docker.composeLoadFailed", { error }) }}
     </p>
 
-    <p v-else-if="loading && !payload.projects.length" class="docker-empty">
-      <Loader2 class="spinning" />{{ props.t("docker.resourceLoading") }}
-    </p>
+    <DockerLoadingBlock
+      v-if="loading && !payload.projects.length"
+      :t="props.t"
+      label-key="docker.resourceLoading"
+    />
 
     <div v-else-if="!payload.available" class="docker-empty docker-unavailable">
       <p class="docker-empty-title">{{ props.t("docker.composeUnavailable") }}</p>
       <p v-if="payload.needsSudo" class="docker-empty-hint">{{ props.t("docker.composeNeedsSudo") }}</p>
     </div>
 
-    <div v-else class="docker-compose-scroll">
+    <div v-else class="docker-compose-scroll" :class="{ 'is-refreshing': loading }" :aria-busy="loading">
       <p class="docker-compose-hint">{{ props.t("docker.composeHint") }}</p>
       <p v-if="!payload.projects.length" class="docker-empty" data-test="docker-compose-empty">
         {{ props.t("docker.composeEmpty") }}
@@ -171,6 +174,11 @@ async function confirmAction(): Promise<void> {
 
 .docker-compose-spacer {
   flex: 1 1 auto;
+}
+
+.docker-compose-scroll.is-refreshing {
+  opacity: 0.72;
+  transition: opacity 120ms ease;
 }
 
 .docker-compose-scroll {

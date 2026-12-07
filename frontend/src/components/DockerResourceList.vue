@@ -2,6 +2,7 @@
 // Docker 资源表格（镜像/卷/网络共用）：搜索、行选中、单行删除。
 // 数据加载/删除 RPC 在 useDockerResources；本组件只呈现并上抛事件。
 import { computed, ref } from "vue";
+import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import { Download, HardDriveDownload, Layers, Loader2, Plus, RefreshCw, Search, Tag, Tags, Trash2, Upload, X } from "@lucide/vue";
 import {
   dockerResourceRowKey,
@@ -160,9 +161,11 @@ function removeRow(row: DockerResourceRow): void {
       {{ props.t("docker.resourceRemoveFailed", { error: props.actionError }) }}
     </p>
 
-    <p v-if="props.loading && props.available === null" class="docker-empty">
-      <Loader2 class="spinning" />{{ props.t("docker.resourceLoading") }}
-    </p>
+    <DockerLoadingBlock
+      v-if="props.loading && props.available === null"
+      :t="props.t"
+      label-key="docker.resourceLoading"
+    />
 
     <div v-else-if="props.available === false" class="docker-empty docker-unavailable">
       <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
@@ -181,7 +184,12 @@ function removeRow(row: DockerResourceRow): void {
       </p>
     </div>
 
-    <div v-else class="docker-resource-table-wrap">
+    <div
+      v-else
+      class="docker-resource-table-wrap"
+      :class="{ 'is-refreshing': props.loading }"
+      :aria-busy="props.loading"
+    >
       <table v-if="props.kind === 'images'" class="docker-resource-table" data-test="docker-images-table">
         <thead>
           <tr>
@@ -499,6 +507,11 @@ function removeRow(row: DockerResourceRow): void {
     transform: rotate(360deg);
   }
 }
+.docker-resource-table-wrap.is-refreshing {
+  opacity: 0.72;
+  transition: opacity 120ms ease;
+}
+
 .docker-tag-menu-wrap {
   position: relative;
   display: inline-flex;

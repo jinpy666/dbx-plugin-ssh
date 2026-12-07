@@ -3,6 +3,7 @@
 // 只读视图；清理（prune）不在本轮范围内，避免在概览页引入新的执行面。
 import { ref } from "vue";
 import { Loader2, RefreshCw } from "@lucide/vue";
+import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import { useDockerEngine } from "../composables/useDockerEngine";
 import { useDockerPrune } from "../composables/useDockerPrune";
 import {
@@ -95,9 +96,11 @@ function diskLabel(kind: string): string {
       {{ props.t("docker.engineLoadFailed", { error }) }}
     </p>
 
-    <p v-if="loading && !payload.summary" class="docker-empty">
-      <Loader2 class="spinning" />{{ props.t("docker.resourceLoading") }}
-    </p>
+    <DockerLoadingBlock
+      v-if="loading && !payload.summary"
+      :t="props.t"
+      label-key="docker.resourceLoading"
+    />
 
     <div v-else-if="!payload.available" class="docker-empty docker-unavailable">
       <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>
@@ -107,7 +110,7 @@ function diskLabel(kind: string): string {
       </p>
     </div>
 
-    <div v-else class="docker-engine-scroll">
+    <div v-else class="docker-engine-scroll" :class="{ 'is-refreshing': loading }" :aria-busy="loading">
       <section v-if="payload.summary" class="docker-engine-cards">
         <div class="docker-engine-card">
           <span>{{ props.t("docker.engineVersion") }}</span>
@@ -252,6 +255,11 @@ function diskLabel(kind: string): string {
   flex: 1 1 auto;
   overflow: auto;
   padding: 6px 10px 12px;
+}
+
+.docker-engine-scroll.is-refreshing {
+  opacity: 0.72;
+  transition: opacity 120ms ease;
 }
 
 .docker-engine-cards {

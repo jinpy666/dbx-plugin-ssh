@@ -4980,3 +4980,10 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **实现**：后端 `docker/commit`——`containerId` 过 12–64 位十六进制门；`repository` 必须是仓库名（允许注册表端口，拒绝 tag/digest/裸 id），`tag` 单独给（缺省 `latest`），`message` ≤512 字节且不含 NUL/换行，`pause` 缺省 true（false 时 `--no-pause`）。执行 `docker commit [-m msg] [--no-pause] <id> <repo:tag>`，300s 上限；审计只含 cli/容器 id/镜像名，**备注不入审计**；复用动作族只读门 / sudo 终态 / daemon 权限回落。前端容器行菜单新增「提交为镜像」与表单弹窗（仓库/标签/备注/暂停开关 + 即时校验）；七语 `docker-container-commit.ts`。
 
 **验证**（2026-12-07）：后端新增 5 个 commit 单测（仓库/tag/备注门、argv、审计脱敏）；前端补 row 事件与数据面用例；`cargo test/clippy/fmt`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；smoke 覆盖非法容器 id / 带 tag 的仓库 / 非法标签三类门禁。
+
+## Docker 工作台 UI 一致性：统一各页签加载态（2026-12-07）
+
+**问题**：容器 / 镜像 / 卷 / 网络 / Compose / 引擎六个页签各自实现加载占位——文案在 `docker.loading` 与 `docker.resourceLoading` 之间混用、结构重复；Compose 刷新失败时会把已加载的表格整块替换成错误提示，引擎与资源页却保留内容。
+
+**修复**：新增 `DockerLoadingBlock`（转圈 + 文案 + `role=status` / `aria-live`，支持 `compact`），容器列表、资源表、引擎、Compose、清理弹窗统一使用并统一文案为 `docker.resourceLoading`；资源表 / 引擎 / Compose 的滚动区在刷新时加 `aria-busy` 与 `is-refreshing`（轻微降透明度），Compose 的错误提示改为叠加在内容之上、不再吞掉已加载的项目表。新增 `DockerLoadingBlock` 单测与「刷新失败保留表格」用例。
+
