@@ -3,6 +3,7 @@
 // 确认后由父层（useDockerPrune）执行 `docker/prune/apply`。
 // 本组件只呈现：预览加载/失败/不可用、执行中、执行结果都在父层状态里。
 import { Loader2, X } from "@lucide/vue";
+import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import {
   dockerPruneTargetLabelKey,
@@ -54,9 +55,7 @@ function targetLabel(): string {
         <span v-if="props.preview.needsSudo">{{ props.t("docker.pruneNeedsSudo") }}</span>
       </p>
 
-      <p v-else-if="props.loading" class="docker-empty">
-        <Loader2 class="spinning" />{{ props.t("docker.resourceLoading") }}
-      </p>
+      <DockerLoadingBlock v-else-if="props.loading" :t="props.t" label-key="docker.resourceLoading" compact />
 
       <template v-else-if="props.preview">
         <div class="docker-prune-meta">

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Docker 独立浮窗：容器列表 + 详情分屏，一级页签另有镜像/卷/网络/Compose/引擎。
 import { computed, onScopeDispose, ref, watch } from "vue";
-import { Loader2 } from "@lucide/vue";
+import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import DockerContainerList, { type DockerContainerRow } from "./DockerContainerList.vue";
 import DockerWindowHeader from "./DockerWindowHeader.vue";
 import DockerActionConfirmDialog from "./DockerActionConfirmDialog.vue";
@@ -339,9 +339,7 @@ onScopeDispose(stopDrag);
         {{ props.t("docker.actionFailed", { error: actionError }) }}
       </p>
 
-      <p v-if="loading && available === null" class="docker-empty">
-        <Loader2 class="spinning" />{{ props.t("docker.loading") }}
-      </p>
+      <DockerLoadingBlock v-if="loading && available === null" :t="props.t" label-key="docker.resourceLoading" />
 
       <div v-else-if="available === false" class="docker-empty docker-unavailable">
         <p class="docker-empty-title">{{ props.t("docker.unavailableTitle") }}</p>

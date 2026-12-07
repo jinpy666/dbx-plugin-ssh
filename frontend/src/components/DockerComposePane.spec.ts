@@ -76,6 +76,31 @@ describe("DockerComposePane", () => {
     sudo.wrapper.unmount();
   });
 
+  it("keeps the table when a refresh fails after a successful load", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({
+        available: true,
+        needsSudo: false,
+        composeVersion: "2.29.7",
+        projects: [
+          { name: "dbx", status: "running(1)", state: "running", running: 1, total: 1, configFiles: ["/srv/a.yml"] },
+        ],
+      })
+      .mockRejectedValueOnce(new Error("daemon unreachable"));
+    (window as unknown as { dbxPlugin: { invoke: typeof invoke } }).dbxPlugin = { invoke };
+    const wrapper = mount(DockerComposePane, {
+      props: { t, params: () => ({ target: "local" }), refreshSignal: () => 0 },
+    });
+    await flushPromises();
+    await wrapper.find('[data-test="docker-compose-refresh"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("docker.composeLoadFailed");
+    expect(wrapper.find('[data-test="docker-compose-table"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("dbx");
+    wrapper.unmount();
+  });
+
   it("opens the confirm dialog when an action is clicked", async () => {
     const { wrapper } = mountPane({
       available: true,
