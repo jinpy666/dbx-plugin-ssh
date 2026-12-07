@@ -148,6 +148,8 @@ pub enum DockerAction {
     Start,
     Stop,
     Restart,
+    Pause,
+    Unpause,
     Kill,
     Remove,
 }
@@ -158,6 +160,8 @@ impl DockerAction {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::Restart => "restart",
+            Self::Pause => "pause",
+            Self::Unpause => "unpause",
             Self::Kill => "kill",
             Self::Remove => "rm",
         }
@@ -171,10 +175,12 @@ pub fn parse_action(name: &str) -> Result<DockerAction, String> {
         "start" => Ok(DockerAction::Start),
         "stop" => Ok(DockerAction::Stop),
         "restart" => Ok(DockerAction::Restart),
+        "pause" => Ok(DockerAction::Pause),
+        "unpause" | "resume" => Ok(DockerAction::Unpause),
         "kill" => Ok(DockerAction::Kill),
         "rm" | "remove" => Ok(DockerAction::Remove),
         _ => Err(format!(
-            "Unsupported docker action '{}'. Supported: start, stop, restart, kill, rm",
+            "Unsupported docker action '{}'. Supported: start, stop, restart, pause, unpause, kill, rm",
             name
         )),
     }

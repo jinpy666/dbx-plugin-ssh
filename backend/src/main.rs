@@ -54,22 +54,17 @@ mod ssh;
 mod ssh_algorithms;
 mod startup_commands;
 mod startup_form;
+#[cfg(test)]
+mod structure_tests;
 mod sudo_allowlist;
 mod sudo_download;
 mod sudo_fs;
 mod sudo_profiles;
-// P3 自动决策接入面：观测回灌已挂（finish_upload/completed），决策器 decide()
-// 由显式 lzpack 模式的可行性校验在下一阶段消费；纯函数与常量暂由单测覆盖。
 mod task_provider;
 mod telnet_session;
 mod transfer_compress;
 mod transfer_history;
-// 并发多流预读窗口（ST12，issue #237 二期）：大文件下载并发分块预读的
-// 深度决策与窗口簿记纯逻辑；I/O 挂接在 ssh.rs 的 download_chunk 车道。
 mod transfer_multistream;
-// 传输性能模型（ST8/P3）：网络腿 EMA 回灌（finish_upload 完成点）、codec
-// 吞吐回灌（lzpack 预压/解压点）、显式 lzpack 顾问（start 预测日志）均已
-// 接入产品路径；decide() 是 advisor 的底层纯函数。
 mod transfer_schedule;
 mod transfer_throttle;
 mod triggers;
@@ -78,30 +73,26 @@ mod vault;
 mod vnc_session;
 mod x11;
 mod zmodem_detect;
-
-// 结构守卫（仅测试构建）：文件体积预算 + 冻结白名单，阻止代码库继续长成单体。
-#[cfg(test)]
-mod structure_tests;
-
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::model::{
+    path_from_sftp_uri, RuntimeEndpoint, SessionOpenRequest, StoredConnection, MAX_TRANSFER_SIZE,
+};
+use crate::ssh::{connection_id_param, filesystem_path, PromptDecision, SshRuntime};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use dbx_plugin_sdk::{
     PluginEmitter, PluginError, PluginHandler, PluginMetadata, PluginServer, PluginTransport,
     RequestContext,
 };
+use docker::image_ops::history as image_history;
+use docker::resources_rpc::{engine_info, resources_list, resources_remove};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
-
-use crate::model::{
-    path_from_sftp_uri, RuntimeEndpoint, SessionOpenRequest, StoredConnection, MAX_TRANSFER_SIZE,
-};
-use crate::ssh::{connection_id_param, filesystem_path, PromptDecision, SshRuntime};
 
 struct Plugin {
     runtime: Runtime,
@@ -114,18 +105,13 @@ struct Plugin {
     mcp: Arc<mcp::McpState>,
     watcher: Arc<file_watch::WatchRuntime>,
     connection_import: connection_import::ImportStream,
-    /// 非 SSH 连接（telnet/vnc/rdp）的已存凭据暂存：connection/connect 生命周期
-    /// 存、*\/start 合并、connection/disconnect 清（见 non_ssh_credentials 模块）。
+    /// 非 SSH 连接的已存凭据暂存：连、合并、断开时清（non_ssh_credentials）。
     non_ssh_creds: non_ssh_credentials::NonSshCredentials,
-    /// Scheduler Task Provider（io.dbx.ssh.tasks）：固定 task/* RPC 面
-    /// （validate/execute/start/stop/status）与常驻会话监管，见
-    /// src/task_provider.rs 与冻结契约 ADR §6。
+    /// Scheduler Task Provider（io.dbx.ssh.tasks）：task/* RPC 与常驻会话监管。
     tasks: Arc<task_provider::TaskProvider>,
-    /// 监控面板常驻采集任务（monitor/* RPC 面）：每连接一对快慢 exec 通道
-    /// + 环形缓冲，见 src/monitor.rs。
+    /// 监控面板常驻采集任务（monitor/* RPC 面）。
     monitors: monitor::MonitorRegistry,
-    /// 容器日志流注册表（docker/logs/stream/*）：并发上限、连接索引与关闭
-    /// 墓碑，见 src/docker/streams.rs。
+    /// 容器日志流注册表（docker/logs/stream/*），见 src/docker/streams.rs。
     docker_streams: docker::StreamRegistry,
 }
 
@@ -163,15 +149,12 @@ impl Plugin {
         })
     }
 
-    /// 连接级 SFTP 文件名编码判定（M16）：sessionId → connectionId →
-    /// 连接覆盖 > 全局偏好 > 缺省 auto。会话未知/已断开按未覆盖处理
-    /// （跟随全局），判定绝不因会话状态失败。
+    /// 连接级 SFTP 文件名编码判定（M16）：连接覆盖 > 全局偏好 > auto， 会话未知/已断开按未覆盖处理，判定绝不因会话状态失败。
     fn resolve_sftp_encoding(&self, session_id: &str) -> crate::sftp_name::NameEncoding {
         self.resolve_sftp_encoding_opt(Some(session_id))
     }
 
-    /// 同上，供 watchId/taskId 链上查不到所属会话的入口使用：None 时
-    /// 跳过连接覆盖直接回退全局（与"会话未知按未覆盖"语义一致）。
+    /// 同上，供 watchId/taskId 查不到所属会话的入口使用（None 直接回退全局）。
     fn resolve_sftp_encoding_opt(
         &self,
         session_id: Option<&str>,
@@ -439,9 +422,8 @@ impl Plugin {
                 }))
             }
             "connection/test" => {
-                // 本地 Shell 连接目标（io.dbx.ssh.local）：无 TCP 语义，可达性
-                // 无从探测；Shell 路径合法性留到任务真正 spawn 时校验（此时
-                // 才做默认 Shell 解析），test 阶段如实放行并回显登记结果。
+                // 本地 Shell 目标（io.dbx.ssh.local）：无 TCP 语义，可达性无从
+                // 探测；Shell 路径合法性留到任务真正 spawn 时校验，此处如实放行。
                 if let Some(target) =
                     crate::local_target::LocalTarget::from_lifecycle_params(&params)?
                 {
@@ -456,8 +438,7 @@ impl Plugin {
                     }));
                 }
                 let endpoint = RuntimeEndpoint::from_lifecycle_params(&params)?;
-                // 串口无 TCP 语义（M32-B）：本地设备的可达性只能真开串口时校验，
-                // 测试阶段直接放行提示；rdp 与 telnet/vnc 同走 TCP probe。
+                // 串口无 TCP 语义（M32-B）：可达性只能真开串口校验，测试阶段放行。
                 if endpoint.protocol == "serial" {
                     return Ok(json!({
                         "success": true,
@@ -1552,10 +1533,29 @@ impl Plugin {
                 let connection_id = required_string(&params, "connectionId")?;
                 self.runtime.block_on(self.monitors.details(connection_id))
             }
-            // Docker 面板（docker/*）分派体在 docker/rpc.rs，字面量名供 mock 注册表脚本扫描。
             "docker/list" => docker::rpc::list(&self.ssh, &self.runtime, &params),
             "docker/logs" => docker::rpc::logs(&self.ssh, &self.runtime, &params),
             "docker/action" => docker::rpc::action(&self.ssh, &self.runtime, &params),
+            "docker/create" => docker::container_ops::create(&self.ssh, &self.runtime, &params),
+            "docker/rename" => docker::container_ops::rename(&self.ssh, &self.runtime, &params),
+            "docker/commit" => docker::container_commit::commit(&self.ssh, &self.runtime, &params),
+            "docker/images/pull" => docker::image_ops::pull(&self.ssh, &self.runtime, &params),
+            "docker/images/tag" => docker::image_ops::tag(&self.ssh, &self.runtime, &params),
+            "docker/images/untag" => docker::image_ops::untag(&self.ssh, &self.runtime, &params),
+            "docker/images/push" => docker::image_ops::push(&self.ssh, &self.runtime, &params),
+            "docker/images/export" => docker::image_ops::export(&self.ssh, &self.runtime, &params),
+            "docker/images/history" => image_history(&self.ssh, &self.runtime, &params),
+            "docker/prune/preview" => docker::prune::preview(&self.ssh, &self.runtime, &params),
+            "docker/prune/apply" => docker::prune::apply(&self.ssh, &self.runtime, &params),
+            "docker/resources/create" => {
+                docker::resources_create::create(&self.ssh, &self.runtime, &params)
+            }
+            "docker/compose/list" => docker::compose::list(&self.ssh, &self.runtime, &params),
+            "docker/compose/action" => docker::compose::action(&self.ssh, &self.runtime, &params),
+            "docker/compose/up" => docker::compose::up(&self.ssh, &self.runtime, &params),
+            "docker/resources/list" => resources_list(&self.ssh, &self.runtime, &params),
+            "docker/resources/remove" => resources_remove(&self.ssh, &self.runtime, &params),
+            "docker/engine/info" => engine_info(&self.ssh, &self.runtime, &params),
             "docker/stats" => docker::rpc::stats(&self.ssh, &self.runtime, &params),
             "docker/files/list" => docker::rpc::files_list(&self.ssh, &self.runtime, &params),
             "docker/files/read" => docker::rpc::files_read(&self.ssh, &self.runtime, &params),

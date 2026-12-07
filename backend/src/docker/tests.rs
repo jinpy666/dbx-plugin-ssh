@@ -198,12 +198,17 @@ fn action_whitelist_and_command_rendering() {
     assert_eq!(parse_action("start").unwrap(), DockerAction::Start);
     assert_eq!(parse_action("rm").unwrap(), DockerAction::Remove);
     assert_eq!(parse_action("remove").unwrap(), DockerAction::Remove);
+    assert_eq!(parse_action("pause").unwrap(), DockerAction::Pause);
+    assert_eq!(parse_action("unpause").unwrap(), DockerAction::Unpause);
     let error = parse_action("exec").unwrap_err();
     assert!(
         error.contains("Unsupported docker action 'exec'"),
         "{error}"
     );
-    assert!(error.contains("start, stop, restart, kill, rm"), "{error}");
+    assert!(
+        error.contains("start, stop, restart, pause, unpause, kill, rm"),
+        "{error}"
+    );
     assert!(parse_action("").is_err());
     assert!(parse_action("RM -RF /").is_err());
 
