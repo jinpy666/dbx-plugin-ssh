@@ -1,4 +1,4 @@
-export type DockerActionName = "start" | "stop" | "restart" | "kill" | "rm";
+export type DockerActionName = "start" | "stop" | "restart" | "pause" | "unpause" | "kill" | "rm";
 
 export interface DockerActionTarget {
   id: string;

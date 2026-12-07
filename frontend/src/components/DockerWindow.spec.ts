@@ -83,6 +83,35 @@ function mountWindow(options: MountOptions = {}) {
         return { available: stats.length > 0, needsSudo: false, sampledAt: 1, stats };
       }
       if (method === "docker/action") return { success: true, output: "" };
+      if (method === "docker/create") return { id: "5f4e3d2c1b0a", name: "new", started: true, output: "" };
+      if (method === "docker/rename") return { success: true, id: "x", name: String(params.name || "") };
+      if (method === "docker/resources/list") {
+        const resource = String(params.resource ?? "");
+        return {
+          available: true,
+          needsSudo: false,
+          resource,
+          items:
+            resource === "images"
+              ? [{
+                  id: "sha256:1a2b3c4d5e6f7081",
+                  repoTags: ["nginx:1.27"],
+                  repoDigests: [],
+                  createdAt: "2026-01-01",
+                  size: "142MB",
+                  sizeBytes: 142_000_000,
+                }]
+              : [],
+        };
+      }
+      if (method === "docker/engine/info") {
+        return {
+          available: true,
+          needsSudo: false,
+          summary: { engineVersion: "27.0.1", apiVersion: "1.46" },
+          diskUsage: [],
+        };
+      }
       throw new Error(`Unexpected host call: ${method}`);
     },
     onEvent: () => () => undefined,
@@ -171,6 +200,44 @@ describe("DockerWindow layout", () => {
     await flushPromises();
     await wrapper.find("[data-test='docker-float-close']").trigger("click");
     expect(wrapper.emitted("close")).toEqual([[]]);
+    wrapper.unmount();
+  });
+
+  it("opens the create dialog from the header and the rename dialog from a row", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.find("[data-test='docker-create-open']").trigger("click");
+    await flushPromises();
+    expect(document.body.querySelector("[data-test='docker-create-name']")).not.toBeNull();
+
+    await wrapper.findAll(".docker-row-trigger")[0]!.trigger("click");
+    await flushPromises();
+    const rename = [...document.body.querySelectorAll<HTMLButtonElement>(".docker-row-menu-item")]
+      .find((item) => item.textContent?.includes("docker.actionRename"));
+    expect(rename).toBeDefined();
+    rename!.click();
+    await flushPromises();
+    expect(document.body.querySelector("[data-test='docker-rename-input']")).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("switches between container, resource and engine views", async () => {
+    const { wrapper, calls } = mountWindow();
+    await flushPromises();
+
+    await wrapper.find("[data-test='docker-view-images']").trigger("click");
+    await flushPromises();
+    expect(wrapper.find("[data-test='docker-images-table']").exists()).toBe(true);
+    expect(calls.some((call) => call.method === "docker/resources/list" && call.params.resource === "images")).toBe(true);
+
+    await wrapper.find("[data-test='docker-view-engine']").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("docker.engineTitle");
+    expect(calls.some((call) => call.method === "docker/engine/info")).toBe(true);
+
+    await wrapper.find("[data-test='docker-view-containers']").trigger("click");
+    await flushPromises();
+    expect(detailName(wrapper)).toBe("web-1");
     wrapper.unmount();
   });
 

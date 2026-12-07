@@ -5,7 +5,7 @@ const contextListeners = new Set<(context: Record<string, unknown>) => void>();
 
 import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, mockSplitSessionsList, splitConnsFixtureCount } from "./mockConnFixtures";
 import { pluginStore } from "./lib/pluginStore";
-import { MOCK_CONNECT_TIMINGS, mockDockerFileRead, mockDockerFilesListing, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
+import { MOCK_CONNECT_TIMINGS, mockDockerContainerMutation, mockDockerFileRead, mockDockerFilesListing, mockDockerResources, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
 
 const fixtureParams = new URLSearchParams(location.search);
 // ?render=dom 强制关闭终端 WebGL 加速（pluginStore 偏好，见 lib/pluginStore.ts）：
@@ -1117,15 +1117,15 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     const containerId = String(input.containerId || "");
     if (!/^[0-9a-f]{12,64}$/.test(containerId)) throw new Error(`Invalid containerId '${containerId}': expected 12-64 lowercase hex characters`);
     const action = String(input.action || "");
-    if (!["start", "stop", "restart", "kill", "rm"].includes(action)) throw new Error(`Unsupported docker action '${action}'. Supported: start, stop, restart, kill, rm`);
+    if (!["start", "stop", "restart", "pause", "unpause", "kill", "rm"].includes(action)) throw new Error(`Unsupported docker action '${action}'. Supported: start, stop, restart, pause, unpause, kill, rm`);
     if (fixtureParams.get("docker") === "off") throw new Error(`${action} failed: docker CLI not found`);
     result = { success: true, output: `${containerId}\n` };
   }
-  // B2 容器指标：形状与降级叙事镜像 sidecar；夹具在 mockDockerFixtures.ts。
   else if (method === "docker/stats") {
     result = mockDockerStatsPayload((params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
   }
-  // B4 容器文件（只读）：夹具在 mockDockerFixtures.ts，形状镜像 sidecar。
+  else if (method === "docker/create" || method === "docker/rename" || method === "docker/images/pull" || method === "docker/images/tag" || method === "docker/images/untag" || method === "docker/images/history" || method === "docker/images/push" || method === "docker/images/export") result = mockDockerContainerMutation(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
+  else if (method === "docker/resources/list" || method === "docker/resources/remove" || method === "docker/compose/list" || method === "docker/compose/action" || method === "docker/compose/up" || method === "docker/commit" || method === "docker/resources/create" || method === "docker/engine/info" || method === "docker/prune/preview" || method === "docker/prune/apply") result = mockDockerResources(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
   else if (method === "docker/terminal/open") {
     // B5 容器终端：先返回 terminalId，再推 2 帧 → end（exited 0），走查
     // 终态与重试。输入通道在 end 前会回显，便于手动确认键入路径。

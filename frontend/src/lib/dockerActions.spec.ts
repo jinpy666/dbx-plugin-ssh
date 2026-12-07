@@ -18,7 +18,7 @@ describe("Docker lifecycle confirmation state", () => {
   });
 
   it("dispatches reversible actions directly without showing confirmation", () => {
-    for (const action of ["start", "stop", "restart"] as const) {
+    for (const action of ["start", "stop", "restart", "pause", "unpause"] as const) {
       expect(requestDockerAction(target, action)).toEqual({
         confirmation: null,
         dispatch: { id: target.id, action },

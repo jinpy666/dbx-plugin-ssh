@@ -11,6 +11,8 @@ const ACTION_LABEL_KEYS: Record<DockerActionName, string> = {
   start: "docker.actionStart",
   stop: "docker.actionStop",
   restart: "docker.actionRestart",
+  pause: "docker.actionPause",
+  unpause: "docker.actionResume",
   kill: "docker.actionKill",
   rm: "docker.actionRemove",
 };

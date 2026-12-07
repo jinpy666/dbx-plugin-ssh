@@ -3,7 +3,7 @@
 // 来源/数量、引擎徽标与设置弹层、刷新/轮询重试、sudo 开关、关闭。数据面
 // 全部留在父层，本组件只呈现并抛事件（sudo 开关仅 SSH 目标可用）。
 import { ref } from "vue";
-import { Loader2, RefreshCw, X } from "@lucide/vue";
+import { Loader2, Plus, RefreshCw, X } from "@lucide/vue";
 import DockerWhaleLogo from "./DockerWhaleLogo.vue";
 import DockerEngineSettingsPopover from "./DockerEngineSettings.vue";
 import { Switch } from "./ui/switch";
@@ -17,6 +17,7 @@ const props = defineProps<{
   engineSettings: DockerEngineSettings;
   pollPaused: boolean;
   loading: boolean;
+  canCreate: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   retryPolling: [];
   applySettings: [settings: DockerEngineSettings];
   setSudo: [enabled: boolean];
+  create: [];
 }>();
 
 const enginePopover = ref<InstanceType<typeof DockerEngineSettingsPopover>>();
@@ -41,6 +43,17 @@ function onSudoToggle(value: boolean): void {
     <span v-if="props.mode === 'local'" class="docker-source-badge">{{ props.t("docker.localSource") }}</span>
     <span v-if="props.available && props.containerCount" class="docker-count">{{ props.containerCount }}</span>
     <span class="docker-float-spacer" />
+    <button
+      v-if="props.canCreate"
+      type="button"
+      class="icon-button"
+      :title="props.t('docker.actionCreate')"
+      :aria-label="props.t('docker.actionCreate')"
+      data-test="docker-create-open"
+      @click="emit('create')"
+    >
+      <Plus />
+    </button>
     <button
       v-if="props.engineSettings.cli"
       type="button"

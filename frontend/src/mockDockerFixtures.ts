@@ -248,5 +248,269 @@ export function mockDockerFileRead(params: Record<string, unknown>): Record<stri
   };
 }
 
+// —— 资源清单 / 引擎概览（docker/resources/list|remove、docker/engine/info）——
+// 形状镜像 sidecar：`{available, needsSudo, resource, items}` 与
+// `{available, needsSudo, summary, diskUsage}`。?docker=off / sudo 走降级分支。
+
+const RESOURCE_KIND_SET = new Set(["images", "volumes", "networks"]);
+const IMAGE_ID_RE = /^(sha256:)?[0-9a-f]{12,64}$/;
+const NETWORK_ID_RE = /^[0-9a-f]{12,64}$/;
+const VOLUME_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/;
+
+function requireResourceKind(params: Record<string, unknown>): string {
+  const resource = String(params.resource ?? "");
+  if (!RESOURCE_KIND_SET.has(resource)) {
+    throw new Error(`Unsupported docker resource '${resource}'. Supported: images, volumes, networks`);
+  }
+  return resource;
+}
+
+function mockImages(): Record<string, unknown>[] {
+  return [
+    {
+      id: "sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+      repoTags: ["nginx:1.27", "nginx:latest"],
+      repoDigests: ["nginx@sha256:9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"],
+      createdAt: "2026-11-20 08:15:04 +0000 UTC",
+      size: "142MB",
+      sizeBytes: 142_000_000,
+    },
+    {
+      id: "sha256:2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a",
+      repoTags: ["redis:7-alpine"],
+      repoDigests: [],
+      createdAt: "2026-11-18 12:30:00 +0000 UTC",
+      size: "41.2MB",
+      sizeBytes: 41_200_000,
+    },
+    {
+      id: "sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b",
+      repoTags: ["postgres:16"],
+      repoDigests: [],
+      createdAt: "2026-10-02 21:30:00 +0000 UTC",
+      size: "432MB",
+      sizeBytes: 432_000_000,
+    },
+    {
+      id: "sha256:4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c",
+      repoTags: [],
+      repoDigests: [],
+      createdAt: "2026-09-12 04:00:00 +0000 UTC",
+      size: "78.5MB",
+      sizeBytes: 78_500_000,
+    },
+  ];
+}
+
+function mockVolumes(): Record<string, unknown>[] {
+  return [
+    { name: "pgdata", driver: "local", scope: "local", mountpoint: "/var/lib/docker/volumes/pgdata/_data" },
+    { name: "app-data", driver: "local", scope: "local", mountpoint: "/var/lib/docker/volumes/app-data/_data" },
+    { name: "cache", driver: "local", scope: "local", mountpoint: "/var/lib/docker/volumes/cache/_data" },
+  ];
+}
+
+function mockNetworks(): Record<string, unknown>[] {
+  return [
+    { id: "0f1e2d3c4b5a", name: "bridge", driver: "bridge", scope: "local", internal: false },
+    { id: "1a2b3c4d5e6f", name: "host", driver: "host", scope: "local", internal: false },
+    { id: "2b3c4d5e6f70", name: "none", driver: "null", scope: "local", internal: true },
+    { id: "3c4d5e6f7081", name: "app-net", driver: "bridge", scope: "local", internal: false },
+  ];
+}
+
+export function mockDockerResources(
+  method: string,
+  params: Record<string, unknown>,
+  fixtureMode: string | null,
+): Record<string, unknown> {
+  if (method.startsWith("docker/prune/")) return mockDockerPrune(method, params, fixtureMode);
+  if (method === "docker/compose/list") return mockDockerComposeList(fixtureMode);
+  if (method === "docker/compose/action") return mockDockerComposeAction(params, fixtureMode);
+  if (method === "docker/compose/up") return mockDockerComposeUp(params, fixtureMode);
+  if (method === "docker/commit") return mockDockerCommit(params, fixtureMode);
+  if (method === "docker/resources/create") return mockDockerResourceCreate(params, fixtureMode);
+  if (method === "docker/engine/info") {
+    if (fixtureMode === "off") {
+      return { available: false, needsSudo: false, summary: null, diskUsage: [] };
+    }
+    if (fixtureMode === "sudo") {
+      return { available: false, needsSudo: true, summary: null, diskUsage: [] };
+    }
+    return {
+      available: true,
+      needsSudo: false,
+      summary: {
+        engineVersion: "27.3.1",
+        apiVersion: "1.47",
+        operatingSystem: "Ubuntu 24.04.1 LTS",
+        architecture: "x86_64",
+        kernelVersion: "6.8.0-45-generic",
+        storageDriver: "overlay2",
+        containers: 4,
+        containersRunning: 2,
+        containersPaused: 1,
+        containersStopped: 1,
+        images: 4,
+        dockerRootDir: "/var/lib/docker",
+        securityOptions: ["name=apparmor", "name=seccomp,profile=builtin"],
+        warnings: [],
+      },
+      diskUsage: [
+        { kind: "images", total: 4, active: 3, size: "694MB", sizeBytes: 694_000_000, reclaimable: "78.5MB", reclaimableBytes: 78_500_000, reclaimablePercent: 11 },
+        { kind: "containers", total: 4, active: 2, size: "12.4MB", sizeBytes: 12_400_000, reclaimable: "3.1MB", reclaimableBytes: 3_100_000, reclaimablePercent: 25 },
+        { kind: "volumes", total: 3, active: 2, size: "1.2GB", sizeBytes: 1_200_000_000, reclaimable: "220MB", reclaimableBytes: 220_000_000, reclaimablePercent: 18 },
+        { kind: "buildCache", total: 12, active: 0, size: "880MB", sizeBytes: 880_000_000, reclaimable: "880MB", reclaimableBytes: 880_000_000, reclaimablePercent: 100 },
+      ],
+    };
+  }
+  const resource = requireResourceKind(params);
+  if (method === "docker/resources/remove") {
+    const id = String(params.id ?? "");
+    const valid =
+      resource === "images"
+        ? IMAGE_ID_RE.test(id)
+        : resource === "volumes"
+          ? VOLUME_NAME_RE.test(id)
+          : NETWORK_ID_RE.test(id);
+    if (!valid) throw new Error(`Invalid ${resource} id '${id}'`);
+    if (fixtureMode === "off") throw new Error(`${resource} remove failed: docker CLI not found`);
+    return { success: true, id, output: `${id}\n` };
+  }
+  const items =
+    resource === "images" ? mockImages() : resource === "volumes" ? mockVolumes() : mockNetworks();
+  if (fixtureMode === "off") {
+    return { available: false, needsSudo: false, resource, items: [] };
+  }
+  if (fixtureMode === "sudo") {
+    return { available: false, needsSudo: true, resource, items: [] };
+  }
+  return { available: true, needsSudo: false, resource, items };
+}
+
+// —— 容器创建 / 重命名（docker/create、docker/rename）——————————————
+// 形状镜像 sidecar：create → {id, name, started, output}；rename →
+// {success, id, name}。?docker=off 时与真实 CLI 缺失同形报错。
+
+const CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const IMAGE_REFERENCE_RE = /^[A-Za-z0-9_.\/:@+-]{1,512}$/;
+
+export function mockDockerContainerMutation(
+  method: string,
+  params: Record<string, unknown>,
+  fixtureMode: string | null,
+): Record<string, unknown> {
+  if (method.startsWith("docker/images/")) {
+    return mockDockerImageOps(method, params, fixtureMode);
+  }
+  if (method === "docker/rename") {
+    const containerId = String(params.containerId ?? "");
+    const name = String(params.name ?? "");
+    if (!CONTAINER_ID_RE.test(containerId)) {
+      throw new Error(`Invalid containerId '${containerId}': expected 12-64 lowercase hex characters`);
+    }
+    if (!CONTAINER_NAME_RE.test(name)) throw new Error(`Invalid container name '${name}'`);
+    if (fixtureMode === "off") throw new Error("rename failed: docker CLI not found");
+    return { success: true, id: containerId, name };
+  }
+  const request = (params.request ?? {}) as Record<string, unknown>;
+  const name = String(request.name ?? "");
+  const image = String(request.image ?? "");
+  if (!CONTAINER_NAME_RE.test(name)) throw new Error(`Invalid container name '${name}'`);
+  if (!IMAGE_REFERENCE_RE.test(image) || image.startsWith("-")) {
+    throw new Error(`Invalid image reference '${image}'`);
+  }
+  if (fixtureMode === "off") throw new Error("create failed: docker CLI not found");
+  const id = "5f4e3d2c1b0a99887766554433221100ffeeddccbbaa99887766554433221100";
+  return { id, name, started: request.start === true, output: `${id}\n` };
+}
+
+// —— 镜像操作（docker/images/pull|tag|untag|history）——————————————
+function mockDockerImageOps(
+  method: string,
+  params: Record<string, unknown>,
+  fixtureMode: string | null,
+): Record<string, unknown> {
+  if (method === "docker/images/history") {
+    return {
+      image: String(params.image ?? ""),
+      layers: [
+        {
+          id: "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+          createdAt: "2026-04-17T07:53:24+08:00",
+          createdBy: 'CMD ["/bin/sh"]',
+          size: "0B",
+          sizeBytes: 0,
+          comment: "buildkit.dockerfile.v0",
+        },
+        {
+          id: "<missing>",
+          createdAt: "2026-04-17T07:53:24+08:00",
+          createdBy: "ADD alpine-minirootfs.tar.gz / # buildkit",
+          size: "10.5MB",
+          sizeBytes: 10_500_000,
+          comment: "buildkit.dockerfile.v0",
+        },
+      ],
+    };
+  }
+  if (method === "docker/images/push") {
+    const reference = String(params.image ?? "");
+    if (!IMAGE_REFERENCE_RE.test(reference) || reference.startsWith("-") || reference.includes("@")) {
+      throw new Error(`Invalid push reference '${reference}': expected repository[:tag]`);
+    }
+    if (fixtureMode === "off") throw new Error("docker CLI not found");
+    return { success: true, image: reference, output: "" };
+  }
+  if (method === "docker/images/export") {
+    const path = String(params.path ?? "");
+    if (!path.startsWith("/") || path.includes("..") || !path.toLowerCase().endsWith(".tar")) {
+      throw new Error(`Invalid export path '${path}': expected an absolute .tar path`);
+    }
+    if (fixtureMode === "off") throw new Error("docker CLI not found");
+    return { success: true, image: String(params.image ?? ""), path, output: "" };
+  }
+
+  const image = String(params.image ?? "");
+  if (!IMAGE_REFERENCE_RE.test(image) || image.startsWith("-")) {
+    throw new Error(`Invalid image reference '${image}'`);
+  }
+  if (fixtureMode === "off") throw new Error("docker CLI not found");
+  if (method === "docker/images/pull") {
+    return { image, output: `{{SECRET_xvv4olyw}}` };
+  }
+  if (method === "docker/images/tag") {
+    const target = String(params.targetReference ?? "");
+    if (!IMAGE_REFERENCE_RE.test(target) || target.startsWith("-")) {
+      throw new Error(`Invalid tag target '${target}'`);
+    }
+    return { success: true, image, targetReference: target };
+  }
+  if (method === "docker/images/untag") {
+    const reference = String(params.reference ?? "");
+    if (!IMAGE_REFERENCE_RE.test(reference) || reference.startsWith("-")) {
+      throw new Error(`Invalid untag reference '${reference}'`);
+    }
+    return { success: true, reference, output: "" };
+  }
+  throw new Error(`Unexpected docker image method: ${method}`);
+}
+
 // 延迟/耗时夹具另置于 mockLatencyFixtures.ts；经此处转出，让 mockDbxHost 保持单一夹具入口。
 export { MOCK_CONNECT_TIMINGS, mockLatencyProbe } from "./mockLatencyFixtures";
+import {
+  mockDockerComposeAction,
+  mockDockerComposeList,
+  mockDockerComposeUp,
+  mockDockerCommit,
+  mockDockerPrune,
+  mockDockerResourceCreate,
+} from "./mockDockerOpsFixtures";
+export {
+  mockDockerComposeAction,
+  mockDockerComposeList,
+  mockDockerComposeUp,
+  mockDockerCommit,
+  mockDockerPrune,
+  mockDockerResourceCreate,
+};
