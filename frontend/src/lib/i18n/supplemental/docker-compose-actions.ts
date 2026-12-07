@@ -1,0 +1,103 @@
+// 增量文案表：Docker Compose 受控动作（stop / restart / down）。
+// `docker.composeActionStop|Restart|Down` 同时用在确认标题的动作名拼接里。
+
+export const dockerComposeActionsMessages: Record<string, Record<string, string>> = {
+  en: {
+    "docker.composeActionStop": "Stop",
+    "docker.composeActionRestart": "Restart",
+    "docker.composeActionDown": "Bring down",
+    "docker.composeActionTitle": "{action}: {project}",
+    "docker.composeActionWarning":
+      "Runs `docker compose -p <project> <action>` on the engine host. `Bring down` stops and removes the project's containers; project volumes are kept.",
+    "docker.composeActionSubmit": "Run",
+    "docker.composeActionFailed": "Action failed: {error}",
+    "docker.composeActionUp": "Up",
+    "docker.composeActionUpPath": "Compose file",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "Enter an absolute .yml or .yaml path",
+  },
+  es: {
+    "docker.composeActionStop": "Detener",
+    "docker.composeActionRestart": "Reiniciar",
+    "docker.composeActionDown": "Bajar",
+    "docker.composeActionTitle": "{action}: {project}",
+    "docker.composeActionWarning":
+      "Ejecuta `docker compose -p <project> <action>` en el host del motor. «Bajar» detiene y elimina los contenedores del proyecto; los volúmenes se mantienen.",
+    "docker.composeActionSubmit": "Ejecutar",
+    "docker.composeActionFailed": "La acción falló: {error}",
+    "docker.composeActionUp": "Levantar",
+    "docker.composeActionUpPath": "Archivo de Compose",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "Introduce una ruta absoluta .yml o .yaml",
+  },
+  it: {
+    "docker.composeActionStop": "Ferma",
+    "docker.composeActionRestart": "Riavvia",
+    "docker.composeActionDown": "Abbatti",
+    "docker.composeActionTitle": "{action}: {project}",
+    "docker.composeActionWarning":
+      "Esegue `docker compose -p <project> <action>` sull'host del motore. «Abbatti» ferma e rimuove i container del progetto; i volumi restano.",
+    "docker.composeActionSubmit": "Esegui",
+    "docker.composeActionFailed": "Azione non riuscita: {error}",
+    "docker.composeActionUp": "Avvia",
+    "docker.composeActionUpPath": "File Compose",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "Inserisci un percorso assoluto .yml o .yaml",
+  },
+  ja: {
+    "docker.composeActionStop": "停止",
+    "docker.composeActionRestart": "再起動",
+    "docker.composeActionDown": "ダウン",
+    "docker.composeActionTitle": "{action}: {project}",
+    "docker.composeActionWarning":
+      "エンジンのホストで `docker compose -p <project> <action>` を実行します。「ダウン」はプロジェクトのコンテナを停止・削除します（ボリュームは残ります）。",
+    "docker.composeActionSubmit": "実行",
+    "docker.composeActionFailed": "操作に失敗しました: {error}",
+    "docker.composeActionUp": "起動",
+    "docker.composeActionUpPath": "Compose ファイル",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": ".yml または .yaml の絶対パスを入力してください",
+  },
+  "pt-BR": {
+    "docker.composeActionStop": "Parar",
+    "docker.composeActionRestart": "Reiniciar",
+    "docker.composeActionDown": "Derrubar",
+    "docker.composeActionTitle": "{action}: {project}",
+    "docker.composeActionWarning":
+      "Executa `docker compose -p <project> <action>` no host do motor. «Derrubar» para e remove os contêineres do projeto; os volumes são mantidos.",
+    "docker.composeActionSubmit": "Executar",
+    "docker.composeActionFailed": "A ação falhou: {error}",
+    "docker.composeActionUp": "Subir",
+    "docker.composeActionUpPath": "Arquivo Compose",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "Informe um caminho absoluto .yml ou .yaml",
+  },
+  "zh-CN": {
+    "docker.composeActionStop": "停止",
+    "docker.composeActionRestart": "重启",
+    "docker.composeActionDown": "下线",
+    "docker.composeActionTitle": "{action}：{project}",
+    "docker.composeActionWarning":
+      "在引擎主机执行 `docker compose -p <项目> <动作>`。「下线」会停止并移除该项目容器，项目声明的卷会保留。",
+    "docker.composeActionSubmit": "执行",
+    "docker.composeActionFailed": "操作失败：{error}",
+    "docker.composeActionUp": "启动",
+    "docker.composeActionUpPath": "Compose 文件",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "请输入绝对路径的 .yml 或 .yaml 文件",
+  },
+  "zh-TW": {
+    "docker.composeActionStop": "停止",
+    "docker.composeActionRestart": "重啟",
+    "docker.composeActionDown": "下線",
+    "docker.composeActionTitle": "{action}：{project}",
+    "docker.composeActionWarning":
+      "在引擎主機執行 `docker compose -p <專案> <動作>`。「下線」會停止並移除該專案容器，專案宣告的磁碟區會保留。",
+    "docker.composeActionSubmit": "執行",
+    "docker.composeActionFailed": "操作失敗：{error}",
+    "docker.composeActionUp": "啟動",
+    "docker.composeActionUpPath": "Compose 檔案",
+    "docker.composeActionUpPathPlaceholder": "/srv/app/docker-compose.yml",
+    "docker.composeActionUpRequired": "請輸入絕對路徑的 .yml 或 .yaml 檔案",
+  },
+};
