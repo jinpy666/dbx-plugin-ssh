@@ -1,5 +1,33 @@
 use super::*;
 
+/// Publish every queued output chunk now. Called before state frames, control
+/// actions and channel teardown so nothing can overtake buffered PTY bytes.
+async fn flush_terminal_output(
+    batch: &mut TerminalOutputBatch,
+    session_id: &str,
+    replay: &Arc<AsyncMutex<ReplayBuffer>>,
+    emitter: &PluginEmitter,
+) {
+    if let Some(ready) = batch.flush() {
+        publish_terminal(session_id, ready.stream, ready.data, replay, emitter).await;
+    }
+}
+
+/// Feed one PTY chunk through the coalescer; the returned batches (stream
+/// switch and/or size cap, never a split fragment) publish in order.
+async fn queue_terminal_output(
+    batch: &mut TerminalOutputBatch,
+    session_id: &str,
+    stream: TerminalStream,
+    data: Vec<u8>,
+    replay: &Arc<AsyncMutex<ReplayBuffer>>,
+    emitter: &PluginEmitter,
+) {
+    for ready in batch.push(stream, data, Instant::now()) {
+        publish_terminal(session_id, ready.stream, ready.data, replay, emitter).await;
+    }
+}
+
 impl SshRuntime {
     pub(super) async fn open_session_timed(
         self: &Arc<Self>,
@@ -365,13 +393,27 @@ impl SshRuntime {
             // auto-sudo 匹配稳定 miss（帧边界取决于远端写盘分片，非确定）。
             // 只有 stdout 进文本观察链（stderr 直喂 recorder 原始字节）。
             let mut stdout_utf8_carry: Vec<u8> = Vec::new();
+            // #352：把同一 PTY 读循环里的连续小帧合并成有界批再发。洪峰时
+            // sshd 每包几百字节，宿主桥会把每一帧当独立事件（base64 + Tauri
+            // emit），事件率可达数万/秒；前置合帧把过桥事件数压回字节上限
+            // 的量级，且不改变字节顺序与流标签。
+            let mut output_batch = TerminalOutputBatch::new(TERMINAL_BATCH_BYTES, TERMINAL_BATCH_DELAY);
             loop {
                 // #326：提示符静默判定按尾巴形状精确唤醒，不再等 250ms ticker 对齐。
                 let settle_at = prompt_settle_deadline(pending_prompt_hook, initial_output.as_deref(), prompt_tail_since);
+                let output_at = output_batch.deadline();
                 tokio::select! {
+                    _ = wake_at(output_at) => {
+                        if let Some(ready) = output_batch.poll(Instant::now()) {
+                            publish_terminal(&task_id, ready.stream, ready.data, &replay, &emitter).await;
+                        }
+                    }
                     _ = async {
                         tokio::select! { _ = directory_timeout.tick() => {}, _ = wake_at(settle_at) => {} }
                     } => {
+                        // 控制/状态发布（启动尾部、hook、目录跟踪失败等）必须先
+                        // 排空已合帧的数据，避免状态帧越过更早的 PTY 字节。
+                        flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                         // #287 主路径：尾巴静默一拍即视为提示符。ticker 250ms
                         // 一跳、数据到达会刷新 prompt_tail_since，所以这里只
                         // 会在「shell 停在提示符等输入」时命中；持续输出的横幅
@@ -476,7 +518,11 @@ impl SshRuntime {
                             }));
                         }
                     }
-                    command = terminal_rx.recv() => match command {
+                    command = terminal_rx.recv() => {
+                        // 控制命令（键入/resize/目录跟踪/关闭）与已缓冲输出有
+                        // 序关系：先落屏再处理，避免 UI 看到的输出顺序倒置。
+                        flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
+                        match command {
                         Some(TerminalCommand::Input(data)) => {
                             // #287：用户在首个提示符出现前就输入。先补装
                             // hook，让脚本排在按键之前；否则脚本字节会在
@@ -694,6 +740,7 @@ impl SshRuntime {
                             break;
                         }
                         None => break,
+                        }
                     },
                     message = channel.wait() => {
                         let (data, stream) = match message {
@@ -707,6 +754,7 @@ impl SshRuntime {
                             // 「远端主动 EOF/Close」与流自然结束，为下一轮定位
                             // 是哪一侧先收线留下凭据（DBX 插件日志可见）。
                             Some(msg @ (ChannelMsg::Eof | ChannelMsg::Close)) => {
+                                flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                                 if let Some(data) = initial_output.take().filter(|data| !data.is_empty()) {
                                     publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
                                 }
@@ -721,11 +769,13 @@ impl SshRuntime {
                             // Eof/Close 不得降级为 remote-exit，前端据此保留
                             // tab 并提示「会话被远端终止」而不是静默关闭。
                             Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
+                                flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                                 disconnect_reason = Some(REMOTE_KILLED_REASON);
                                 eprintln!("[ssh] terminal session {task_id}: remote process killed by {signal_name:?}");
                                 continue;
                             }
                             Some(ChannelMsg::ExitStatus { exit_status }) => {
+                                flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                                 // 干净退出先到：同样预置 reason，供后续
                                 // Eof/Close 归档（exit_status 由终端输出自身呈现）。
                                 if disconnect_reason.is_none() {
@@ -734,13 +784,17 @@ impl SshRuntime {
                                 continue;
                             }
                             None => {
+                                flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                                 if let Some(data) = initial_output.take().filter(|data| !data.is_empty()) {
                                     publish_terminal(&task_id, TerminalStream::Stdout, data, &replay, &emitter).await;
                                 }
                                 eprintln!("[ssh] terminal session {task_id}: channel stream ended");
                                 break;
                             }
-                            _ => continue,
+                            _ => {
+                                flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
+                                continue;
+                            }
                         };
                         if stream == TerminalStream::Stdout {
                             let carry = &mut stdout_utf8_carry;
@@ -941,10 +995,11 @@ impl SshRuntime {
                                     }
                                 }
                             }
-                            publish_terminal(&task_id, stream, data, &replay, &emitter).await;
+                            queue_terminal_output(&mut output_batch, &task_id, stream, data, &replay, &emitter).await;
                         }
                         if directory_filter.take_failed() {
                             directory_tracking_enabled = false;
+                            flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
                             publish_terminal(
                                 &task_id,
                                 TerminalStream::State,
@@ -956,6 +1011,8 @@ impl SshRuntime {
                     }
                 }
             }
+            // 读循环结束前必须把已合帧的尾部输出落屏，再发断开状态帧。
+            flush_terminal_output(&mut output_batch, &task_id, &replay, &emitter).await;
             entry.connected.store(false, Ordering::Release);
             // Auto-stop an active session recording: the file is finalized
             // even when the workbench never sent `ssh/recording/stop`.

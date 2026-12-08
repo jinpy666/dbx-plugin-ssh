@@ -109,6 +109,7 @@ mod ssh_client;
 mod state;
 mod sudo_support;
 mod terminal;
+mod terminal_batch;
 mod terminal_stream;
 mod transfer_paths;
 mod transfer_registry;
@@ -160,6 +161,10 @@ use sudo_support::{
     DialTarget,
 };
 pub(crate) use sudo_support::{effective_sudo_profile, login_sudo_auth, resolved_sudo_auth};
+use terminal_batch::{
+    TerminalOutputBatch, BATCH_DELAY as TERMINAL_BATCH_DELAY,
+    MAX_BATCH_BYTES as TERMINAL_BATCH_BYTES,
+};
 pub(crate) use terminal_stream::NO_TERMINAL_SESSION_MESSAGE;
 use terminal_stream::{
     compare_history_rows, decode_stream_text, detect_remote_shell, directory_tracking_marker,

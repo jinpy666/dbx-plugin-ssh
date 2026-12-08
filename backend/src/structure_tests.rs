@@ -70,7 +70,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +65：#108 会话打开自动键入的证据门——hook 四条隐式路径 + 显式目录跟随
     // 各接一道 ssh/hook_gate.rs 的判定，启动命令/保活/探测按连接开关跳过。
     // +94：终端读循环接入只读 sudo 审批（请求入队/决策消费/失效清理）。
-    ("ssh/open_session.rs", 1049),
+    // +57：#352 终端输出前置合帧（64KiB/8ms）——读循环按批发布，压宿主桥事件率。
+    ("ssh/open_session.rs", 1106),
     ("otp_store.rs", 1029),
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
