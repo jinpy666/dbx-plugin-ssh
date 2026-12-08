@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, ref, type Ref } from "vue";
+import { collectClipboardHandleReads, scanClipboardHandles } from "../lib/clipboardEntries";
 import { filesFromClipboard } from "../lib/clipboardFiles";
 import { collectDropRootEntries, scanDroppedEntries, type DropRootEntry } from "../lib/dropEntries";
 import { planHostFileDrop } from "../lib/hostFileDrop";
@@ -319,14 +320,32 @@ function onLzpackUploadInput(event: Event) {
  * Native file paste is the browser-compatible bridge for Finder/Explorer
  * clipboard files. Text paste is deliberately left untouched so path/search
  * inputs and the remote SFTP clipboard keep their existing behavior.
+ *
+ * Chromium exposes a copied folder as a `DataTransferItem` whose
+ * `getAsFileSystemHandle()` resolves to a directory handle; `clipboardData.files`
+ * only carries a zero-byte directory placeholder (issue #353). Start the handle
+ * reads synchronously (paste user activation + transient item list), then scan
+ * asynchronously: root directories join the same folder-upload pipeline as
+ * drag-and-drop, everything else keeps the existing files lane.
  */
 function onSftpClipboardPaste(event: ClipboardEvent) {
   if (!connected.value || !canWrite.value) return;
-  const files = filesFromClipboard(event.clipboardData);
-  if (!files.length) return;
+  const data = event.clipboardData;
+  const handleReads = collectClipboardHandleReads(data?.items);
+  const files = filesFromClipboard(data);
+  if (!files.length && !handleReads?.length) return;
   event.preventDefault();
   event.stopPropagation();
-  void uploadLocalFiles(files).catch(showError);
+  void (async () => {
+    if (handleReads?.length) {
+      const scan = await scanClipboardHandles(handleReads);
+      if (scan.directories > 0) {
+        await uploadFolderFiles(scan.entries.map(folderEntryFromFile));
+        return;
+      }
+    }
+    if (files.length) await uploadLocalFiles(files);
+  })().catch(showError);
 }
 
 function onDrop(event: DragEvent) {

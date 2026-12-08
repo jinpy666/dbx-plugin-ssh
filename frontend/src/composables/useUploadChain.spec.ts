@@ -35,6 +35,8 @@ function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?
   const terminalDragActive = ref(false);
   const duplicatePolicy: Ref<"rename" | "ask" | "overwrite"> = ref(overrides?.duplicatePolicy ?? "rename");
   const session = ref<{ sessionId?: string } | undefined>(overrides?.sessionId ? { sessionId: overrides.sessionId } : undefined);
+  const uploadSource = vi.fn(async () => true);
+  const loadDirectory = vi.fn(async () => undefined);
   const chain = useUploadChain({
     t: (key) => key,
     showNotice: vi.fn(),
@@ -50,19 +52,19 @@ function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?
     terminalDragActive,
     sftpPaneOpen: ref(overrides?.sftpPaneOpen ?? false),
     terminalTransferBusy: ref(false),
-    uploadSource: vi.fn(async () => true),
+    uploadSource,
     loadTransferConcurrency: () => 3,
     loadTransferMaxActive: () => 3,
     loadTransferDuplicatePolicy: () => duplicatePolicy.value,
     transferDuplicateState: duplicatePolicy,
     transferTasks: {},
     terminal: () => undefined,
-    loadDirectory: vi.fn(async () => undefined),
+    loadDirectory,
     openTransferPanel: vi.fn(),
     joinRemote: (parent: string, name: string) => `${parent}/${name}`,
     sudoUpload: () => false,
   });
-  return { chain, dragActive, terminalDragActive, duplicatePolicy };
+  return { chain, uploadSource, loadDirectory, dragActive, terminalDragActive, duplicatePolicy };
 }
 
 describe("useUploadChain drag highlight lifecycle (issue #197)", () => {
@@ -180,5 +182,58 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
     invoke.mockClear();
     await expect(chain.resolveUploadDuplicateName("b.bin", "/root")).resolves.toEqual({ name: "b.bin", proceed: true });
     expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+// issue #353：Finder/Explorer 复制文件夹粘贴时，`clipboardData.files` 里只有
+// 一个 0 字节 File（目录占位），真正的目录树在 items[].getAsFileSystemHandle()
+// 里。旧实现只走 files 车道，把目录当空文件上传；这里守住粘贴入口改走目录
+// 句柄遍历 + 文件夹上传管线。
+describe("onSftpClipboardPaste pasted folder (issue #353)", () => {
+  afterEach(() => {
+    delete (window as { dbxPlugin?: unknown }).dbxPlugin;
+  });
+
+  function stubInvoke(result: (method: string) => unknown = () => undefined) {
+    const invoke = vi.fn(async (method: string, _params?: unknown) => result(method));
+    window.dbxPlugin = { invoke } as unknown as DbxPluginApi;
+    return invoke;
+  }
+
+  /** 最小 ClipboardEvent 替身：处理器只读 clipboardData / preventDefault / stopPropagation。 */
+  function fakePasteEvent(data: { files?: File[]; items?: unknown[] }): ClipboardEvent {
+    return {
+      clipboardData: data,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as ClipboardEvent;
+  }
+
+  it("traverses the pasted directory handle and uploads its file instead of the directory placeholder", async () => {
+    const invoke = stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const pasted = new File(["png"], "a.png", { type: "image/png" });
+    const directory = {
+      kind: "directory",
+      name: "shots",
+      entries: async function* () {
+        yield ["a.png", { kind: "file", name: "a.png", getFile: async () => pasted }];
+      },
+    };
+    const event = fakePasteEvent({
+      // Chromium 对目录粘贴暴露的 File 是 0 字节占位。
+      files: [new File([], "shots")],
+      items: [{ kind: "file", getAsFileSystemHandle: async () => directory }],
+    });
+
+    chain.onSftpClipboardPaste(event);
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(1));
+    const [name, size, , , targetDir] = uploadSource.mock.calls[0] as unknown as [string, number, unknown, unknown, string?];
+    expect(name).toBe("a.png");
+    expect(size).toBe(pasted.size);
+    expect(targetDir).toBe("/root/shots");
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(invoke.mock.calls.map(([method, params]) => [method, (params as { path?: string }).path])).toContainEqual(["sftp/createDirectory", "/root/shots"]);
   });
 });
