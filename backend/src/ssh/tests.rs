@@ -1241,6 +1241,49 @@ fn resumable_scan_lists_only_live_pending_uploads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 回归：finish 推送期间的任务已从 `uploads` 摘除并进入
+/// `finishing_uploads`，但 spool + sidecar meta 要等后台推送落定才删
+/// （`upload_finish.rs` 的收尾段）。`sftp/transfer/resumable` 若不把
+/// finish 中的 taskId 视为 live，就会把「已收满、正在推送」的上传列成
+/// 可续传——前端刷新传输面板时出现误导入口。`resumable_uploads()`（而非
+/// 纯扫描函数）才是 live 集合的来源，故在 runtime 层断言。
+#[test]
+fn resumable_scan_excludes_finishing_upload_tasks() {
+    let dir = temp_transfer_dir();
+    let runtime = SshRuntime::new(dir.clone());
+    // finishing 任务的 spool 已收满（spool_len == size），纯扫描会收下它。
+    spool_fixture(&runtime.transfer_dir, "t-finishing", "/srv/a.bin", 100, 100);
+    // 对照组：真正可续传的断点任务。
+    spool_fixture(&runtime.transfer_dir, "t-idle", "/srv/b.bin", 100, 40);
+    runtime.finishing_uploads.lock().unwrap().insert(
+        "t-finishing".to_string(),
+        FinishingUpload {
+            session_id: "s1".to_string(),
+            remote_path: "/srv/a.bin".to_string(),
+            size: 100,
+            transferred: Arc::new(AtomicU64::new(100)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_reason: Arc::new(Mutex::new(None)),
+            compression: CompressionMode::None,
+            sudo_staging: None,
+            lzpack_explicit: false,
+        },
+    );
+    let tasks = runtime.resumable_uploads().unwrap();
+    let ids = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|task| task["taskId"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        vec!["t-idle"],
+        "finishing upload must not be offered for resume: {tasks}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // 启动清扫（评审 H-2/L-2）：下载侧临时件整目录清空、上传孤儿 meta 与
 // 可再生的 .gz 清除、健康续传态（.part+.json）原样保留。
 #[test]
