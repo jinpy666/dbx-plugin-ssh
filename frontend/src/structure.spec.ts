@@ -29,7 +29,7 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   "./lib/i18n.ts": 5009,
-  "./mockDbxHost.ts": 2422,
+  "./mockDbxHost.ts": 2420,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,
 };

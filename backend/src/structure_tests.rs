@@ -86,13 +86,13 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("alert_triage.rs", 801),
     ("session_recording.rs", 794),
     ("local_fs.rs", 755),
-    ("docker/rpc.rs", 753),
     ("sftp_copy.rs", 715),
     ("keys.rs", 706),
     // +92：小文件上传收尾流水线（finish_sole_lane：FSYNC/FSTAT/FSETSTAT 一批
     // + await CLOSE，替代 flush + 路径 STAT + 甩手 CLOSE）与 create∥STAT 目标
     // 探测（CommitProbe），单文件上传从 ~6 个往返降到 4。
     ("ssh/upload_parallel.rs", 692),
+    ("docker/rpc.rs", 676),
     ("lzpack.rs", 674),
     // -13：提交序列改由 commit_remote_file_probed 承担（投机 aside ∥ 最终
     // rename 单往返），本文件只做编排。
