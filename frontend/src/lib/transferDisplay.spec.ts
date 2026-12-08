@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transferBarValue, transferBytesTitle, transferPercent, transferShownBytes } from "./transferDisplay";
+import { transferBarValue, transferBytesTitle, transferPercent, transferShowsPercent, transferShownBytes } from "./transferDisplay";
 import type { TransferTask } from "./transferQueue";
 
 function task(overrides: Partial<TransferTask>): TransferTask {
@@ -39,6 +39,27 @@ describe("transferBarValue", () => {
     expect(transferBarValue(task({ phase: "uploading" }))).toBe(25);
     expect(transferBarValue(task({ phase: "transferring" }))).toBe(25);
     expect(transferBarValue(task({}))).toBe(25);
+  });
+});
+
+describe("transferShowsPercent", () => {
+  it("hides the percent label for indeterminate bar phases", () => {
+    for (const phase of ["staging", "compressing", "decompressing", "ready"] as const) {
+      expect(transferShowsPercent(task({ phase }))).toBe(false);
+    }
+  });
+
+  it("shows the percent label for network phases and phase-less tasks", () => {
+    for (const phase of ["uploading", "fetching", "transferring"] as const) {
+      expect(transferShowsPercent(task({ phase }))).toBe(true);
+    }
+    expect(transferShowsPercent(task({}))).toBe(true);
+  });
+
+  it("agrees with the bar's determinate/indeterminate split", () => {
+    for (const phase of ["staging", "compressing", "decompressing", "ready", "uploading", "fetching", "transferring"] as const) {
+      expect(transferShowsPercent(task({ phase }))).toBe(transferBarValue(task({ phase })) !== undefined);
+    }
   });
 });
 

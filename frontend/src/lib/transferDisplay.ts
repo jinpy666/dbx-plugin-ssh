@@ -16,6 +16,12 @@ export function transferBarValue(task: TransferTask): number | undefined {
   return task.phase !== undefined && INDETERMINATE_BAR_PHASES.has(task.phase) ? undefined : transferPercent(task);
 }
 
+/** 百分比文案只在进度条可定量时展示：不定态阶段（本地 staging/压缩）隐藏，
+ * 避免百分比恒 0% 而字节行一路爬升造成的"传了两遍"观感（issue #352）。 */
+export function transferShowsPercent(task: TransferTask): boolean {
+  return transferBarValue(task) !== undefined;
+}
+
 /** staging/compressing 行展示的字节数：本地阶段计数（spool 缓存/压缩输入）；
  * 其余阶段是已推送/已接收计数。 */
 export function transferShownBytes(task: TransferTask): number {
