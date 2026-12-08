@@ -4,34 +4,23 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
-## [0.7.20-beta.1] — 2026-12-08
+## [0.7.20-beta.2] — 2026-12-08
 
-预发布：Docker 工作台能力对齐参考插件——资源/镜像/引擎/Compose 之外，补齐容器复制、
-资源详情与容器文件下载；同时修复文件夹粘贴、终端洪峰输出与传输进度显示。
+预发布：在 beta.1 的 Docker 工作台基础上补齐容器复制、资源详情与容器文件下载，
+并入文件夹粘贴、终端洪峰输出与传输进度修复。
 
-Pre-release: the Docker workbench catches up with the reference plugin — alongside
-resources, images, engine and Compose, it adds container cloning, resource details
-and container file download, with fixes for folder pasting, terminal output floods
-and transfer progress display.
+Pre-release: on top of beta.1's Docker workbench, this adds container cloning,
+resource details and container file download, plus fixes for folder pasting,
+terminal output floods and transfer progress.
 
 ### 新功能与增强
 
-- **Docker 资源视图**：浮窗一级页签扩展为容器 / 镜像 / 卷 / 网络 / Compose / 引擎。镜像按 id 合并多标签，卷与网络展示驱动/范围/挂载点，搜索按空白分词 AND；卷与网络支持创建（名称/驱动/label 校验）与删除。
-  **Docker resource views.** The window now has containers / images / volumes / networks / Compose / engine tabs. Images merge tags by id, volumes and networks show driver/scope/mountpoint, search is whitespace-token AND, and volumes/networks can be created (name/driver/label validation) and removed.
-- **镜像操作**：拉取、推送、导出为 `.tar`（引擎主机绝对路径）、打标签、按标签删除、层历史。推送沿用引擎已有的 registry 登录；导出不经过 sidecar 转发大文件。
-  **Image operations.** Pull, push, export to a `.tar` on the engine host, tag, delete one tag and inspect layer history. Push reuses the engine's registry login; export never streams large blobs through the sidecar.
-- **容器增量**：创建（名称/镜像/命令/环境变量/端口/挂载/网络/重启策略）、重命名、暂停/恢复、提交为镜像（仓库/标签/备注/暂停开关，备注不入审计）。
-  **Container additions.** Create (name/image/command/env/ports/mounts/network/restart policy), rename, pause/resume and commit to an image (repository/tag/message/pause; the message never reaches the audit log).
 - **容器复制**：容器行菜单新增「复制」，默认名 `<源名>-copy`。按 `docker inspect` 受控复制固定镜像 ID、命令、`KEY=value` 环境变量、用户、绝对工作目录、重启策略与非 Compose 标签；不复制端口、挂载、网络、特权、设备与资源限制。对话框提示环境变量/标签可能含敏感信息，且复制品不保留网络与挂载隔离。
   **Container clone.** A row action prefills `<source>-copy` and copies the pinned image ID, command, `KEY=value` environment entries, user, absolute working directory, restart policy and non-Compose labels from `docker inspect`, but never ports, mounts, networks, privileges, devices or resource limits. The dialog warns that env/labels may contain secrets and that network/mount isolation is not preserved.
 - **资源详情**：镜像/卷/网络行新增详情弹窗。镜像只投影安全字段（不含 `Config.Env` 与构建历史），卷不返回驱动 `Options`，网络展示 IPAM 与已挂接容器，并按 `docker ps -a --filter` 计算 usedBy。
   **Resource details.** Image/volume/network rows gain a details dialog. Images project safe fields only (no `Config.Env` or build history), volumes omit driver `Options`, networks show IPAM and attached containers, and usedBy is computed with `docker ps -a --filter`.
 - **容器文件下载**：文件页签每个文件行新增下载；按 4 MiB 分块调用只读 `docker/files/download`（默认 4 MiB、上限 8 MiB），优先流式写入宿主 `fileTransfer`，缺失时合并后 `saveFile`，浏览器环境回落 Blob 下载，带进度与错误提示。
   **Container file download.** Each file row can be downloaded in 4 MiB chunks through the read-only `docker/files/download` (4 MiB default, 8 MiB cap). Chunks stream to the host `fileTransfer` when available, otherwise merge into `saveFile`, with a Blob fallback in browsers plus progress and error reporting.
-- **引擎清理**：`docker system df` 概览与按目标清理（已停止容器 / 悬空镜像 / 未使用卷 / 未使用网络 / 构建缓存）。先预览对象与可回收空间，执行要求显式确认并携带预览数量，引擎侧漂移即拒绝。
-  **Engine cleanup.** `docker system df` overview plus per-target prune (stopped containers, dangling images, unused volumes, unused networks, build cache). Preview lists objects and reclaimable space; execution needs explicit confirmation and the previewed count, and is refused when the engine drifted.
-- **Compose**：项目清单（名称/状态/配置文件）与受控动作 stop/restart/down/up；`up` 使用绝对 `.yml`/`.yaml` 文件并可选 `--build`，`down` 保留项目卷。
-  **Compose.** Project listing (name/status/config files) with controlled stop/restart/down/up; `up` takes an absolute `.yml`/`.yaml` file and optionally `--build`, while `down` keeps project volumes.
 
 ### 修复
 
@@ -55,10 +44,36 @@ and transfer progress display.
 
 ### 安全与验证
 
-- 全部写入面沿用既有模型：只读连接拒绝、执行前审计、显式 sudo 一旦执行即终态、仅 daemon 权限失败回落 Quick Sudo；审计文本不含环境变量、命令参数、label 值、提交备注与 Compose 文件内容。
 - 解析与竞态加固：legacy 标记仅按整行匹配；终端关闭墓碑移入状态锁，消除同 ID 重开竞态。
 - 单测：后端 1719 通过，前端 331 文件 / 3249 用例；`clippy -D warnings`、`fmt --check`、typecheck、build 全通过。
-- 真机：`scripts/smoke_docker_local.py` 覆盖各方法非法参数门禁；`scripts/simulate_docker_workbench.py` 跑通 Compose up/list/restart/stop/down、卷网络创建删除、容器 create→commit→export→清理与清理预览，结束后零残留；新增校验覆盖容器复制字段（固定镜像/命令/env/user/workdir/重启策略/label，排除端口/挂载/网络）、资源详情安全投影与真实 usedBy，以及 3 MiB 文件分块下载 SHA-256 与容器内 `sha256sum` 一致。
+- 真机：容器复制字段逐项断言（固定镜像/命令/env/user/workdir/重启策略/label，排除端口/挂载/网络）；资源详情安全投影与真实 usedBy；3 MiB 文件分块下载 SHA-256 与容器内 `sha256sum` 一致。
+
+## [0.7.20-beta.1] — 2026-12-07
+
+预发布：Docker 工作台能力对齐参考插件。容器、镜像、卷与网络、引擎清理与
+Compose 五块补齐，跨十批提交。
+
+Pre-release: the Docker workbench catches up with the reference plugin across
+containers, images, volumes and networks, engine cleanup and Compose.
+
+### 新功能与增强
+
+- **Docker 资源视图**：浮窗一级页签扩展为容器 / 镜像 / 卷 / 网络 / Compose / 引擎。镜像按 id 合并多标签，卷与网络展示驱动/范围/挂载点，搜索按空白分词 AND；卷与网络支持创建（名称/驱动/label 校验）与删除。
+  **Docker resource views.** The window now has containers / images / volumes / networks / Compose / engine tabs. Images merge tags by id, volumes and networks show driver/scope/mountpoint, search is whitespace-token AND, and volumes/networks can be created (name/driver/label validation) and removed.
+- **镜像操作**：拉取、推送、导出为 `.tar`（引擎主机绝对路径）、打标签、按标签删除、层历史。推送沿用引擎已有的 registry 登录；导出不经过 sidecar 转发大文件。
+  **Image operations.** Pull, push, export to a `.tar` on the engine host, tag, delete one tag and inspect layer history. Push reuses the engine's registry login; export never streams large blobs through the sidecar.
+- **容器增量**：创建（名称/镜像/命令/环境变量/端口/挂载/网络/重启策略）、重命名、暂停/恢复、提交为镜像（仓库/标签/备注/暂停开关，备注不入审计）。
+  **Container additions.** Create (name/image/command/env/ports/mounts/network/restart policy), rename, pause/resume and commit to an image (repository/tag/message/pause; the message never reaches the audit log).
+- **引擎清理**：`docker system df` 概览与按目标清理（已停止容器 / 悬空镜像 / 未使用卷 / 未使用网络 / 构建缓存）。先预览对象与可回收空间，执行要求显式确认并携带预览数量，引擎侧漂移即拒绝。
+  **Engine cleanup.** `docker system df` overview plus per-target prune (stopped containers, dangling images, unused volumes, unused networks, build cache). Preview lists objects and reclaimable space; execution needs explicit confirmation and the previewed count, and is refused when the engine drifted.
+- **Compose**：项目清单（名称/状态/配置文件）与受控动作 stop/restart/down/up；`up` 使用绝对 `.yml`/`.yaml` 文件并可选 `--build`，`down` 保留项目卷。
+  **Compose.** Project listing (name/status/config files) with controlled stop/restart/down/up; `up` takes an absolute `.yml`/`.yaml` file and optionally `--build`, while `down` keeps project volumes.
+
+### 安全与验证
+
+- 全部写入面沿用既有模型：只读连接拒绝、执行前审计、显式 sudo 一旦执行即终态、仅 daemon 权限失败回落 Quick Sudo；审计文本不含环境变量、命令参数、label 值、提交备注与 Compose 文件内容。
+- 单测：后端 1683 通过，前端 324 文件 / 3211 用例；`clippy -D warnings`、`fmt --check`、typecheck、build 全通过。
+- 真机：`scripts/smoke_docker_local.py` 覆盖各方法非法参数门禁；`scripts/simulate_docker_workbench.py` 跑通 Compose up/list/restart/stop/down、卷网络创建删除、容器 create→commit→export→清理与清理预览，结束后零残留。
 
 ## [0.7.19] — 2026-12-06
 
