@@ -32,9 +32,15 @@ function mountPane(options: { target?: string; listings?: Record<string, Listing
       if (options.readError) throw new Error("permission denied");
       return { dataBase64: btoa("hello"), size: 5, truncated: false };
     }
+    if (method === "docker/files/download") {
+      const offset = Number(params.offset ?? 0);
+      const text = "hello".slice(offset);
+      return { path: params.path, offset, nextOffset: offset + text.length, size: 5, dataBase64: btoa(text), eof: true };
+    }
     return {};
   });
-  vi.stubGlobal("dbxPlugin", { invoke });
+  const saveFile = vi.fn(async () => ({ path: "/tmp/app.log" }));
+  vi.stubGlobal("dbxPlugin", { invoke, saveFile });
   const wrapper = mount(DockerFilesPane, {
     props: {
       t,
@@ -51,7 +57,7 @@ function mountPane(options: { target?: string; listings?: Record<string, Listing
       },
     },
   });
-  return { wrapper, calls, invoke };
+  return { wrapper, calls, invoke, saveFile };
 }
 
 const body = () => document.body;
@@ -67,6 +73,20 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
+});
+
+describe("DockerFilesPane download", () => {
+  it("downloads a file through the chunked RPC and host.saveFile", async () => {
+    const { wrapper, saveFile } = mountPane();
+    await flushPromises();
+    await row(wrapper, "app.log").find('[data-test="docker-file-download"]').trigger("click");
+    await flushPromises();
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    const [, bytes] = saveFile.mock.calls[0] as unknown as [unknown, Uint8Array];
+    expect(new TextDecoder().decode(bytes)).toBe("hello");
+    expect(wrapper.text()).not.toContain("docker.filesDownloadFailed");
+    wrapper.unmount();
+  });
 });
 
 describe("DockerFilesPane listing", () => {

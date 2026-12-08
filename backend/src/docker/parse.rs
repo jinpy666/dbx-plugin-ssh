@@ -70,6 +70,23 @@ pub fn parse_probe(output: &str) -> Probe {
     parse_probe_before(output, "DBXDOCKER_PS")
 }
 
+/// Splits a resource section at a legacy-format marker only when the marker
+/// is its own whole line. A container/volume/network name that happens to
+/// contain the marker text must not change the parse mode.
+pub(super) fn split_legacy_marker<'a>(
+    section: &'a str,
+    marker: &str,
+) -> (&'a str, Option<&'a str>) {
+    let mut offset = 0usize;
+    for line in section.split_inclusive('\n') {
+        if line.trim() == marker {
+            return (&section[..offset], Some(&section[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    (section, None)
+}
+
 /// Parses the tab-separated `docker ps` section. Malformed rows (wrong
 /// column count, empty ids) are skipped line by line — one bad row must
 /// never hide the rest of the list.
@@ -159,13 +176,7 @@ pub fn list_payload(output: &str) -> Value {
     let available = probe.docker_found && probe.daemon_ok;
     let needs_sudo = probe.docker_found && !probe.daemon_ok;
     let section = marker_section(output, "DBXDOCKER_PS", None);
-    let (modern, legacy) = match section.find(PS_LEGACY_MARKER) {
-        Some(index) => (
-            &section[..index],
-            Some(&section[index + PS_LEGACY_MARKER.len()..]),
-        ),
-        None => (section, None),
-    };
+    let (modern, legacy) = split_legacy_marker(section, PS_LEGACY_MARKER);
     let mut containers = parse_ps_section(modern);
     if let Some(legacy_section) = legacy {
         containers.extend(parse_ps_section_legacy(legacy_section));

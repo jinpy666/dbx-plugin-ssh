@@ -3,7 +3,7 @@
 // 数据加载/删除 RPC 在 useDockerResources；本组件只呈现并上抛事件。
 import { computed, ref } from "vue";
 import DockerLoadingBlock from "./DockerLoadingBlock.vue";
-import { Download, HardDriveDownload, Layers, Loader2, Plus, RefreshCw, Search, Tag, Tags, Trash2, Upload, X } from "@lucide/vue";
+import { Download, HardDriveDownload, Info, Layers, Loader2, Plus, RefreshCw, Search, Tag, Tags, Trash2, Upload, X } from "@lucide/vue";
 import {
   dockerResourceRowKey,
   dockerResourceRowLabel,
@@ -35,6 +35,7 @@ const emit = defineEmits<{
   "update:query": [value: string];
   refresh: [];
   select: [row: DockerResourceRow];
+  details: [row: DockerResourceRow];
   remove: [row: DockerResourceRow];
   pull: [];
   tag: [row: DockerResourceRow];
@@ -217,6 +218,7 @@ function removeRow(row: DockerResourceRow): void {
             <td>{{ formatDockerResourceSize(row) }}</td>
             <td class="docker-resource-muted">{{ image(row).createdAt }}</td>
             <td class="docker-resource-actions-col">
+              <button type="button" class="icon-button" :title="props.t('docker.actionDetails')" :aria-label="props.t('docker.actionDetails')" data-test="docker-resource-details" @click.stop="emit('details', row)"><Info /></button>
               <div class="docker-tag-menu-wrap">
                 <button type="button" class="icon-button" :title="props.t('docker.actionUntag')" :aria-label="props.t('docker.actionUntag')" data-test="docker-image-untag-open" @click.stop="toggleTagMenu(row)"><Tags /></button>
                 <div v-if="tagMenuKey === rowKey(row)" class="docker-tag-menu" @click.stop>
@@ -266,6 +268,16 @@ function removeRow(row: DockerResourceRow): void {
             <td class="docker-resource-actions-col">
               <button
                 type="button"
+                class="icon-button"
+                :title="props.t('docker.actionDetails')"
+                :aria-label="props.t('docker.actionDetails')"
+                data-test="docker-resource-details"
+                @click.stop="emit('details', row)"
+              >
+                <Info />
+              </button>
+              <button
+                type="button"
                 class="icon-button docker-resource-remove"
                 :title="props.t('docker.actionRemove')"
                 :aria-label="props.t('docker.actionRemove')"
@@ -307,6 +319,16 @@ function removeRow(row: DockerResourceRow): void {
             <td>{{ network(row).scope }}</td>
             <td>{{ network(row).internal ? "✓" : "—" }}</td>
             <td class="docker-resource-actions-col">
+              <button
+                type="button"
+                class="icon-button"
+                :title="props.t('docker.actionDetails')"
+                :aria-label="props.t('docker.actionDetails')"
+                data-test="docker-resource-details"
+                @click.stop="emit('details', row)"
+              >
+                <Info />
+              </button>
               <button
                 type="button"
                 class="icon-button docker-resource-remove"

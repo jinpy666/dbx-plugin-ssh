@@ -165,12 +165,35 @@ pub fn terminal_audit_command(
     engine: &EngineConfig,
     container_id: &str,
     shell: TerminalShell,
+    sudo: bool,
+) -> String {
+    let prefix = if sudo { "sudo " } else { "" };
+    format!(
+        "{prefix}{} exec -it {} {}",
+        engine.cli,
+        container_id,
+        shell.as_str()
+    )
+}
+
+/// Sudo allowlist approval text: the canonical `<cli> exec -it <id> <shell>`
+/// command (auto uses `sh`, the fixed probe entrypoint). The terminal's real
+/// remote command is shell-quoted inside a fixed script, so it cannot be
+/// matched by the allowlist rebuild directly.
+pub fn terminal_sudo_approval_command(
+    engine: &EngineConfig,
+    container_id: &str,
+    shell: TerminalShell,
 ) -> String {
     format!(
         "{} exec -it {} {}",
         engine.cli,
         container_id,
-        shell.as_str()
+        if shell == TerminalShell::Auto {
+            "sh"
+        } else {
+            shell.as_str()
+        }
     )
 }
 

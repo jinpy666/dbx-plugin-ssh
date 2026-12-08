@@ -85,6 +85,7 @@ function mountWindow(options: MountOptions = {}) {
       if (method === "docker/action") return { success: true, output: "" };
       if (method === "docker/create") return { id: "5f4e3d2c1b0a", name: "new", started: true, output: "" };
       if (method === "docker/rename") return { success: true, id: "x", name: String(params.name || "") };
+      if (method === "docker/clone") return { id: "x", name: String(params.name || ""), sourceId: String(params.containerId || ""), image: "x", started: false };
       if (method === "docker/resources/list") {
         const resource = String(params.resource ?? "");
         return {
@@ -218,6 +219,22 @@ describe("DockerWindow layout", () => {
     rename!.click();
     await flushPromises();
     expect(document.body.querySelector("[data-test='docker-rename-input']")).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("opens the clone dialog from a row with the -copy prefill", async () => {
+    const { wrapper } = mountWindow();
+    await flushPromises();
+    await wrapper.findAll(".docker-row-trigger")[0]!.trigger("click");
+    await flushPromises();
+    const clone = [...document.body.querySelectorAll<HTMLButtonElement>(".docker-row-menu-item")]
+      .find((item) => item.textContent?.includes("docker.actionClone"));
+    expect(clone).toBeDefined();
+    clone!.click();
+    await flushPromises();
+    const input = document.body.querySelector<HTMLInputElement>("[data-test='docker-clone-input']");
+    expect(input).not.toBeNull();
+    expect(input!.value).toBe("db-1-copy");
     wrapper.unmount();
   });
 

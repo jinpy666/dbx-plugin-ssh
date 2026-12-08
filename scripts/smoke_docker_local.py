@@ -137,6 +137,43 @@ def main() -> int:
                 for key in expected:
                     assert key in first, f"missing {resource} field {key}: {first}"
 
+        # 1d) read-only details (B7): inspect the first item of each available
+        # inventory and assert the projected shape + usedBy rows. Nothing is
+        # created/modified; the id/name gates are probed in the validation list.
+        detail_fields = {
+            "images": ("id", "repoTags", "repoDigests", "createdAt", "size", "sizeBytes",
+                       "architecture", "os", "author", "labels"),
+            "volumes": ("name", "driver", "scope", "mountpoint", "labels", "createdAt"),
+            "networks": ("id", "name", "driver", "scope", "internal", "attachable",
+                         "labels", "ipam"),
+        }
+        for resource, inventory in inventories.items():
+            if not inventory["available"] or not inventory["items"]:
+                print(f"docker/resources/inspect {resource} skipped (no inventory)")
+                continue
+            item = inventory["items"][0]
+            inspect_id = item["name"] if resource == "volumes" else item["id"]
+            detail = client.request(
+                "docker/resources/inspect",
+                {"target": "local", "resource": resource, "id": inspect_id},
+                timeout=45,
+            )
+            assert detail.get("resource") == resource, detail
+            assert detail.get("id") == inspect_id, detail
+            assert isinstance(detail.get("details"), dict), detail
+            assert isinstance(detail.get("usedBy"), list), detail
+            for key in detail_fields[resource]:
+                assert key in detail["details"], (
+                    f"missing {resource} detail field {key}: {detail['details']}"
+                )
+            for used in detail["usedBy"]:
+                for key in ("id", "name", "state"):
+                    assert key in used, f"missing usedBy field {key}: {used}"
+            assert "Options" not in detail["details"], detail["details"]
+            assert "Config" not in detail["details"], detail["details"]
+            print(f"docker/resources/inspect {resource} ok: "
+                  f"{len(detail['usedBy'])} used-by container(s)")
+
         engine = client.request("docker/engine/info", {"target": "local"}, timeout=45)
         assert isinstance(engine.get("available"), bool), engine
         assert isinstance(engine.get("needsSudo"), bool), engine
@@ -230,6 +267,17 @@ def main() -> int:
         for method, params, expect in (
             ("docker/resources/list", {"target": "local", "resource": "bogus"},
              "Unsupported docker resource"),
+            ("docker/resources/inspect", {"target": "local", "resource": "images", "id": "--force"},
+             "Invalid image id"),
+            ("docker/resources/inspect", {"target": "local", "resource": "volumes", "id": "bad/name"},
+             "Invalid volume name"),
+            ("docker/resources/inspect", {"target": "local", "resource": "networks", "id": "bridge"},
+             "Invalid network id"),
+            ("docker/resources/inspect", {"target": "local", "resource": "images"},
+             "Missing id"),
+            ("docker/resources/inspect",
+             {"target": "local", "resource": "images", "id": "0" * 64, "sudo": True},
+             "Sudo mode is only available"),
             ("docker/resources/remove", {"target": "local", "resource": "images", "id": "--force"},
              "Invalid image id"),
             ("docker/resources/remove", {"target": "local", "resource": "volumes", "id": "bad/name"},
@@ -245,6 +293,10 @@ def main() -> int:
              "Invalid containerId"),
             ("docker/rename", {"target": "local", "containerId": "0" * 12, "name": "bad/name"},
              "Invalid container name"),
+            ("docker/clone", {"target": "local", "containerId": "web-nginx", "name": "ok"},
+             "Invalid containerId"),
+            ("docker/clone", {"target": "local", "containerId": "0" * 12, "name": "bad/name"},
+             "Invalid container name"),
             ("docker/images/pull", {"target": "local", "image": "-bad"}, "Invalid image reference"),
             ("docker/images/tag", {"target": "local", "image": "nginx", "targetReference": "nginx@sha256:abc"},
              "Invalid tag target"),
@@ -252,6 +304,12 @@ def main() -> int:
              "Invalid untag reference"),
             ("docker/images/history", {"target": "local", "image": "-bad"},
              "Invalid image reference"),
+            ("docker/files/download", {"target": "local", "containerId": "0" * 12,
+                                       "path": "/tmp/x", "offset": -1}, "Invalid offset"),
+            ("docker/files/download", {"target": "local", "containerId": "0" * 12,
+                                       "path": "/tmp/x", "maxBytes": 0}, "Invalid maxBytes"),
+            ("docker/files/download", {"target": "local", "containerId": "0" * 12,
+                                       "path": "relative"}, "Invalid path"),
             ("docker/resources/create", {"target": "local", "resource": "images", "name": "ok"},
              "Unsupported docker resource create"),
             ("docker/resources/create", {"target": "local", "resource": "volumes", "name": "-bad"},
@@ -384,7 +442,25 @@ def main() -> int:
             assert read_back.get("path") == smoke_path, read_back
             decoded = base64.b64decode(read_back.get("dataBase64", ""))
             assert decoded == smoke_payload, (decoded, smoke_payload)
-            print(f"docker/files/write+read target=local ok: {len(decoded)} bytes round-trip")
+            first = client.request(
+                "docker/files/download",
+                {"target": "local", "containerId": running["id"], "path": smoke_path,
+                 "offset": 0, "maxBytes": 4},
+                timeout=40,
+            )
+            assert first.get("offset") == 0, first
+            assert first.get("size") == len(smoke_payload), first
+            assert first.get("eof") is False, first
+            second = client.request(
+                "docker/files/download",
+                {"target": "local", "containerId": running["id"], "path": smoke_path,
+                 "offset": first.get("nextOffset"), "maxBytes": 64},
+                timeout=40,
+            )
+            assert second.get("eof") is True, second
+            joined = base64.b64decode(first.get("dataBase64", "")) + base64.b64decode(second.get("dataBase64", ""))
+            assert joined == smoke_payload, (joined, smoke_payload)
+            print(f"docker/files/write+read+download target=local ok: {len(joined)} bytes, 2 chunks")
         except Exception as error:  # noqa: BLE001 - capability probe, not a test gate
             if wrote:
                 raise

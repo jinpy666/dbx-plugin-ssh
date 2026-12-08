@@ -47,6 +47,7 @@ import { connectionLatencyMessages } from "./connection-latency";
 import { settingsNavSearchMessages } from "./settings-nav-search";
 import { sftpHotkeysMessages } from "./sftp-hotkeys";
 import { dockerEmptyStateMessages } from "./docker-empty-state";
+import { dockerCloneMessages } from "./docker-clone";
 import { dockerResourcesMessages } from "./docker-resources";
 import { dockerCreateMessages } from "./docker-create";
 import { dockerImagesMessages } from "./docker-images";
@@ -56,6 +57,8 @@ import { dockerImageTransferMessages } from "./docker-image-transfer";
 import { dockerComposeMessages } from "./docker-compose";
 import { dockerComposeActionsMessages } from "./docker-compose-actions";
 import { dockerContainerCommitMessages } from "./docker-container-commit";
+import { dockerFilesDownloadMessages } from "./docker-files-download";
+import { dockerResourceDetailsMessages } from "./docker-resource-details";
 
 /** 增量文案表（按合并顺序排列；i18n.ts 的 supplemental 声明在其后填充基础键）。 */
 export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, string>>> = [
@@ -108,12 +111,15 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   dockerResourcesMessages,
   dockerCreateMessages,
   dockerImagesMessages,
+  dockerFilesDownloadMessages,
+  dockerCloneMessages,
   dockerPruneMessages,
   dockerResourceActionsMessages,
   dockerImageTransferMessages,
   dockerComposeMessages,
   dockerComposeActionsMessages,
   dockerContainerCommitMessages,
+  dockerResourceDetailsMessages,
 ];
 
 /** 按表清单顺序把各 locale 的增量键合并进目标表（原地修改并返回）。 */

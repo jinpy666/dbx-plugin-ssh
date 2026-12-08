@@ -8,6 +8,7 @@
 //! 写入面沿用 `docker/action` 的语义：只读连接拒绝、意图行先落盘、显式
 //! sudo-first（一旦实际执行即终态）、daemon 权限失败才回落 Quick Sudo。
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -77,6 +78,13 @@ pub struct CreateRequest {
     pub restart_policy: String,
     #[serde(default)]
     pub start: bool,
+    /// 容器复制用：创建表单不暴露，但 clone 需要保留源容器配置。
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub working_dir: String,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
 }
 
 pub fn validate_container_name(name: &str) -> Result<(), String> {
@@ -307,6 +315,12 @@ pub fn build_create_args(request: &CreateRequest) -> Result<Vec<String>, String>
     args.push(request.name.trim().to_string());
     args.push("--restart".to_string());
     args.push(restart);
+    super::create_extras::append_identity_args(
+        &mut args,
+        &request.user,
+        &request.working_dir,
+        &request.labels,
+    )?;
     for entry in &request.environment {
         validate_env_entry(entry)?;
         args.push("--env".to_string());
@@ -437,28 +451,32 @@ pub(super) fn execute(
         error
     };
     if sudo {
-        if let Ok(response) =
-            docker::sudo_exec(ssh, runtime, session_id, &exec_text, timeout.as_secs())
-        {
-            let exit_code = response
-                .get("exitCode")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
-            let output = response
-                .get("output")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if exit_code == 0 {
-                return Ok(output);
+        match docker::sudo_attempt(ssh, runtime, session_id, &exec_text, timeout.as_secs()) {
+            Ok(docker::SudoAttempt::Ran(response)) => {
+                let exit_code = response
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1) as i32;
+                let output = response
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if exit_code == 0 {
+                    return Ok(output);
+                }
+                return Err(failure(format!(
+                    "{} {} failed (exit {}): {}",
+                    engine.cli,
+                    args.first().map(String::as_str).unwrap_or(""),
+                    exit_code,
+                    output
+                )));
             }
-            return Err(failure(format!(
-                "{} {} failed (exit {}): {}",
-                engine.cli,
-                args.first().map(String::as_str).unwrap_or(""),
-                exit_code,
-                output
-            )));
+            Ok(docker::SudoAttempt::Unavailable) => {}
+            Err(error) => {
+                return Err(failure(format!("sudo execution failed: {error}")));
+            }
         }
     }
     let plain =

@@ -59,6 +59,15 @@ fn logs_stream_script_sudo_uses_noninteractive_sudo_and_quotes_the_id() {
     assert!(sudo.contains("--tail 2000"), "{sudo}");
     // The id gate applies to the sudo variant too.
     assert!(logs_stream_script_sudo(&engine, "web-nginx", 200, false).is_err());
+    assert_eq!(
+        logs_stream_approval_command(&engine, id, 5000, false).unwrap(),
+        format!("docker logs --follow --tail 2000 {id}")
+    );
+    assert_eq!(
+        logs_stream_approval_command(&engine, id, 10, true).unwrap(),
+        format!("docker logs --follow --tail 10 --timestamps {id}")
+    );
+    assert!(logs_stream_approval_command(&engine, "web-nginx", 200, false).is_err());
 }
 
 #[test]

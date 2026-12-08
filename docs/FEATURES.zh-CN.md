@@ -309,6 +309,9 @@ SOCKS5 CONNECT（BIND/UDP ASSOCIATE 拒绝）；本地监听通配 `*` 被拒绝
   30 分钟或 20 MiB 先到者自动停并回收子进程；桥接不支持二进制时降级为 16 KiB JSON chunk。
 - **容器文件**：工作台「文件」页签浏览目录（最多 500 条，NUL 分隔 + 文件名 base64）、
   本地搜索（空白分词 AND、大小写不敏感名称匹配）与预览文件（缺省 1 MiB，上限 8 MiB）。只读操作，权限等同 `docker exec`，不做 chroot 语义。
+- **容器文件下载**：文件行新增下载按钮，按 4 MiB 分块调用 `docker/files/download`，
+  拼接后优先交宿主 `saveFile` / `fileTransfer`，两者皆缺时回退顶层浏览器下载；只读、
+  路径/offset 门在 sidecar。大文件不会一次性塞进单次 RPC。
 - **容器终端**：工作台「终端」页签直接 `docker exec -it` 起 PTY；输入带 8 字节序号、
   2 MiB 回放环形、resize 钳 2..500 / 2..300。只读连接直接拒绝；需要提权时**绝不**把
   sudo 密码注入 PTY（无预热时间戳报错，有预热只用 `sudo -n`）；打开前写审计意图行。
@@ -321,13 +324,23 @@ SOCKS5 CONNECT（BIND/UDP ASSOCIATE 拒绝）；本地监听通配 `*` 被拒绝
   `<cli> commit <容器> <仓库:标签>`，备注不落盘。
 - **容器重命名**：行菜单「重命名」修改容器名称；只读连接拒绝、执行前审计；Compose
   管理的容器改名后 Compose 标签不会同步更新。
+- **容器复制**：行菜单「复制」以源容器的固定镜像、命令、环境变量、用户、工作目录、
+  重启策略与非 Compose 标签创建一个停止状态的副本；排除端口、挂载、网络、特权/设备/
+  资源限制、可写层与 `Entrypoint`。新名称缺省 `<源名称>-copy`；审计只含镜像/新名称/
+  源容器 id。
 - **资源视图**：浮窗一级页签新增镜像 / 卷 / 网络。镜像按 id 合并多标签（`<none>` 不显示，
   大小显示 CLI 原文并按字节排序），卷显示驱动/范围/挂载点，网络显示驱动/范围/内部标记；
   搜索按空白分词 AND。删除走确认弹层、`docker/resources/remove`（镜像/卷/网络各自的
   id/name 门、只读连接拒绝、执行前审计、失败补错误行），显式 sudo 一旦执行即终态。
   老 CLI 缺新格式字段时自动回退到精简模板，不把模板不兼容误报为空列表。
+- **资源详情**：镜像 / 卷 / 网络行内「详情」只读弹窗（`docker/resources/inspect`）——
+  镜像展示标签、摘要、创建时间、大小、架构/OS/作者与 labels（不含 `Config.Env`/history），
+  卷展示驱动、范围、挂载点、创建时间与 labels（不含 driver Options），网络展示驱动、
+  范围、内部/可连接标记与 IPAM 子网/网关；三者都列出使用该资源的容器（镜像/卷走
+  `docker ps -a --filter`，网络取 inspect 的 `.Containers`）。只读连接放行，显式 sudo-first，
+  daemon 权限失败回落 Quick Sudo 一次；usedBy 探测失败只降级为空列表。
 - **卷/网络创建**：资源页工具栏「创建」打开表单——名称、驱动、（网络）内部网络开关、
- KEY=VALUE 标签；前端即时校验，sidecar 再按名称/驱动/label 门禁复核。审计只记
+  KEY=VALUE 标签；前端即时校验，sidecar 再按名称/驱动/label 门禁复核。审计只记
  `<cli> <verb> create <name>`，label 值不落盘。
 - **镜像按标签删除**：镜像行「删除标签」下拉列出该镜像的每个 `repo:tag`，逐个确认删除
  （`docker/images/untag`）；删掉最后一个标签会连带删除镜像层，弹窗有显式提示。
@@ -361,9 +374,11 @@ SOCKS5 CONNECT（BIND/UDP ASSOCIATE 拒绝）；本地监听通配 `*` 被拒绝
 时面板不可用；Windows 主机走 cmd 回退采集，字段可能少于 Linux；镜像/卷/网络清单与
 引擎概览目前只走 POSIX 采集器，Windows OpenSSH 无 `sh` 时按不可用降级。文件面要求容器内有
 POSIX `sh`、`base64`、`wc`、`head`、`tr`（distroless 容器不可用）；文件写上限 64 KiB；
-日志流与容器终端各最多 8 条并发。资源视图当前只覆盖清单/搜索/删除；镜像推送/导出、
-镜像推送/导出、Compose 管理与参考插件的 AI/MCP Docker 工具面尚未接入。容器创建只支持表单
-子集，不包含 entrypoint/user/working dir/healthcheck/labels，也不会隐式拉取镜像。
+日志流与容器终端各最多 8 条并发。资源视图覆盖清单/搜索/详情/创建/按标签删除；镜像推送/导出、prune、Compose 清单/动作/up
+均已接入。剩余差距：Compose YAML 创建/编辑、参考插件的 AI/MCP Docker 工具面，以及
+Windows 远端资源/引擎的 POSIX-only 降级。容器创建表单不暴露 entrypoint/user/
+working dir/healthcheck/labels，也不会隐式拉取镜像；容器复制（clone）另行复制
+user/working dir/非 Compose 标签。
 
 ### 会话录制
 

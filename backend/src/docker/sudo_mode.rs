@@ -32,3 +32,33 @@ pub fn sudo_audit_command(command: &str, sudo: bool) -> String {
         command.to_string()
     }
 }
+
+/// Outcome of one explicit-sudo attempt, split so callers never replay a
+/// command after execution may have started.
+pub enum SudoAttempt {
+    /// The elevated command actually ran; the payload is `ssh/exec`'s
+    /// response (exit code may still be nonzero).
+    Ran(Value),
+    /// The sudo pipeline or allowlist was unavailable before anything ran;
+    /// the caller may fall back to the plain command exactly once.
+    Unavailable,
+}
+
+/// Prepare the allowlist command, then run it once. `Err` means execution
+/// may have started (transport/timeout) and must be terminal; `Unavailable`
+/// means it never started and a plain fallback is safe.
+pub fn sudo_attempt(
+    ssh: &SshRuntime,
+    runtime: &Runtime,
+    session_id: &str,
+    command: &str,
+    timeout_secs: u64,
+) -> Result<SudoAttempt, String> {
+    let sudo_command = match runtime.block_on(ssh.ensure_sudo_allowed(session_id, command)) {
+        Ok(command) => command,
+        Err(_) => return Ok(SudoAttempt::Unavailable),
+    };
+    let response =
+        runtime.block_on(ssh.exec(session_id, None, &sudo_command, true, Some(timeout_secs)))?;
+    Ok(SudoAttempt::Ran(response))
+}

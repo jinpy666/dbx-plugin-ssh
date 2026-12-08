@@ -26,14 +26,21 @@ mod audit;
 pub mod compose;
 #[cfg(test)]
 mod compose_tests;
+pub mod container_clone;
+#[cfg(test)]
+mod container_clone_tests;
 pub mod container_commit;
 #[cfg(test)]
 mod container_commit_tests;
 pub mod container_ops;
 #[cfg(test)]
 mod container_ops_tests;
+mod create_extras;
 mod engine;
 mod files;
+pub mod files_download;
+#[cfg(test)]
+mod files_download_tests;
 #[cfg(test)]
 mod files_tests;
 mod files_write;
@@ -54,6 +61,9 @@ mod resources;
 pub mod resources_create;
 #[cfg(test)]
 mod resources_create_tests;
+mod resources_details;
+#[cfg(test)]
+mod resources_details_tests;
 mod resources_engine;
 mod resources_local;
 pub mod resources_rpc;
@@ -63,11 +73,13 @@ pub mod rpc;
 mod scripts;
 mod stats;
 pub mod streams;
+pub mod sudo_gate;
 mod sudo_mode;
 #[cfg(test)]
 mod sudo_tests;
 pub mod terminal;
 mod terminal_io;
+pub mod terminal_rpc;
 #[cfg(test)]
 mod terminal_tests;
 #[cfg(test)]
@@ -81,6 +93,7 @@ pub use logs_batch::*;
 pub use logs_stream::*;
 pub use parse::*;
 pub use resources::*;
+pub use resources_details::*;
 pub use resources_engine::*;
 pub use resources_local::*;
 pub use scripts::*;

@@ -6,8 +6,10 @@ import DockerResourceList from "./DockerResourceList.vue";
 import DockerResourceConfirmDialog, { type DockerResourceRemoval } from "./DockerResourceConfirmDialog.vue";
 import DockerImageDialogs, { type DockerImageDialogMode } from "./DockerImageDialogs.vue";
 import DockerResourceCreateDialog from "./DockerResourceCreateDialog.vue";
+import DockerResourceDetailsDialog from "./DockerResourceDetailsDialog.vue";
 import DockerImageUntagDialog from "./DockerImageUntagDialog.vue";
 import { useDockerResources } from "../composables/useDockerResources";
+import { useDockerResourceDetails } from "../composables/useDockerResourceDetails";
 import { useDockerImages } from "../composables/useDockerImages";
 import {
   dockerResourceRowKey,
@@ -72,6 +74,18 @@ const {
   loadHistory,
 } = useDockerImages({ params: props.params });
 
+const {
+  visible: detailsVisible,
+  kind: detailsKind,
+  id: detailsId,
+  label: detailsLabel,
+  payload: detailsPayload,
+  loading: detailsLoading,
+  error: detailsError,
+  openDetails,
+  closeDetails,
+} = useDockerResourceDetails({ params: props.params });
+
 // 切 kind 时收口未确认的删除，避免确认弹窗把旧资源的 id 套到新资源类型上。
 watch(
   () => props.kind,
@@ -83,6 +97,7 @@ watch(
     createError.value = "";
     untagTarget.value = null;
     untagError.value = "";
+    closeDetails();
   },
 );
 
@@ -93,6 +108,14 @@ function requestRemove(row: DockerResourceRow): void {
     label: dockerResourceRowLabel(props.kind, row),
     row,
   };
+}
+
+function requestDetails(row: DockerResourceRow): void {
+  void openDetails(
+    props.kind,
+    dockerResourceRowKey(props.kind, row),
+    dockerResourceRowLabel(props.kind, row),
+  );
 }
 
 async function confirmRemove(accepted: boolean): Promise<void> {
@@ -233,6 +256,7 @@ async function confirmUntag(): Promise<void> {
     @update:query="query = $event"
     @refresh="load"
     @select="select"
+    @details="requestDetails"
     @remove="requestRemove"
     @pull="openPull"
     @tag="openTag"
@@ -241,6 +265,17 @@ async function confirmUntag(): Promise<void> {
     @create="openCreate"
     @push="openPush"
     @export-image="openExport"
+  />
+  <DockerResourceDetailsDialog
+    :t="props.t"
+    :open="detailsVisible"
+    :kind="detailsKind"
+    :id="detailsId"
+    :label="detailsLabel"
+    :payload="detailsPayload"
+    :loading="detailsLoading"
+    :error="detailsError"
+    @close="closeDetails"
   />
   <DockerResourceConfirmDialog
     :t="props.t"
