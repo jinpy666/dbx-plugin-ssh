@@ -348,13 +348,26 @@ impl SshRuntime {
     /// disk, job no longer live) the workbench can offer to resume. Pure
     /// scan over local state, so it answers without any active connection.
     pub fn resumable_uploads(&self) -> Result<Value, String> {
-        let live: Vec<String> = self
+        // Live = staging (`uploads`) plus finish-push (`finishing_uploads`)
+        // tasks. A finishing task keeps its spool + meta on disk until the
+        // background push settles, so scanning staging alone would offer an
+        // already-complete upload as resumable while it is being pushed.
+        // The two locks are taken one after the other (never nested) to keep
+        // the order irrelevant and avoid deadlocks.
+        let mut live: Vec<String> = self
             .uploads
             .lock()
             .map_err(|_| "Upload registry is poisoned".to_string())?
             .keys()
             .cloned()
             .collect();
+        live.extend(
+            self.finishing_uploads
+                .lock()
+                .map_err(|_| "Finishing upload registry is poisoned".to_string())?
+                .keys()
+                .cloned(),
+        );
         let tasks = resumable_uploads_from(&self.transfer_dir, &live);
         Ok(json!({ "tasks": tasks }))
     }

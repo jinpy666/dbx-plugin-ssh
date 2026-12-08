@@ -41,7 +41,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +16：relay 历史隔离（上传/下载历史不得混入 relay 行）回归用例。
     // -13：小文件上传批次——commit_plan 只再决定 SETSTAT（备份改名改由投机
     // aside 结果在运行时判定），对应用例改写。
-    ("ssh/tests.rs", 4548),
+    // +43：可续传清单排除 finish 中的任务（runtime 层回归用例）。
+    ("ssh/tests.rs", 4591),
     ("connection_import.rs", 4545),
     // +15：#108 disable_auto_input 连接字段（结构体/默认/解析/清单对账表）；
     // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
