@@ -267,7 +267,7 @@ import {
   type GutterSettings,
 } from "./lib/terminalGutter";
 import { transferPausable } from "./lib/transferResume";
-import { transferBarValue, transferBytesTitle, transferPercent, transferShownBytes } from "./lib/transferDisplay";
+import { transferBarValue, transferBytesTitle, transferPercent, transferShowsPercent, transferShownBytes } from "./lib/transferDisplay";
 import { auditKindLabel, auditKindOptions, auditOutcomeLabel } from "./lib/auditLog";
 import { useAuditLogViewer } from "./composables/useAuditLogViewer";
 import { useSessionReconnect } from "./composables/useSessionReconnect";
@@ -10155,7 +10155,7 @@ function flagHintsSource(command: string): string {
               <p v-if="fileBatchProgress.currentFile" class="transfer-path mono" :title="fileBatchProgress.currentFile">{{ fileBatchProgress.currentFile }}</p>
             </article>
             <article v-for="task in transferList" :key="task.taskId" class="transfer-card">
-              <div class="transfer-title"><FileUp v-if="task.direction === 'upload'" /><Download v-else /><span>{{ task.fileName || task.taskId }}</span><span v-if="task.compression === 'gzip'" class="transfer-badge" :title="t('transferCompress.badgeHint')">{{ t("transferCompress.badge") }}</span><strong v-if="task.phase !== 'staging'">{{ transferPercent(task) }}%</strong></div>
+              <div class="transfer-title"><FileUp v-if="task.direction === 'upload'" /><Download v-else /><span>{{ task.fileName || task.taskId }}</span><span v-if="task.compression === 'gzip'" class="transfer-badge" :title="t('transferCompress.badgeHint')">{{ t("transferCompress.badge") }}</span><strong v-if="transferShowsPercent(task)">{{ transferPercent(task) }}%</strong></div>
               <progress :value="transferBarValue(task)" max="100" />
               <div class="transfer-meta"><span>{{ t(`transferStatus.${task.status}`) }}</span><span v-if="task.ackLagging" class="transfer-badge" :title="t('transferStatus.ackLaggingHint')">{{ t("transferStatus.ackLagging") }}</span><span :title="transferBytesTitle(task)">{{ formatBytes(transferShownBytes(task)) }} / {{ formatBytes(task.size) }}</span><span v-if="transferSpeeds[task.taskId]">{{ formatBytes(transferSpeeds[task.taskId]) }}/s</span></div>
               <!-- 目录下载：在传文件相对路径，让长传输有可感知的推进。 -->
