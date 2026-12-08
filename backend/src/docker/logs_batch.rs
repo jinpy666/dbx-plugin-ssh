@@ -239,6 +239,27 @@ pub fn logs_stream_script(
     ))
 }
 
+/// Sudo allowlist approval text for `logs/stream/start`: the canonical
+/// `<cli> logs --follow --tail N [--timestamps] <id>` form. The real command
+/// runs inside a fixed `sh -c` body, so it cannot be matched by the allowlist
+/// rebuild directly.
+pub fn logs_stream_approval_command(
+    engine: &EngineConfig,
+    container_id: &str,
+    tail: u64,
+    timestamps: bool,
+) -> Result<String, String> {
+    validate_container_id(container_id)?;
+    let tail = clamp_tail(tail);
+    Ok(format!(
+        "{} logs --follow --tail {}{} {}",
+        engine.cli,
+        tail,
+        if timestamps { " --timestamps" } else { "" },
+        container_id
+    ))
+}
+
 /// 显式 sudo 模式的远端命令：`sudo -n sh -c '<固定体>' sh '<id>'`。
 /// 流式通道没有密码注入面，只允许非交互的 `sudo -n`（要求 sudo 时间戳
 /// 已预热）；id 已过门，仍按纵深再 quote 一次并只作位置参数。

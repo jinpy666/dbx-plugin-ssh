@@ -173,7 +173,15 @@ fn authorization_paths_never_accept_a_password() {
     assert!(elevated.contains("bash zsh fish ash sh"), "{elevated}");
     // 审计文本只含方法/容器/壳名，不含任何键入字节。
     assert_eq!(
-        terminal_audit_command(&engine, "d4a7c9f1e2b3", TerminalShell::Sh),
+        terminal_audit_command(&engine, "d4a7c9f1e2b3", TerminalShell::Sh, false),
+        "docker exec -it d4a7c9f1e2b3 sh"
+    );
+    assert_eq!(
+        terminal_audit_command(&engine, "d4a7c9f1e2b3", TerminalShell::Sh, true),
+        "sudo docker exec -it d4a7c9f1e2b3 sh"
+    );
+    assert_eq!(
+        terminal_sudo_approval_command(&engine, "d4a7c9f1e2b3", TerminalShell::Auto),
         "docker exec -it d4a7c9f1e2b3 sh"
     );
 }

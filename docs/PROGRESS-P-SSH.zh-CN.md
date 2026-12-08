@@ -4987,3 +4987,37 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 
 **修复**：新增 `DockerLoadingBlock`（转圈 + 文案 + `role=status` / `aria-live`，支持 `compact`），容器列表、资源表、引擎、Compose、清理弹窗统一使用并统一文案为 `docker.resourceLoading`；资源表 / 引擎 / Compose 的滚动区在刷新时加 `aria-busy` 与 `is-refreshing`（轻微降透明度），Compose 的错误提示改为叠加在内容之上、不再吞掉已加载的项目表。新增 `DockerLoadingBlock` 单测与「刷新失败保留表格」用例。
 
+## Docker 能力对齐第十一批：容器复制（2026-12-08，分支 `codex/ssh/docker-resources`）
+
+**实现**：后端 `docker/clone`——`docker inspect` 解析源容器的受控配置（固定镜像 ID、命令、环境变量、用户、工作目录、重启策略、非 Compose 标签），复用 create 管线以 `docker create` 创建停止副本；排除端口/挂载/网络/特权/设备/资源限制/可写层，`Entrypoint` 因 CLI 单值限制不复制并在协议注明。新名称缺省 `<源名称>-copy`，显式名称过容器名称门；审计只含 cli/镜像/新名称/源容器 id，不含环境变量或命令参数。前端容器行菜单新增「复制」与名称弹窗（预填 `-copy`），七语 `docker-clone.ts`。
+
+**验证**：后端新增 5 个 clone 单测（inspect 解析、受控子集、名称派生、错误与审计脱敏）；`cargo fmt/clippy/test`、`pnpm typecheck/test/build`、`validate_repo.py`、mock 注册表与结构预算通过；真机本机 Docker 创建停止容器 → clone → 校验副本停止/名称/镜像 → 清理源与副本。
+
+## Docker RPC 安全审计与修复（2026-12-08，分支 `codex/ssh/docker-resources`）
+
+**审计**：独立只读安全审计覆盖 `backend/src/docker/*.rs` 与前端 Docker 组件；0 Critical、1 High、7 Medium、6 Low。High 为容器终端 sudo 绕过连接级 sudoers 白名单；Medium 包含日志流 sudo 绕过只读/白名单、sudo 回落重放、进程参数泄密、本机输出无界、prune 预览只绑数量、面板静默改目标、allowlist 非 argv 感知。
+
+**已修复**：
+- **High（SEC-001）**：`docker/terminal/open` 的 `sudo -n` 在打开 PTY 前用 canonical `<cli> exec -it <id> <shell>` 过 `ensure_sudo_allowed`；审计文本带 `sudo ` 前缀。
+- **SEC-002**：`docker/logs/stream/start` 的 sudo 增加只读连接拒绝与 canonical `<cli> logs --follow --tail N …` 白名单检查。
+- **SEC-006（主要写入路径）**：新增 `sudo_attempt`，把「允许名单/管线启动前不可用」与「已执行但超时/断连」分开；create/clone/rename/镜像动作、container action、资源删除只在确认未启动时回落 plain，执行后错误即终态、不重放。
+- **SEC-008（核心）**：显式 SSH 目标的 Docker 面板失去会话后不再枚举其他存活会话或回落本机 daemon，直接以空 session 让 RPC 报错。
+- **SEC-011**：legacy 标记只按整行匹配，资源/容器名包含标记文本不再改变解析模式。
+- **SEC-012**：终端 close 的墓碑与注册表摘除在同一 state 锁内完成，消除同 id 重开竞态。
+- **SEC-014**：clone 弹窗明确提示环境变量/标签会随副本复制、可能含敏感信息，且网络/挂载隔离不会保留。
+
+**仍待处理（human review / 后续批次）**：SEC-003 argv-aware allowlist、SEC-004 进程参数中的 env/文件内容、SEC-005 本机输出上限与超时杀进程、SEC-007 prune 预览绑定对象身份、SEC-009/010 审计失败行与归属、SEC-013 服务端 confirm。审计报告保留在会话记录中；当前分支未提交。
+
+**验证**：`cargo fmt/clippy/test`（1689 passed）、`pnpm typecheck/test/build`（326 files / 3218 tests）、structure 预算、mock 注册表与 `validate_repo.py` 均通过；新增 terminal/logs approval 与 marker 解析单测。
+
+## Docker 能力对齐第十二批：资源详情 inspect（2026-12-08，分支 `codex/ssh/docker-resource-details`）
+
+**实现**：后端 `docker/resources/inspect` 只读返回镜像/卷/网络的安全投影与 usedBy 容器；镜像排除 `Config.Env`/`History`，卷排除 driver Options，网络解析 IPAM 与 `.Containers`；usedBy 对镜像/卷用 `docker ps -a --filter` 三列解析。前端资源行新增「详情」弹窗与 `useDockerResourceDetails`，七语与 mock/协议/特性文档同步。
+
+**验证**：后端 11 个详情单测；真机镜像/卷/网络字段白名单、网络 IPAM/attached containers、运行中容器 usedBy 均验证；非法 id 与 local+sudo 门禁拒绝；全量测试通过。
+
+## Docker 能力对齐第十三批：容器文件分块下载（2026-12-08，分支 `codex/ssh/docker-file-download`）
+
+**实现**：后端只读 `docker/files/download`，`offset`/`maxBytes`（缺省 4 MiB、上限 8 MiB）分块读取，返回 `size/nextOffset/eof`；前端文件行下载按钮按 4 MiB 循环，fileTransfer 流式写入、saveFile 合并落盘、浏览器顶层兜底；七语 `docker-files-download.ts`。
+
+**验证**：后端 5 个下载单测；真机 3 MiB 文件分块下载 SHA-256 与容器内一致；前端 326 files / 3219 tests、结构预算与 mock 注册表通过。

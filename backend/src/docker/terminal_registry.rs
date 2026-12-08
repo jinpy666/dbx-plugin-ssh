@@ -294,16 +294,19 @@ impl TerminalRegistry {
                         state.by_connection.remove(&entry.connection_id);
                     }
                 }
+                // Tombstone and removal share the state lock (same lock order
+                // as StreamRegistry::stop), otherwise an open with the same
+                // requested id can slip in between them.
+                self.closed_owners
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .insert(entry.owner.clone(), Instant::now());
             }
             entry
         };
         let Some(entry) = entry else {
             return Ok(json!({ "success": true }));
         };
-        self.closed_owners
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(entry.owner.clone(), Instant::now());
         let _ = entry.cancel.send(true);
         let _ = entry.input.send(TerminalCommand::Close).await;
         let join = entry

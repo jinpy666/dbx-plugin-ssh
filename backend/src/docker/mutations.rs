@@ -69,32 +69,38 @@ pub fn action(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Result<Val
     // 非零退出也绝不回退 plain 重跑，避免 restart/rm 等动作被执行两次。
     // 只有提权管线本身不可用（Quick Sudo 未配置/只读/白名单拒绝）才回退。
     if sudo {
-        if let Ok(response) = sudo_exec(
+        match docker::sudo_attempt(
             ssh,
             runtime,
             session_id,
             &exec_text,
             docker::ACTION_TIMEOUT.as_secs(),
         ) {
-            let exit_code = response
-                .get("exitCode")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
-            let output = response
-                .get("output")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if exit_code == 0 {
-                return Ok(json!({ "success": true, "output": output }));
+            Ok(docker::SudoAttempt::Ran(response)) => {
+                let exit_code = response
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1) as i32;
+                let output = response
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if exit_code == 0 {
+                    return Ok(json!({ "success": true, "output": output }));
+                }
+                return Err(failure(format!(
+                    "{} {} failed (exit {}): {}",
+                    engine.cli,
+                    action.as_str(),
+                    exit_code,
+                    output
+                )));
             }
-            return Err(failure(format!(
-                "{} {} failed (exit {}): {}",
-                engine.cli,
-                action.as_str(),
-                exit_code,
-                output
-            )));
+            Ok(docker::SudoAttempt::Unavailable) => {}
+            Err(error) => {
+                return Err(failure(format!("sudo execution failed: {error}")));
+            }
         }
     }
     let plain = runtime.block_on(ssh.exec(

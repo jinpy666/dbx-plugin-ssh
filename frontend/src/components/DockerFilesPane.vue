@@ -3,9 +3,10 @@
 // 删除确认。路径安全、容器 id 门、固定脚本 + 位置参数、只读连接拒绝、64 KiB
 // 写入上限与审计都在 sidecar；这里只做展示层归一、确认状态机与错误呈现。
 import { computed, ref, watch } from "vue";
-import { ArrowUp, File, Folder, Link2, RefreshCw, Trash2 } from "@lucide/vue";
+import { ArrowUp, Download, File, Folder, Link2, RefreshCw, Trash2 } from "@lucide/vue";
 import DockerFilePreview from "./DockerFilePreview.vue";
 import DockerFilesConfirmBar from "./DockerFilesConfirmBar.vue";
+import { useDockerFileDownload } from "../composables/useDockerFileDownload";
 import {
   DOCKER_FILES_DEFAULT_MAX_BYTES,
   DOCKER_FILES_WRITE_MAX_BYTES,
@@ -90,6 +91,14 @@ const canEdit = computed(() => {
 const draftBytes = computed(() => utf8ByteLength(draft.value));
 const draftDirty = computed(() => editableText.value !== null && draft.value !== editableText.value);
 const isLocalTarget = computed(() => props.params().target === "local");
+const {
+  busy: downloadBusy,
+  error: downloadError,
+  download: downloadFile,
+} = useDockerFileDownload({
+  containerId: () => props.target.id,
+  params: props.params,
+});
 
 const promptText = computed(() => {
   const pending = mutation.value.pending;
@@ -346,6 +355,7 @@ watch(
       @cancel="cancelMutation"
     />
     <p v-if="mutationError" class="docker-files-error">{{ props.t("docker.filesMutationFailed") }} {{ mutationError }}</p>
+    <p v-else-if="downloadError" class="docker-files-error">{{ props.t("docker.filesDownloadFailed") }} {{ downloadError }}</p>
     <p v-else-if="notice" class="docker-files-hint">{{ notice }}</p>
 
     <div class="docker-files-body">
@@ -365,6 +375,18 @@ watch(
               <span class="docker-files-name">{{ entry.name }}</span>
               <span class="docker-files-kind">{{ kindLabel(entry) }}</span>
               <span class="docker-files-size mono">{{ entry.kind === "file" ? formatFileSize(entry.size) : "—" }}</span>
+            </button>
+            <button
+              v-if="entry.kind === 'file'"
+              type="button"
+              class="docker-files-icon"
+              :title="props.t('docker.filesDownload')"
+              :aria-label="props.t('docker.filesDownload')"
+              :disabled="downloadBusy"
+              data-test="docker-file-download"
+              @click="downloadFile(entry)"
+            >
+              <Download />
             </button>
             <button
               type="button"

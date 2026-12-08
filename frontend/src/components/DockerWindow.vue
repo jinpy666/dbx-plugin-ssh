@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// Docker 独立浮窗：容器列表 + 详情分屏，一级页签另有镜像/卷/网络/Compose/引擎。
 import { computed, onScopeDispose, ref, watch } from "vue";
 import DockerLoadingBlock from "./DockerLoadingBlock.vue";
 import DockerContainerList, { type DockerContainerRow } from "./DockerContainerList.vue";
@@ -19,10 +18,8 @@ import { useDockerContainers, type DockerInspectSummary } from "../composables/u
 
 const props = defineProps<{
   t: (key: string, values?: Record<string, string | number>) => string;
-  /** 工作台当前连接的 SSH 会话（App 传入）：绑定一律以工作台为准。 */
   sessionId?: string;
   connectionId?: string;
-  /** 当前工作台目标：显式本机模式不得被其他存活 SSH 会话覆盖。 */
   targetMode?: "ssh" | "local";
 }>();
 
@@ -60,6 +57,12 @@ const {
   requestCommit,
   closeCommit,
   submitCommit,
+  cloneTarget,
+  cloneBusy,
+  cloneError,
+  requestClone,
+  closeClone,
+  submitClone,
   refresh,
   retryPolling,
   dockerParams,
@@ -69,10 +72,8 @@ const {
   targetMode: () => props.targetMode,
 });
 
-// 一级视图 / 全局刷新信号：资源与引擎视图按需懒加载，页头刷新与引擎设置变更通过 refreshSignal 重采。
 const view = ref<DockerWindowView>("containers");
 const refreshSignal = ref(0);
-
 function refreshAll(): void {
   refreshSignal.value += 1;
   void refresh();
@@ -88,7 +89,6 @@ function onSetSudoMode(enabled: boolean): void {
   refreshSignal.value += 1;
 }
 
-// —— 创建 / 重命名弹窗 ————————————————————————————————————————
 const createOpen = ref(false);
 const renameTarget = ref<DockerContainerRow | null>(null);
 
@@ -106,19 +106,15 @@ async function submitRename(name: string): Promise<void> {
   if (await renameContainer(target, name)) renameTarget.value = null;
 }
 
-// 切目标时资源/引擎视图必须重采；容器列表由 useDockerContainers 自己监听 props。
 watch(
   () => [props.targetMode, props.sessionId, props.connectionId],
   () => {
     refreshSignal.value += 1;
   },
 );
-
-// —— 选中 / 页签（显式点击与首轮自动打开分开，轮询不抢用户选择）——————
 const selectedId = ref("");
 const activeTab = ref<DockerDetailTab>("logs");
 const visitedTabs = ref<DockerDetailTab[]>(["logs"]);
-/** 首轮自动打开只发生一次；用户收起详情后轮询/刷新不再重开。 */
 const autoOpened = ref(false);
 
 const selected = computed<DockerContainerRow | undefined>(() =>
@@ -364,7 +360,8 @@ onScopeDispose(stopDrag);
             @files="openFilesTab"
             @terminal="openTerminalTab"
             @rename="requestRename"
-      @commit="requestCommit"
+            @commit="requestCommit"
+            @clone="requestClone"
           />
         </div>
 
@@ -466,6 +463,9 @@ onScopeDispose(stopDrag);
       :commit-target="commitTarget"
       :commit-busy="commitBusy"
       :commit-error="commitError"
+      :clone-target="cloneTarget"
+      :clone-busy="cloneBusy"
+      :clone-error="cloneError"
       :renaming-id="renamingId"
       :rename-error="renameError"
       @close-create="createOpen = false"
@@ -474,6 +474,8 @@ onScopeDispose(stopDrag);
       @submit-rename="submitRename"
       @close-commit="closeCommit"
       @submit-commit="submitCommit"
+      @close-clone="closeClone"
+      @submit-clone="submitClone"
     />
   </section>
 </template>

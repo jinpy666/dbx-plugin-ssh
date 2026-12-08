@@ -5,6 +5,7 @@
 import DockerCreateContainerDialog from "./DockerCreateContainerDialog.vue";
 import DockerRenameDialog from "./DockerRenameDialog.vue";
 import DockerCommitDialog from "./DockerCommitDialog.vue";
+import DockerCloneDialog from "./DockerCloneDialog.vue";
 import type { DockerCommitRequest } from "../composables/useDockerContainers";
 import type { DockerCreateContainerRequest } from "../lib/dockerCreate";
 import type { DockerContainerRow } from "./DockerContainerList.vue";
@@ -21,6 +22,9 @@ const props = defineProps<{
   commitTarget: DockerContainerRow | null;
   commitBusy: boolean;
   commitError: string;
+  cloneTarget: DockerContainerRow | null;
+  cloneBusy: boolean;
+  cloneError: string;
 }>();
 
 const emit = defineEmits<{
@@ -30,6 +34,8 @@ const emit = defineEmits<{
   submitRename: [name: string];
   closeCommit: [];
   submitCommit: [payload: DockerCommitRequest];
+  closeClone: [];
+  submitClone: [name: string];
 }>();
 </script>
 
@@ -60,5 +66,14 @@ const emit = defineEmits<{
     :error="props.commitError"
     @close="emit('closeCommit')"
     @submit="emit('submitCommit', $event)"
+  />
+  <DockerCloneDialog
+    :t="props.t"
+    :open="!!props.cloneTarget"
+    :source-name="props.cloneTarget?.name || ''"
+    :busy="props.cloneBusy"
+    :error="props.cloneError"
+    @close="emit('closeClone')"
+    @submit="emit('submitClone', $event)"
   />
 </template>

@@ -178,7 +178,7 @@ pub fn parse_history_section(section: &str) -> Vec<ImageLayer> {
 /// Read-only execution shared by `docker/images/history`: local argv or
 /// remote shell text, explicit sudo-first, daemon-permission fallback.
 #[allow(clippy::too_many_arguments)]
-fn run_readonly(
+pub(super) fn run_readonly(
     ssh: &SshRuntime,
     runtime: &Runtime,
     params: &Value,

@@ -1,7 +1,7 @@
-//! `docker/resources/list`、`docker/resources/remove`、`docker/engine/info`
-//! 的分派体。列表/引擎是只读采集（只读连接放行），删除是破坏性动作
-//! （只读连接拒绝、执行前审计、显式 sudo-first + daemon 权限失败回落）。
-//! `main.rs` 只保留字面量方法名 + 一行委托。
+//! `docker/resources/list`、`docker/resources/inspect`、`docker/resources/remove`、
+//! `docker/engine/info` 的分派体。列表/详情/引擎是只读采集（只读连接放行），
+//! 删除是破坏性动作（只读连接拒绝、执行前审计、显式 sudo-first + daemon
+//! 权限失败回落）。`main.rs` 只保留字面量方法名 + 一行委托。
 
 use std::time::Instant;
 
@@ -13,6 +13,7 @@ use crate::required_string;
 use crate::ssh::SshRuntime;
 
 use super::audit;
+use super::image_ops;
 
 const AUDIT_TOOL_REMOVE: &str = "docker/resources/remove";
 
@@ -136,6 +137,58 @@ pub fn engine_info(ssh: &SshRuntime, runtime: &Runtime, params: &Value) -> Resul
     Ok(payload)
 }
 
+/// Read-only resource details. The id/name gate runs before any I/O and
+/// read-only SSH connections are allowed. Explicit sudo is tried first;
+/// daemon-permission failures fall back to Quick Sudo once inside
+/// [`image_ops::run_readonly`]. The usedBy probe is best-effort: an inspect
+/// document is still useful when the extra `docker ps` fails.
+pub fn resources_inspect(
+    ssh: &SshRuntime,
+    runtime: &Runtime,
+    params: &Value,
+) -> Result<Value, String> {
+    let kind = resource_kind(params)?;
+    let id = required_string(params, "id")?.to_string();
+    docker::validate_resource_id(kind, &id)?;
+    let engine = docker::parse_engine(params)?;
+    let target = docker::parse_target(params)?;
+    let sudo = docker::parse_sudo(params);
+    docker::ensure_sudo_remote(target, sudo)?;
+    let args = docker::inspect_args(kind, &id);
+    let output = image_ops::run_readonly(
+        ssh,
+        runtime,
+        params,
+        target,
+        sudo,
+        &engine,
+        &args,
+        docker::RESOURCE_DETAILS_TIMEOUT,
+    )?;
+    let document = docker::parse_inspect_document(&output)?;
+    let details = match kind {
+        docker::ResourceKind::Images => docker::image_details(&document),
+        docker::ResourceKind::Volumes => docker::volume_details(&document),
+        docker::ResourceKind::Networks => docker::network_details(&document),
+    };
+    let used_by = match docker::used_by_args(kind, &id) {
+        Some(used_args) => image_ops::run_readonly(
+            ssh,
+            runtime,
+            params,
+            target,
+            sudo,
+            &engine,
+            &used_args,
+            docker::RESOURCE_DETAILS_TIMEOUT,
+        )
+        .map(|output| docker::parse_used_by_section(&output))
+        .unwrap_or_default(),
+        None => docker::network_used_by(&document),
+    };
+    Ok(docker::details_payload(kind, &id, details, used_by))
+}
+
 /// Destructive resource removal. The id/name gate runs before any I/O;
 /// read-only SSH connections are refused; the audit intent is written
 /// before execution and a failure row follows on error. Explicit sudo is
@@ -192,26 +245,32 @@ pub fn resources_remove(
         error
     };
     if sudo {
-        if let Ok(response) = docker::sudo_exec(ssh, runtime, session_id, &exec_text, timeout) {
-            let exit_code = response
-                .get("exitCode")
-                .and_then(Value::as_i64)
-                .unwrap_or(-1) as i32;
-            let output = response
-                .get("output")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if exit_code == 0 {
-                return Ok(json!({ "success": true, "id": id, "output": output }));
+        match docker::sudo_attempt(ssh, runtime, session_id, &exec_text, timeout) {
+            Ok(docker::SudoAttempt::Ran(response)) => {
+                let exit_code = response
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1) as i32;
+                let output = response
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if exit_code == 0 {
+                    return Ok(json!({ "success": true, "id": id, "output": output }));
+                }
+                return Err(failure(format!(
+                    "{} {} failed (exit {}): {}",
+                    engine.cli,
+                    kind.remove_verb(),
+                    exit_code,
+                    output
+                )));
             }
-            return Err(failure(format!(
-                "{} {} failed (exit {}): {}",
-                engine.cli,
-                kind.remove_verb(),
-                exit_code,
-                output
-            )));
+            Ok(docker::SudoAttempt::Unavailable) => {}
+            Err(error) => {
+                return Err(failure(format!("sudo execution failed: {error}")));
+            }
         }
     }
     let plain = runtime.block_on(ssh.exec(session_id, None, &exec_text, false, Some(timeout)))?;

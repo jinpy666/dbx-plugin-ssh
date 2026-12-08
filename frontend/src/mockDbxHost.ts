@@ -5,7 +5,7 @@ const contextListeners = new Set<(context: Record<string, unknown>) => void>();
 
 import { connsFixtureCount, mockManyConnections, mockSplitConnections, mockSplitSessionOpen, mockSplitSessionsList, splitConnsFixtureCount } from "./mockConnFixtures";
 import { pluginStore } from "./lib/pluginStore";
-import { MOCK_CONNECT_TIMINGS, mockDockerContainerMutation, mockDockerFileRead, mockDockerFilesListing, mockDockerResources, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
+import { MOCK_CONNECT_TIMINGS, mockDockerContainerMutation, mockDockerFileDownload, mockDockerFileRead, mockDockerFilesListing, mockDockerResources, mockDockerStatsPayload, mockLatencyProbe } from "./mockDockerFixtures";
 
 const fixtureParams = new URLSearchParams(location.search);
 // ?render=dom 强制关闭终端 WebGL 加速（pluginStore 偏好，见 lib/pluginStore.ts）：
@@ -1124,8 +1124,8 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
   else if (method === "docker/stats") {
     result = mockDockerStatsPayload((params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
   }
-  else if (method === "docker/create" || method === "docker/rename" || method === "docker/images/pull" || method === "docker/images/tag" || method === "docker/images/untag" || method === "docker/images/history" || method === "docker/images/push" || method === "docker/images/export") result = mockDockerContainerMutation(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
-  else if (method === "docker/resources/list" || method === "docker/resources/remove" || method === "docker/compose/list" || method === "docker/compose/action" || method === "docker/compose/up" || method === "docker/commit" || method === "docker/resources/create" || method === "docker/engine/info" || method === "docker/prune/preview" || method === "docker/prune/apply") result = mockDockerResources(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
+  else if (method === "docker/create" || method === "docker/rename" || method === "docker/clone" || method === "docker/images/pull" || method === "docker/images/tag" || method === "docker/images/untag" || method === "docker/images/history" || method === "docker/images/push" || method === "docker/images/export") result = mockDockerContainerMutation(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
+  else if (method === "docker/resources/list" || method === "docker/resources/inspect" || method === "docker/resources/remove" || method === "docker/compose/list" || method === "docker/compose/action" || method === "docker/compose/up" || method === "docker/commit" || method === "docker/resources/create" || method === "docker/engine/info" || method === "docker/prune/preview" || method === "docker/prune/apply") result = mockDockerResources(method, (params || {}) as Record<string, unknown>, fixtureParams.get("docker"));
   else if (method === "docker/terminal/open") {
     // B5 容器终端：先返回 terminalId，再推 2 帧 → end（exited 0），走查
     // 终态与重试。输入通道在 end 前会回显，便于手动确认键入路径。
@@ -1178,9 +1178,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
   else if (method === "docker/files/list") {
     result = mockDockerFilesListing((params || {}) as Record<string, unknown>);
   }
-  else if (method === "docker/files/read") {
-    result = mockDockerFileRead((params || {}) as Record<string, unknown>);
-  }
+  else if (method === "docker/files/read" || method === "docker/files/download") result = method === "docker/files/download" ? mockDockerFileDownload((params || {}) as Record<string, unknown>) : mockDockerFileRead((params || {}) as Record<string, unknown>);
   else if (method === "docker/files/write") {
     const input = (params || {}) as Record<string, unknown>;
     const encoded = typeof input.dataBase64 === "string" ? input.dataBase64 : "";

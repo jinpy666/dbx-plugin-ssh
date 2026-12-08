@@ -63,6 +63,19 @@ fn resources_payload_reports_available_and_merges_legacy() {
 }
 
 #[test]
+fn marker_text_inside_a_resource_name_does_not_switch_to_legacy() {
+    let output = concat!(
+        "DBXDOCKER_PROBE\n",
+        "docker-found\n",
+        "daemon-ok\n",
+        "DBXDOCKER_VOLUMES\n",
+        "DBXDOCKER_VOLUMES_LEGACY\tlocal\tlocal\t/var/lib/docker/volumes/x/_data\n",
+    );
+    let payload = resources_payload(output, ResourceKind::Volumes);
+    assert_eq!(payload["items"][0]["name"], "DBXDOCKER_VOLUMES_LEGACY");
+}
+
+#[test]
 fn resources_payload_marks_found_but_denied() {
     let output = "DBXDOCKER_PROBE\ndocker-found\ndaemon-denied\nDBXDOCKER_VOLUMES\n";
     let payload = resources_payload(output, ResourceKind::Volumes);

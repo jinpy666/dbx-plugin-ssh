@@ -144,6 +144,85 @@ export function mockDockerComposeUp(
   };
 }
 
+/** 资源详情夹具：形状镜像 sidecar（`{resource, id, details, usedBy}`），
+ *  id/name 门与 sidecar 的 `docker/resources/inspect` 一致。 */
+export function mockDockerResourceInspect(
+  params: Record<string, unknown>,
+  fixtureMode: string | null,
+): Record<string, unknown> {
+  const resource = String(params.resource ?? "");
+  if (!["images", "volumes", "networks"].includes(resource)) {
+    throw new Error(`Unsupported docker resource '${resource}'. Supported: images, volumes, networks`);
+  }
+  const id = String(params.id ?? "");
+  const valid =
+    resource === "images"
+      ? /^(sha256:)?[0-9a-f]{12,64}$/.test(id)
+      : resource === "volumes"
+        ? /^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$/.test(id)
+        : /^[0-9a-f]{12,64}$/.test(id);
+  if (!valid) throw new Error(`Invalid ${resource} id '${id}'`);
+  if (fixtureMode === "off") throw new Error("docker CLI not found");
+  if (fixtureMode === "sudo") {
+    throw new Error("permission denied while trying to connect to the Docker daemon socket");
+  }
+  const webRow = { id: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", name: "web-nginx", state: "running" };
+  const dbRow = { id: "b2c3d4e5f6a718293a4b5c6d7e8f9012345678a", name: "postgres", state: "running" };
+  if (resource === "images") {
+    const known = id.includes("1a2b3c4d5e6f");
+    return {
+      resource,
+      id,
+      details: {
+        id,
+        repoTags: known ? ["nginx:1.27", "nginx:latest"] : [`image-${id.slice(-12)}:latest`],
+        repoDigests: known ? [`repo@sha256:${"0".repeat(64)}`] : [],
+        createdAt: "2026-11-20T08:15:04Z",
+        size: known ? "142MB" : "0B",
+        sizeBytes: known ? 142_000_000 : 0,
+        architecture: "amd64",
+        os: "linux",
+        author: "NGINX Docker Maintainers",
+        labels: { maintainer: "nginx", "org.opencontainers.image.version": "1.27" },
+      },
+      usedBy: known ? [webRow] : [],
+    };
+  }
+  if (resource === "volumes") {
+    return {
+      resource,
+      id,
+      details: {
+        name: id,
+        driver: "local",
+        scope: "local",
+        mountpoint: `/var/lib/docker/volumes/${id}/_data`,
+        labels: { team: "dbx" },
+        createdAt: "2026-11-01T10:00:00Z",
+      },
+      usedBy: id === "pgdata" ? [dbRow] : [],
+    };
+  }
+  return {
+    resource,
+    id,
+    details: {
+      id,
+      name: id === "3c4d5e6f7081" ? "app-net" : `net-${id.slice(-6)}`,
+      driver: "bridge",
+      scope: "local",
+      internal: false,
+      attachable: true,
+      labels: { "com.docker.compose.project": "dbx" },
+      ipam: [{ subnet: "172.18.0.0/16", gateway: "172.18.0.1" }],
+    },
+    usedBy: [
+      { ...webRow, state: "" },
+      { ...dbRow, state: "" },
+    ],
+  };
+}
+
 /** 容器提交夹具：容器 id / 仓库 / 标签门与 sidecar 一致。 */
 export function mockDockerCommit(
   params: Record<string, unknown>,

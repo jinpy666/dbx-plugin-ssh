@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::parse::{marker_section, parse_probe_before};
+use super::parse::{marker_section, parse_probe_before, split_legacy_marker};
 use super::scripts::PATH_PREFIX;
 use super::EngineConfig;
 
@@ -173,10 +173,7 @@ pub struct NetworkRow {
 }
 
 fn split_legacy<'a>(section: &'a str, marker: &str) -> (&'a str, Option<&'a str>) {
-    match section.find(marker) {
-        Some(index) => (&section[..index], Some(&section[index + marker.len()..])),
-        None => (section, None),
-    }
+    split_legacy_marker(section, marker)
 }
 
 fn parse_bool(value: &str) -> bool {

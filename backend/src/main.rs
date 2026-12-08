@@ -73,11 +73,6 @@ mod vault;
 mod vnc_session;
 mod x11;
 mod zmodem_detect;
-use std::ffi::OsString;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
 use crate::model::{
     path_from_sftp_uri, RuntimeEndpoint, SessionOpenRequest, StoredConnection, MAX_TRANSFER_SIZE,
 };
@@ -88,12 +83,17 @@ use dbx_plugin_sdk::{
     PluginEmitter, PluginError, PluginHandler, PluginMetadata, PluginServer, PluginTransport,
     RequestContext,
 };
-use docker::image_ops::history as image_history;
-use docker::resources_rpc::{engine_info, resources_list, resources_remove};
+use docker::resources_rpc::{engine_info, resources_inspect, resources_list, resources_remove};
+use docker::{files_download::download as files_download, image_ops::history as image_history};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use tokio::runtime::Runtime;
-
 struct Plugin {
     runtime: Runtime,
     ssh: Arc<SshRuntime>,
@@ -153,7 +153,6 @@ impl Plugin {
     fn resolve_sftp_encoding(&self, session_id: &str) -> crate::sftp_name::NameEncoding {
         self.resolve_sftp_encoding_opt(Some(session_id))
     }
-
     /// 同上，供 watchId/taskId 查不到所属会话的入口使用（None 直接回退全局）。
     fn resolve_sftp_encoding_opt(
         &self,
@@ -167,7 +166,6 @@ impl Plugin {
         };
         preferences::sftp_name_encoding_for(&plugin_data_dir(), connection_id.as_deref())
     }
-
     /// Async liveness probe for the file watchers: an emission only prompts
     /// when the owning SSH session still exists. Built from `list_sessions`
     /// because the session table itself stays inside ssh.rs; a listing
@@ -191,7 +189,6 @@ impl Plugin {
             })
         })
     }
-
     fn handle_request(
         &self,
         method: &str,
@@ -1538,6 +1535,7 @@ impl Plugin {
             "docker/action" => docker::rpc::action(&self.ssh, &self.runtime, &params),
             "docker/create" => docker::container_ops::create(&self.ssh, &self.runtime, &params),
             "docker/rename" => docker::container_ops::rename(&self.ssh, &self.runtime, &params),
+            "docker/clone" => docker::container_clone::clone(&self.ssh, &self.runtime, &params),
             "docker/commit" => docker::container_commit::commit(&self.ssh, &self.runtime, &params),
             "docker/images/pull" => docker::image_ops::pull(&self.ssh, &self.runtime, &params),
             "docker/images/tag" => docker::image_ops::tag(&self.ssh, &self.runtime, &params),
@@ -1554,11 +1552,13 @@ impl Plugin {
             "docker/compose/action" => docker::compose::action(&self.ssh, &self.runtime, &params),
             "docker/compose/up" => docker::compose::up(&self.ssh, &self.runtime, &params),
             "docker/resources/list" => resources_list(&self.ssh, &self.runtime, &params),
+            "docker/resources/inspect" => resources_inspect(&self.ssh, &self.runtime, &params),
             "docker/resources/remove" => resources_remove(&self.ssh, &self.runtime, &params),
             "docker/engine/info" => engine_info(&self.ssh, &self.runtime, &params),
             "docker/stats" => docker::rpc::stats(&self.ssh, &self.runtime, &params),
             "docker/files/list" => docker::rpc::files_list(&self.ssh, &self.runtime, &params),
             "docker/files/read" => docker::rpc::files_read(&self.ssh, &self.runtime, &params),
+            "docker/files/download" => files_download(&self.ssh, &self.runtime, &params),
             "docker/files/write" => docker::rpc::files_write(&self.ssh, &self.runtime, &params),
             "docker/files/delete" => docker::rpc::files_delete(&self.ssh, &self.runtime, &params),
             "docker/logs/stream/start" => docker::rpc::logs_stream_start(

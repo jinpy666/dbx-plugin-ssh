@@ -71,6 +71,20 @@ describe("DockerResourceList", () => {
     wrapper.unmount();
   });
 
+  it("emits details for image, volume and network rows", async () => {
+    const cases = [
+      ["images", image],
+      ["volumes", volume],
+      ["networks", network],
+    ] as const;
+    for (const [kind, row] of cases) {
+      const wrapper = mountList({ kind, rows: [row], total: 1 });
+      await wrapper.find('[data-test="docker-resource-details"]').trigger("click");
+      expect(wrapper.emitted("details")).toEqual([[row]]);
+      wrapper.unmount();
+    }
+  });
+
   it("marks the selected row and disables the busy row action", () => {
     const wrapper = mountList({ selectedKey: image.id, busyKey: image.id });
     const row = wrapper.find('[data-test="docker-images-table"] tbody tr');

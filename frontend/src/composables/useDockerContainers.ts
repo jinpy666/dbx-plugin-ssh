@@ -43,6 +43,10 @@ interface DockerRenameResult {
   success: boolean;
 }
 
+interface DockerCloneResult {
+  id: string;
+}
+
 export interface DockerInspectSummary {
   id: string;
   name: string;
@@ -61,6 +65,7 @@ const POLL_MAX_FAILURES = 3;
 const LIST_TIMEOUT_MS = 20_000;
 const ACTION_TIMEOUT_MS = 70_000;
 const CREATE_TIMEOUT_MS = 130_000;
+const CLONE_TIMEOUT_MS = 140_000;
 const COMMIT_TIMEOUT_MS = 320_000;
 const RENAME_TIMEOUT_MS = 40_000;
 
@@ -126,11 +131,15 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
       return "ssh";
     }
     if (options.targetMode?.() === "ssh") {
-      // 显式 SSH 工作台失去当前会话时，不要沿用之前缓存的旧 session。
+      // The workbench is explicitly bound to SSH: losing the session must
+      // surface an error, never retarget another live session or the local
+      // daemon. Return an empty session so the RPC fails loudly.
       sessionId.value = "";
       mode.value = "ssh";
       adoptConnection(options.connectionId?.() || "");
-    } else if (mode.value === "ssh" && sessionId.value) {
+      return "ssh";
+    }
+    if (mode.value === "ssh" && sessionId.value) {
       return "ssh";
     }
     try {
@@ -406,6 +415,44 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     }
   }
 
+  // —— 容器复制（duplicate）———————————————————————————————
+  const cloneTarget = ref<DockerContainer | null>(null);
+  const cloneBusy = ref(false);
+  const cloneError = ref("");
+
+  function requestClone(container: DockerContainer): void {
+    cloneError.value = "";
+    cloneTarget.value = container;
+  }
+
+  function closeClone(): void {
+    cloneTarget.value = null;
+    cloneBusy.value = false;
+    cloneError.value = "";
+  }
+
+  async function submitClone(name: string): Promise<boolean> {
+    const target = cloneTarget.value;
+    if (!target) return false;
+    cloneBusy.value = true;
+    cloneError.value = "";
+    try {
+      await window.dbxPlugin.invoke<DockerCloneResult>(
+        "docker/clone",
+        dockerParams({ containerId: target.id, name }),
+        { timeoutMs: CLONE_TIMEOUT_MS },
+      );
+      await refresh();
+      cloneTarget.value = null;
+      return true;
+    } catch (cause) {
+      cloneError.value = cause instanceof Error ? cause.message : String(cause);
+      return false;
+    } finally {
+      cloneBusy.value = false;
+    }
+  }
+
   // kill/rm 确认弹窗的 Esc 取消：浮窗内状态不在 App 的分层 Esc 链里，而
   // DialogContent 的 @escape-key-down.prevent 又挡掉了 reka 自带关闭。
   // document 捕获阶段监听先于 App 冒泡链与 reka 触发，打开时挂、关闭即卸；
@@ -454,6 +501,12 @@ export function useDockerContainers(options: DockerContainersOptions = {}) {
     requestCommit,
     closeCommit,
     submitCommit,
+    cloneTarget,
+    cloneBusy,
+    cloneError,
+    requestClone,
+    closeClone,
+    submitClone,
     refresh,
     retryPolling,
     dockerParams,

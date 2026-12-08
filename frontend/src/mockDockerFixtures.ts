@@ -330,6 +330,7 @@ export function mockDockerResources(
   if (method === "docker/compose/up") return mockDockerComposeUp(params, fixtureMode);
   if (method === "docker/commit") return mockDockerCommit(params, fixtureMode);
   if (method === "docker/resources/create") return mockDockerResourceCreate(params, fixtureMode);
+  if (method === "docker/resources/inspect") return mockDockerResourceInspect(params, fixtureMode);
   if (method === "docker/engine/info") {
     if (fixtureMode === "off") {
       return { available: false, needsSudo: false, summary: null, diskUsage: [] };
@@ -402,6 +403,22 @@ export function mockDockerContainerMutation(
 ): Record<string, unknown> {
   if (method.startsWith("docker/images/")) {
     return mockDockerImageOps(method, params, fixtureMode);
+  }
+  if (method === "docker/clone") {
+    const containerId = String(params.containerId ?? "");
+    const name = String(params.name ?? "");
+    if (!CONTAINER_ID_RE.test(containerId)) {
+      throw new Error(`Invalid containerId '${containerId}': expected 12-64 lowercase hex characters`);
+    }
+    if (!CONTAINER_NAME_RE.test(name)) throw new Error(`Invalid container name '${name}'`);
+    if (fixtureMode === "off") throw new Error("clone failed: docker CLI not found");
+    return {
+      id: "6a5b4c3d2e1f00998877665544332211ffeeddccbbaa99887766554433221100",
+      name,
+      sourceId: containerId,
+      image: "sha256:fixture",
+      started: false,
+    };
   }
   if (method === "docker/rename") {
     const containerId = String(params.containerId ?? "");
@@ -496,6 +513,29 @@ function mockDockerImageOps(
   throw new Error(`Unexpected docker image method: ${method}`);
 }
 
+// —— 容器文件分块下载（docker/files/download）——
+const DOWNLOAD_FIXTURE = "0123456789abcdef".repeat(1024);
+
+export function mockDockerFileDownload(params: Record<string, unknown>): Record<string, unknown> {
+  requireFileContainer(params);
+  const path = normalizeFilesPath(params.path);
+  const offset = Number(params.offset ?? 0);
+  const maxBytes = Number(params.maxBytes ?? 4 * 1024 * 1024);
+  if (!Number.isInteger(offset) || offset < 0) throw new Error("Invalid offset");
+  if (!Number.isInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid maxBytes");
+  const bytes = new TextEncoder().encode(DOWNLOAD_FIXTURE);
+  const slice = bytes.slice(offset, Math.min(bytes.length, offset + maxBytes));
+  const base64 = typeof btoa === "function" ? btoa(String.fromCharCode(...slice)) : "";
+  return {
+    path,
+    offset,
+    nextOffset: offset + slice.length,
+    size: bytes.length,
+    dataBase64: base64,
+    eof: offset + slice.length >= bytes.length,
+  };
+}
+
 // 延迟/耗时夹具另置于 mockLatencyFixtures.ts；经此处转出，让 mockDbxHost 保持单一夹具入口。
 export { MOCK_CONNECT_TIMINGS, mockLatencyProbe } from "./mockLatencyFixtures";
 import {
@@ -505,6 +545,7 @@ import {
   mockDockerCommit,
   mockDockerPrune,
   mockDockerResourceCreate,
+  mockDockerResourceInspect,
 } from "./mockDockerOpsFixtures";
 export {
   mockDockerComposeAction,
@@ -513,4 +554,5 @@ export {
   mockDockerCommit,
   mockDockerPrune,
   mockDockerResourceCreate,
+  mockDockerResourceInspect,
 };

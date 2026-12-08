@@ -24,6 +24,9 @@ fn base_request() -> CreateRequest {
         network: "app-net".to_string(),
         restart_policy: "unless-stopped".to_string(),
         start: true,
+        user: String::new(),
+        working_dir: String::new(),
+        labels: Default::default(),
     }
 }
 

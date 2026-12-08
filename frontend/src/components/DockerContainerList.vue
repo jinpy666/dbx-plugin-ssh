@@ -20,6 +20,7 @@ import { computed, onScopeDispose, ref } from "vue";
 import {
   Camera,
   ChevronDown,
+  Copy,
   Container,
   FolderOpen,
   Pause,
@@ -55,6 +56,7 @@ const emit = defineEmits<{
   terminal: [container: DockerContainerRow];
   rename: [container: DockerContainerRow];
   commit: [container: DockerContainerRow];
+  clone: [container: DockerContainerRow];
   select: [container: DockerContainerRow];
 }>();
 
@@ -96,6 +98,11 @@ function dispatchAction(container: DockerContainerRow, action: DockerActionName)
 function dispatchCommit(container: DockerContainerRow): void {
   rowMenu.close();
   emit("commit", container);
+}
+
+function dispatchClone(container: DockerContainerRow): void {
+  rowMenu.close();
+  emit("clone", container);
 }
 
 function dispatchRename(container: DockerContainerRow): void {
@@ -218,6 +225,9 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
               </button>
               <button type="button" class="docker-row-menu-item" @click="dispatchCommit(container)">
                 <Camera />{{ props.t("docker.actionCommit") }}
+              </button>
+              <button type="button" class="docker-row-menu-item" @click="dispatchClone(container)">
+                <Copy />{{ props.t("docker.actionClone") }}
               </button>
               <button type="button" class="docker-row-menu-item" @click="dispatchOpen(container, 'logs')">
                 <ScrollText />{{ props.t("docker.actionLogs") }}
