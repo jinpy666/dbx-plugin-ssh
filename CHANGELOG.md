@@ -4,13 +4,15 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
-## [0.7.20-beta.1] — 2026-12-07
+## [0.7.20-beta.1] — 2026-12-08
 
-预发布：Docker 工作台能力对齐参考插件。容器、镜像、卷与网络、引擎清理与
-Compose 五块补齐，跨十批提交。
+预发布：Docker 工作台能力对齐参考插件——资源/镜像/引擎/Compose 之外，补齐容器复制、
+资源详情与容器文件下载；同时修复文件夹粘贴、终端洪峰输出与传输进度显示。
 
-Pre-release: the Docker workbench catches up with the reference plugin across
-containers, images, volumes and networks, engine cleanup and Compose.
+Pre-release: the Docker workbench catches up with the reference plugin — alongside
+resources, images, engine and Compose, it adds container cloning, resource details
+and container file download, with fixes for folder pasting, terminal output floods
+and transfer progress display.
 
 ### 新功能与增强
 
@@ -20,16 +22,43 @@ containers, images, volumes and networks, engine cleanup and Compose.
   **Image operations.** Pull, push, export to a `.tar` on the engine host, tag, delete one tag and inspect layer history. Push reuses the engine's registry login; export never streams large blobs through the sidecar.
 - **容器增量**：创建（名称/镜像/命令/环境变量/端口/挂载/网络/重启策略）、重命名、暂停/恢复、提交为镜像（仓库/标签/备注/暂停开关，备注不入审计）。
   **Container additions.** Create (name/image/command/env/ports/mounts/network/restart policy), rename, pause/resume and commit to an image (repository/tag/message/pause; the message never reaches the audit log).
+- **容器复制**：容器行菜单新增「复制」，默认名 `<源名>-copy`。按 `docker inspect` 受控复制固定镜像 ID、命令、`KEY=value` 环境变量、用户、绝对工作目录、重启策略与非 Compose 标签；不复制端口、挂载、网络、特权、设备与资源限制。对话框提示环境变量/标签可能含敏感信息，且复制品不保留网络与挂载隔离。
+  **Container clone.** A row action prefills `<source>-copy` and copies the pinned image ID, command, `KEY=value` environment entries, user, absolute working directory, restart policy and non-Compose labels from `docker inspect`, but never ports, mounts, networks, privileges, devices or resource limits. The dialog warns that env/labels may contain secrets and that network/mount isolation is not preserved.
+- **资源详情**：镜像/卷/网络行新增详情弹窗。镜像只投影安全字段（不含 `Config.Env` 与构建历史），卷不返回驱动 `Options`，网络展示 IPAM 与已挂接容器，并按 `docker ps -a --filter` 计算 usedBy。
+  **Resource details.** Image/volume/network rows gain a details dialog. Images project safe fields only (no `Config.Env` or build history), volumes omit driver `Options`, networks show IPAM and attached containers, and usedBy is computed with `docker ps -a --filter`.
+- **容器文件下载**：文件页签每个文件行新增下载；按 4 MiB 分块调用只读 `docker/files/download`（默认 4 MiB、上限 8 MiB），优先流式写入宿主 `fileTransfer`，缺失时合并后 `saveFile`，浏览器环境回落 Blob 下载，带进度与错误提示。
+  **Container file download.** Each file row can be downloaded in 4 MiB chunks through the read-only `docker/files/download` (4 MiB default, 8 MiB cap). Chunks stream to the host `fileTransfer` when available, otherwise merge into `saveFile`, with a Blob fallback in browsers plus progress and error reporting.
 - **引擎清理**：`docker system df` 概览与按目标清理（已停止容器 / 悬空镜像 / 未使用卷 / 未使用网络 / 构建缓存）。先预览对象与可回收空间，执行要求显式确认并携带预览数量，引擎侧漂移即拒绝。
   **Engine cleanup.** `docker system df` overview plus per-target prune (stopped containers, dangling images, unused volumes, unused networks, build cache). Preview lists objects and reclaimable space; execution needs explicit confirmation and the previewed count, and is refused when the engine drifted.
 - **Compose**：项目清单（名称/状态/配置文件）与受控动作 stop/restart/down/up；`up` 使用绝对 `.yml`/`.yaml` 文件并可选 `--build`，`down` 保留项目卷。
   **Compose.** Project listing (name/status/config files) with controlled stop/restart/down/up; `up` takes an absolute `.yml`/`.yaml` file and optionally `--build`, while `down` keeps project volumes.
 
+### 修复
+
+- **SFTP 粘贴文件夹被上传为同名文件（#353）**：Finder/资源管理器复制的目录占位不再按普通文件上传；粘贴入口同步读取 `getAsFileSystemHandle()` 并递归目录树，与拖拽文件夹共用建目录、重复目标策略与进度卡，纯文件粘贴行为不变。
+  **Pasting a folder uploads its tree (#353).** Directory placeholders from Finder/Explorer are no longer uploaded as regular files; the paste entry point reads `getAsFileSystemHandle()` synchronously and walks the tree, sharing the drag-and-drop folder pipeline (directory creation, duplicate-target policy, progress card). Plain-file paste is unchanged.
+- **终端洪峰输出压垮宿主桥（#352）**：SSH 读循环改为有界合帧（64 KiB 或 8 ms 先到者 flush），同流连续 chunk 合并、流切换先排空；55 MiB 日志过桥帧数 86,296 → 986（约 87.5 倍），尾部输出顺序与标记不丢。
+  **Terminal output floods are batched (#352).** The SSH read loop now batches with a 64 KiB / 8 ms bound, merging consecutive same-stream chunks and flushing before a stream switch. A 55 MiB log drops from 86,296 to 986 host-bridge frames (~87.5×) with output order and trailing markers intact.
+- **不定态传输阶段恒显 0%（#352）**：`staging`/`compressing`/`decompressing`/`ready` 阶段隐藏百分比，与进度条的不定态划分一致，避免字节行先爬满再重新爬升的「上传跑两遍」观感。
+  **Indeterminate transfers no longer show 0% (#352).** `staging`/`compressing`/`decompressing`/`ready` hide the percentage, matching the indeterminate bar and removing the "upload runs twice" impression.
+- **可续传列表混入 finish 中任务**：live 集合同时排除 `uploads` 与 `finishing_uploads`，已收满、正在推送的任务不再出现在断点续传列表。
+  **Resumable list excludes finishing uploads.** The live set now excludes both `uploads` and `finishing_uploads`, so fully received tasks awaiting background push no longer appear as resumable.
+
+### 重要变更
+
+- **流式 sudo 语义**：容器终端（`NonInteractive`）与日志跟随在 sudo 模式下先过规范化 allowlist；日志流额外要求已预热的 `sudo -n` 并拒绝只读连接，审计文本使用 `sudo docker ...` 形式。
+  **Streaming sudo semantics.** Container terminals (`NonInteractive`) and log-follow streams must pass the canonical allowlist in sudo mode; log streams additionally require a warmed `sudo -n` and reject read-only connections, and audit text uses the `sudo docker ...` form.
+- **sudo 回落不再重放**：容器创建、动作与资源删除改用 `SudoAttempt`；提权管线在命令可能已执行后失败时不再回退 plain 重放。
+  **No sudo fallback replay.** Container create, actions and resource removal use `SudoAttempt`, so a command that may already have run is never replayed without sudo after an ambiguous failure.
+- **显式 SSH 目标不再改道**：容器列表显式指定 SSH 连接时不再枚举其他会话或回落本地目标。
+  **Explicit SSH targets no longer retarget.** A container list bound to an explicit SSH connection no longer enumerates other sessions or falls back to local.
+
 ### 安全与验证
 
 - 全部写入面沿用既有模型：只读连接拒绝、执行前审计、显式 sudo 一旦执行即终态、仅 daemon 权限失败回落 Quick Sudo；审计文本不含环境变量、命令参数、label 值、提交备注与 Compose 文件内容。
-- 单测：后端 1683 通过，前端 324 文件 / 3211 用例；`clippy -D warnings`、`fmt --check`、typecheck、build 全通过。
-- 真机：`scripts/smoke_docker_local.py` 覆盖各方法非法参数门禁；`scripts/simulate_docker_workbench.py` 跑通 Compose up/list/restart/stop/down、卷网络创建删除、容器 create→commit→export→清理与清理预览，结束后零残留。
+- 解析与竞态加固：legacy 标记仅按整行匹配；终端关闭墓碑移入状态锁，消除同 ID 重开竞态。
+- 单测：后端 1719 通过，前端 331 文件 / 3249 用例；`clippy -D warnings`、`fmt --check`、typecheck、build 全通过。
+- 真机：`scripts/smoke_docker_local.py` 覆盖各方法非法参数门禁；`scripts/simulate_docker_workbench.py` 跑通 Compose up/list/restart/stop/down、卷网络创建删除、容器 create→commit→export→清理与清理预览，结束后零残留；新增校验覆盖容器复制字段（固定镜像/命令/env/user/workdir/重启策略/label，排除端口/挂载/网络）、资源详情安全投影与真实 usedBy，以及 3 MiB 文件分块下载 SHA-256 与容器内 `sha256sum` 一致。
 
 ## [0.7.19] — 2026-12-06
 
