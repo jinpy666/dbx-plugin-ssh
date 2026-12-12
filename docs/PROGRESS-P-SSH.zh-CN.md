@@ -5021,3 +5021,11 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **实现**：后端只读 `docker/files/download`，`offset`/`maxBytes`（缺省 4 MiB、上限 8 MiB）分块读取，返回 `size/nextOffset/eof`；前端文件行下载按钮按 4 MiB 循环，fileTransfer 流式写入、saveFile 合并落盘、浏览器顶层兜底；七语 `docker-files-download.ts`。
 
 **验证**：后端 5 个下载单测；真机 3 MiB 文件分块下载 SHA-256 与容器内一致；前端 326 files / 3219 tests、结构预算与 mock 注册表通过。
+
+## SFTP 粘贴上传致宿主重启（2026-12-12，issue #362，分支 `codex/ssh/issue362-paste-restart`）
+
+**根因（高置信假设，未在 Windows 真机复现）**：0.7.20（PR #354）在 SFTP 粘贴处理里引入 `DataTransferItem.getAsFileSystemHandle()`，文件与文件夹都会走到；拖拽路径不用它，0.7.19 也没有。DBX 把插件 UI 放在 `sandbox="allow-scripts"` 的不透明源 iframe 里，该调用会触发浏览器进程侧的剪贴板文件系统/句柄注册，WebView2 失败恢复（`webview2_recovery.rs`）随即重启或重载应用——与「粘贴即重启」吻合。
+
+**修复**：`onSftpClipboardPaste` 去掉 File System Access 调用，复用拖拽的 `webkitGetAsEntry` 遍历（`collectDropRootEntries` / `scanDroppedEntries`）：含目录走文件夹管线，纯文件走 `uploadLocalFiles`；无 `webkitGetAsEntry` 或扫描为空时回退 `files` 车道（即 0.7.19 行为）。删除只为该调用存在的 `lib/clipboardEntries.ts`（#353 的修复不受影响）。
+
+**验证**：`useUploadChain.spec.ts` 新增 6 个用例（目录/文件夹、不调用 `getAsFileSystemHandle`、无 `webkitGetAsEntry` 回退、扫描为空回退、纯文本粘贴忽略）；`pnpm typecheck` 0 错；全量 330 files / 3247 tests；`validate_repo.py` 通过。未做 Windows 真机复现（本机为 macOS，剪贴板实验会破坏用户当前剪贴板内容），需报告人用修复版复测。
