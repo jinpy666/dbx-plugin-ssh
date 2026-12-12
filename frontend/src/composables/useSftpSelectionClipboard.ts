@@ -2,6 +2,7 @@ import { type Ref } from "vue";
 import type { SftpEntryKind } from "../lib/sftpEntries";
 import { confirmDialog } from "../lib/confirmDialog";
 import { expandSelection } from "../lib/sftpFileFilters";
+import { toggleMasterSelection, toggleSelectedUri } from "../lib/sftpCheckbox";
 import { invertSelectionUris } from "../lib/sftpMarquee";
 
 // 列表条目的最小结构（App.vue 的 SftpEntry 为局部接口，按消费字段收敛）。
@@ -56,6 +57,22 @@ function selectAllVisible() {
 function invertSelection() {
   selectedUris.value = invertSelectionUris(selectedUris.value, visibleEntries.value.map((item) => item.uri));
   // 主高亮若已不在新选择集里（被反选掉）随之清空，规则同 Ctrl+点击取消。
+  if (selectedPath.value && !selectedUriSet.value.has(selectedPath.value)) selectedPath.value = "";
+}
+
+// issue #360 续作：复选框多选。集合运算在 lib/sftpCheckbox（有单测），这里只
+// 做选中态与主高亮/锚点的联动，规则与 Ctrl+点击（selectFile）保持一致。
+/** 行级复选框：增量 toggle，不动其他行；取消的行恰是主高亮时同步清掉。 */
+function toggleFileCheck(entry: ListingEntry) {
+  const deselecting = selectedUriSet.value.has(entry.uri);
+  selectedUris.value = toggleSelectedUri(selectedUris.value, entry.uri);
+  if (deselecting && selectedPath.value === entry.uri) selectedPath.value = "";
+  lastClickedUri.value = entry.uri;
+}
+
+/** 表头三态复选框：未全选 → 选全部可见条目；已全选 → 清全部可见条目。 */
+function toggleMasterCheck() {
+  selectedUris.value = toggleMasterSelection(selectedUris.value, visibleEntries.value.map((item) => item.uri));
   if (selectedPath.value && !selectedUriSet.value.has(selectedPath.value)) selectedPath.value = "";
 }
 
@@ -162,6 +179,8 @@ async function pasteClipboard() {
     clearRowSelection,
     selectAllVisible,
     invertSelection,
+    toggleFileCheck,
+    toggleMasterCheck,
     onFileRowMousedown,
     selectFile,
     copySelectedEntries,

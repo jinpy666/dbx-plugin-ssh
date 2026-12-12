@@ -149,6 +149,7 @@ import { friendlySftpError } from "./lib/sftpErrors";
 import { paneDirectionClass, paneSplitCssVar, resolvePaneDirection, sanitizePaneDirection, terminalFlexBasis, type PaneDirectionPref } from "./lib/paneLayout";
 import { isCountdownActive } from "./lib/recordingCountdown";
 import { type SftpTypeFilter } from "./lib/sftpFileFilters";
+import { masterCheckState } from "./lib/sftpCheckbox";
 import {
   defaultBookmarkLabel,
   listBookmarks,
@@ -413,6 +414,7 @@ import ConnectionLatencyBadge from "./components/ConnectionLatencyBadge.vue";
 import DockerWindow from "./components/DockerWindow.vue";
 import DockerWhaleLogo from "./components/DockerWhaleLogo.vue";
 import { Switch } from "./components/ui/switch";
+import { Checkbox } from "./components/ui/checkbox";
 import { defaultPatternFor, newCustomEditorId, resolveEditorForFile, sanitizeEditorConfig, type CustomEditor, type EditorConfig, type KnownEditor, type ResolvedEditor } from "./lib/editorRules";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger } from "./components/ui/context-menu";
@@ -7636,6 +7638,8 @@ const {
   clearRowSelection,
   selectAllVisible,
   invertSelection,
+  toggleFileCheck,
+  toggleMasterCheck,
   onFileRowMousedown,
   selectFile,
   copySelectedEntries,
@@ -7647,6 +7651,14 @@ const {
   fileMenu,
   closeFileMenu: () => { fileMenu.value = undefined; },
   joinRemote, remoteBasename, pathFromUri, loadDirectory,
+});
+
+// issue #360 续作：表头三态复选框。三态按「可见条目中被选中的数量」判定
+// （lib/sftpCheckbox 有单测）；reka 的 checked 接受 "indeterminate" 表示半选。
+const sftpMasterCheck = computed(() => {
+  const total = visibleEntries.value.length;
+  const state = masterCheckState(visibleEntries.value.filter((item) => selectedUriSet.value.has(item.uri)).length, total);
+  return state === "all" ? true : state === "some" ? "indeterminate" : false;
 });
 
 // issue #360 框选（marquee）：几何/集合计算在 lib/sftpMarquee（有单测），
@@ -11278,6 +11290,17 @@ function flagHintsSource(command: string): string {
               <ContextMenuTrigger as-child>
             <div ref="fileRowsEl" class="file-rows" :class="{ 'file-rows--permissions-hidden': !showSftpPermissions, 'file-rows--compact': sftpCompactRows }" @scroll.passive="onFileRowsScroll" @pointerdown="onFileRowsPointerDown" @contextmenu="onFileAreaContextMenu">
               <div class="file-header" :style="sftpGridStyle">
+                <!-- issue #360 续作：表头三态全选。口径与 Ctrl/Cmd+A、右键全选一致（只作用可见条目）。 -->
+                <span class="col-check">
+                  <Checkbox
+                    class="file-check"
+                    :model-value="sftpMasterCheck"
+                    :disabled="!visibleEntries.length"
+                    :aria-label="t('sftpBatch.selectAll')"
+                    :title="t('sftpBatch.selectAll')"
+                    @update:model-value="toggleMasterCheck"
+                  />
+                </span>
                 <button class="col-wrap" @click="toggleSort('name')">{{ t("name") }}<component :is="sortIcon('name')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('name', e)" /></button>
                 <button v-if="visibleColumns.includes('modified')" class="col-wrap" @click="toggleSort('modified')">{{ t("modified") }}<component :is="sortIcon('modified')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('modified', e)" /></button>
                 <button v-if="visibleColumns.includes('size')" class="col-wrap" @click="toggleSort('size')">{{ t("size") }}<component :is="sortIcon('size')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('size', e)" /></button>
@@ -11307,6 +11330,18 @@ function flagHintsSource(command: string): string {
                 @contextmenu="showFileMenu($event, entry)"
                 @keydown="onFileRowKeydown($event, entry)"
               >
+                <!-- issue #360 续作：行级复选框。点击/双击/键盘在列内消化，不触发行
+                     的单击替换选择、双击打开与行快捷键；mousedown 放行默认聚焦。 -->
+                <span class="col-check" @click.stop @dblclick.stop @keydown.stop>
+                  <Checkbox
+                    class="file-check"
+                    :model-value="selectedUriSet.has(entry.uri)"
+                    :aria-label="t('sftpBatch.selectEntry', { name: entry.name })"
+                    :title="t('sftpBatch.selectEntry', { name: entry.name })"
+                    @update:model-value="toggleFileCheck(entry)"
+                    @mousedown.stop
+                  />
+                </span>
                 <span class="file-name">
                   <!-- issue #36：图标只认 sftpEntryIconKind —— 仅"可进入的目录"
                        出文件夹，other/未知一律文件图标，普通 symlink 保持链接文档。
