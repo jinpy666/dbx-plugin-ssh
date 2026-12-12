@@ -4,6 +4,17 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.21-beta.2] — 2026-12-12
+
+预发布：SFTP 文件列表新增每行复选框与表头三态全选，多选不再只能从空白处框选触发。
+
+Pre-release: the SFTP file list gains per-row checkboxes and a tri-state header select-all, so multi-select no longer has to start from an empty-area drag.
+
+### 新功能与增强
+
+- **SFTP 文件行复选框与表头三态全选（#360 续作）**：每行 Name 列前新增复选框，点击增量勾选/取消、不影响其他行，行本身的单击替换与 Ctrl/Shift 语义不变；表头复选框按可见条目选中数显示 未选/半选/全选 三态，点击在全选可见项与清除之间切换，口径与 Ctrl/Cmd+A、右键「全选」一致；双击复选框不会误触打开文件，紧凑行高（28px）下同样居中可用。
+  **Per-row SFTP checkboxes and tri-state header select-all (#360 follow-up).** Each file row gains a checkbox before the name column; clicking toggles that row without touching the rest, while plain click, Ctrl and Shift row semantics stay unchanged. The header checkbox shows none / indeterminate / all based on how many visible entries are selected and toggles between selecting every visible entry and clearing them, matching Ctrl/Cmd+A and the blank-area context menu. Double-clicking a checkbox no longer opens the file, and the layout stays centered in compact 28px rows.
+
 ## [0.7.21-beta.1] — 2026-12-12
 
 预发布：修复 sz/ZMODEM 下载失败后的终端刷屏与零反馈、SFTP 粘贴上传导致宿主重启；新增 SFTP 框选/全选反选/紧凑行高，以及监控分组中同名主机的身份区分。
