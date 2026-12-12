@@ -4,6 +4,26 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.21-beta.1] — 2026-12-12
+
+预发布：修复 sz/ZMODEM 下载失败后的终端刷屏与零反馈、SFTP 粘贴上传导致宿主重启；新增 SFTP 框选/全选反选/紧凑行高，以及监控分组中同名主机的身份区分。
+
+Pre-release: fixes terminal flooding and silent failures after a failed sz/ZMODEM download and a host restart triggered by pasting into the SFTP pane, and adds SFTP marquee selection, select all/invert, compact rows, plus identity hints that disambiguate same-named hosts in monitor groups.
+
+### 修复
+
+- **sz 下载失败后终端刷屏、`**B08…` 残留与零反馈（#361）**：zmodem.js 对无会话字节一律回显 `to_terminal`（检测用的 ZRQINIT 与收尾 ZFIN 都会上屏）；lrzsz `sz` 在收到中止后仍会盲发完当前文件，接收会话拆除后残余正文被当成普通输出刷屏；落盘尾段挂起时接收态永久停留且无提示。现修复为：中止/失败的接收进入在途帧隔离（静默、提示符、新一轮 ZRQINIT 或 10s 硬顶放行，正常完成不隔离）；完整 hex 首帧在 consume 期间抑制回显；三条落盘路径统一 60s 兜底超时并按失败可见收尾；结束但零文件保存时给出提示。
+  **Failed sz downloads no longer flood the terminal (#361).** zmodem.js echoes every session-less byte to `to_terminal` (both the detecting ZRQINIT and the trailing ZFIN), and lrzsz `sz` keeps blind-sending the current file after an abort, so residual content was printed as ordinary output once the receive session was torn down; a hung save tail also left the transfer stuck forever without feedback. Aborted/failed receives now quarantine in-flight frames (released on idle, a shell prompt, a fresh ZRQINIT or a 10s cap; normal completion is never quarantined), complete hex first frames suppress their echo during consume, all three save paths share a 60s timeout ending in a visible failure, and a zero-file finish shows a notice.
+- **SFTP 粘贴上传导致宿主重启（#362）**：0.7.20 的粘贴路径调用了 `getAsFileSystemHandle()`，在沙箱 iframe 内会触发浏览器进程侧的剪贴板文件句柄注册，WebView2 失败恢复随即重启应用。现改为复用拖拽的 `webkitGetAsEntry` 遍历（目录走文件夹管线，纯文件走原车道，能力缺失时回退 `files`），删除只为该调用存在的模块。
+  **Pasting into the SFTP pane no longer restarts the host (#362).** The 0.7.20 paste path called `getAsFileSystemHandle()`, which registers clipboard file handles in the browser process from inside the sandboxed iframe and made the WebView2 failure recovery restart the app. Paste now reuses the drag-and-drop `webkitGetAsEntry` walk (directories go through the folder pipeline, plain files keep the old lane, `files` is the fallback), and the module that only existed for that call is gone.
+
+### 新功能与增强
+
+- **SFTP 框选与批量选择（#360）**：文件列表空白处按住左键拖动即可像文件管理器一样框选（普通拖动替换现有选择，Ctrl/Shift 拖动追加，支持拖动中滚轮与上下边缘自动滚动）；面板内 Ctrl/Cmd+A 全选可见项，空白处右键新增「全选 / 反选 / 清除选择」；列设置新增「紧凑行高」开关（28px 行距并隐藏权限行，持久化），虚拟窗口行高与样式同源联动。另修复清除选择后残留一行高亮、框选拖动中批量栏插入导致列表跳动。
+  **SFTP marquee and batch selection (#360).** Dragging from an empty area of the file list now rubber-band selects like a file manager (plain drag replaces, Ctrl/Shift drag appends, wheel and edge auto-scroll work mid-drag). Ctrl/Cmd+A selects every visible entry, the blank-area context menu gains select all / invert / clear selection, and the column settings add a persisted "compact rows" switch (28px rows with the permissions line hidden, with the virtual window height tied to the same values). Clearing a selection no longer leaves a phantom highlighted row, and the batch bar no longer shifts the list mid-drag.
+- **监控分组中同名主机的身份区分（#358）**：虚拟机命名相似时分组的成员 chip、监控卡片与对比抽屉会显示「分组 · user@host[:port]」副信息（非 22 端口才带端口），隐私模式下与名称一并隐藏。
+  **Same-named hosts are distinguishable in monitor groups (#358).** Group member chips, monitor cards and the compare drawer show a "group · user@host[:port]" detail line (port only when not 22), hidden together with the name in privacy mode.
+
 ## [0.7.20] — 2026-12-08
 
 正式版，汇总 beta.1～beta.2：Docker 工作台能力对齐（资源视图、镜像操作、容器增量、引擎清理与 Compose）· 容器复制、资源详情与容器文件下载 · 文件夹粘贴、终端洪峰输出与传输进度修复。
