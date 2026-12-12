@@ -5021,3 +5021,23 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **实现**：后端只读 `docker/files/download`，`offset`/`maxBytes`（缺省 4 MiB、上限 8 MiB）分块读取，返回 `size/nextOffset/eof`；前端文件行下载按钮按 4 MiB 循环，fileTransfer 流式写入、saveFile 合并落盘、浏览器顶层兜底；七语 `docker-files-download.ts`。
 
 **验证**：后端 5 个下载单测；真机 3 MiB 文件分块下载 SHA-256 与容器内一致；前端 326 files / 3219 tests、结构预算与 mock 注册表通过。
+
+## sz 下载失败后终端刷屏 / 结束帧残留 / 零反馈（2026-12-12，issue #361，分支 `codex/ssh/issue361-sz-fix`）
+
+**问题**（issue #361 三张截图）：远端 `sz` 下载失败或用户中途取消后，① 终端里常驻一行 `**\x18B08…`（ZFIN hex 帧）；② 文本/日志文件正文整屏刷进终端；③ 失败没有任何可见提示，进度条直接消失。
+
+**根因**：
+- zmodem.js 的 `Sentry.consume` 对「无会话字节」一律原样回送 `to_terminal`——检测用的 ZRQINIT 与失会话后 `sz` 收尾的 ZFIN 都会上屏；失败收尾走 `showError(…, "terminal")` 只写连接遮罩，终端在线时无处渲染。
+- lrzsz `sz` 发送期间不读 stdin（ISIG 也被关掉）：接收方 abort 后它仍会盲发完当前文件。旧实现在失败/取消后立即拆除会话并把后续帧当普通输出分发，于是残余文件正文刷屏；完成回调先 `session.abort()` 再 `finishZmodemUpload`，以「会话未结束」为条件的清理又被绕过。
+- 落盘尾段（sidecar merge+base64+`local/saveFile`、`fileTransfer` 写排空/finish、宿主 saveFile）没有兜底超时，任一挂起就让接收态永久停在「接收中」且零反馈；冲突取消/跳过全部时全程静默。
+
+**修复**：
+- `lib/zmodemAbortQuarantine.ts`：中止接收后进入在途数据隔离——帧丢弃并顺延 250ms 静默窗口，出现 shell 提示符样帧、新的 ZMODEM 起始帧（ZRQINIT hex，用户立即重试）或到达 10s 硬上限即放行。
+- `useZmodem.cancelZmodemUpload(quarantineRemnants)`：只有「异常/中止的接收」才隔离；正常完成不隔离（紧随的提示符必须上屏），重连/关闭会话显式清掉遗留隔离。`finishZmodemUpload` 按 `cause && !gracefulReceive` 传参，失败回调里先到先 abort 也不再绕过（R7）。
+- `terminalZmodem.createZmodemDetectionFeeder` 的 consume 回调新增 `isHexFrame`：完整 hex 首帧 burst 在 consume 期间挂起 `to_terminal` 回显，只抑制协议帧，显示字节与形状破坏的假哨兵照常放行。
+- 三条落盘路径全部套 `withSaveTimeout`（60s，同一常量兼作 `local/saveFile` IPC 超时），超时按失败结算（abort + 可见错误 + 状态复位）；接收结束但零文件保存时补 `zmodemReceiveNoneSaved` 提示。
+- 七语新增 `zmodemReceiveNoneSaved` / `zmodemSaveTimeout`，i18n 结构预算 5009→5023。
+
+**验证**（2026-12-12）：`pnpm typecheck` 通过；定向 vitest（隔离/定界器/useZmodem，63 tests）与全量前端 332 files / 3275 tests 通过；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过。新增用例覆盖：隔离的静默/提示符/硬上限/起始帧放行、重连不隔离、R7 完成回调先 abort 仍隔离、ZRQINIT 与 ZFIN 回显抑制、零保存提示、保存挂起 60s 可见失败。
+
+**剩余风险**：真机 `sz`（lrzsz 0.13.1）交互流未在本轮复跑；建议合入前用真实终端做一次「大文件下载中取消 → 立即重试」「远端 sz 失败」两条走查。改动未提交。

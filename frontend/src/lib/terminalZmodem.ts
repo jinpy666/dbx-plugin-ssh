@@ -168,8 +168,12 @@ export interface ZmodemDetectionFeeder {
  * 一次、顺序不变（显示流只是重新分块，不增不减）；空闲时（无活动会话）
  * 使用。会话进行中不必喂入：会话内解析是真正的流式解析，与 burst 边界
  * 无关。
+ *
+ * `isHexFrame` 只对「完整 hex 首帧」为 true：zmodem.js 对无会话字节一律
+ * 回送 to_terminal，连检测用的 ZRQINIT 和失会话后的 ZFIN（`**B08…`）都
+ * 照打上屏（issue #361 截图 1）；调用方据此在 consume 期间抑制该段回显。
  */
-export function createZmodemDetectionFeeder(consume: (data: Uint8Array) => void): ZmodemDetectionFeeder {
+export function createZmodemDetectionFeeder(consume: (data: Uint8Array, isHexFrame: boolean) => void): ZmodemDetectionFeeder {
   // 帧尾未完的哨兵/首帧残留（≤21 字节），与下一帧拼合后再判定。这是显示
   // 字节的极小延迟（一个 drain 帧），不是滞留：下一帧必然续完或判破放行。
   let held: Uint8Array = new Uint8Array(0);
@@ -191,14 +195,14 @@ export function createZmodemDetectionFeeder(consume: (data: Uint8Array) => void)
         const keep = tailSentinelPrefixLength(buf.subarray(cursor));
         const cut = buf.length - keep;
         if (keep > 0) {
-          if (cut > cursor) consume(buf.subarray(cursor, cut));
+          if (cut > cursor) consume(buf.subarray(cursor, cut), false);
           held = buf.slice(cut);
         } else {
-          consume(buf.subarray(cursor));
+          consume(buf.subarray(cursor), false);
         }
         return;
       }
-      if (at > cursor) consume(buf.subarray(cursor, at));
+      if (at > cursor) consume(buf.subarray(cursor, at), false);
       const end = classifyHexHeader(buf, at);
       if (end === -2) {
         // 哨兵起的首帧未完：留到下一帧拼成完整独立 burst。
@@ -207,12 +211,12 @@ export function createZmodemDetectionFeeder(consume: (data: Uint8Array) => void)
       }
       if (end === -1) {
         // 形状破坏：哨兵不是首帧开头，按显示字节放行并从其后继续扫。
-        consume(buf.subarray(at, at + ZMODEM_HEX_SENTINEL.length));
+        consume(buf.subarray(at, at + ZMODEM_HEX_SENTINEL.length), false);
         cursor = at + ZMODEM_HEX_SENTINEL.length;
         continue;
       }
       // 完整 hex 首帧：独占一个 consume burst，检测确定性恢复（issue #307）。
-      consume(buf.subarray(at, end));
+      consume(buf.subarray(at, end), true);
       cursor = end;
     }
   }
@@ -263,6 +267,16 @@ export async function sendZmodemFiles(session: Session, files: readonly File[], 
 }
 
 /**
+ * 接收会话里 offer 处理器失败后，等对端自己收尾的最长时间。
+ *
+ * lrzsz `sz` 整段发送期间不读输入：此刻中止会话，它随后的 ZFIN（文件已
+ * 传完时）或剩余数据（中途失败时）全部失去接管，被当成普通输出刷进终端
+ * （issue #361）。对端正常会在一轮往返内 ZFIN/"OO" 收尾；这个宽限只兜
+ * 对端再也不收尾的情况，到点把错误交出去、由调用方中止。
+ */
+export const HANDLER_ERROR_GRACE_MS = 5000;
+
+/**
  * Receive-side session pump: starts the session (the ZRINIT that invites the
  * sender's first ZFILE is emitted by `start()`, not by `confirm()`) and
  * registers the batch offer handler. Resolves once the session ends
@@ -271,9 +285,11 @@ export async function sendZmodemFiles(session: Session, files: readonly File[], 
  * (issue #336: sz's ZFIN/"OO" tail races the still-running `local/saveFile`
  * IPC; settling early made the 10MB-class success notice silently vanish
  * while the file did land on disk). An offer handler that throws resolves the
- * promise with `{ error }` immediately so the caller can tear the session
- * down — a rejection inside the event emitter would otherwise surface as an
- * unhandled rejection while the wire sits idle.
+ * promise with `{ error }` only once the session ends or the grace period
+ * runs out: settling early made the caller abort a healthy session and hand
+ * the peer's tail to the terminal (issue #361). A rejection inside the event
+ * emitter would otherwise surface as an unhandled rejection while the wire
+ * sits idle.
  */
 export function receiveZmodemSession(session: Session, onOffer: (offer: ZmodemOffer) => Promise<void> | void): Promise<{ error?: unknown }> {
   return new Promise((resolve) => {
@@ -281,9 +297,11 @@ export function receiveZmodemSession(session: Session, onOffer: (offer: ZmodemOf
     let endSeen = false;
     let pendingHandlers = 0;
     let handlerError: { error: unknown } | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
     const settle = (outcome: { error?: unknown }) => {
       if (settled) return;
       settled = true;
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
       resolve(outcome);
     };
     session.on("offer", (offer) => {
@@ -291,8 +309,9 @@ export function receiveZmodemSession(session: Session, onOffer: (offer: ZmodemOf
       Promise.resolve()
         .then(() => onOffer(offer))
         .catch((cause) => {
-          handlerError ??= { error: cause };
-          settle(handlerError);
+          const failure = (handlerError ??= { error: cause });
+          // 不在此处结算：会话仍在线，让对端把 ZFIN/"OO" 走完（issue #361）。
+          graceTimer ??= setTimeout(() => settle(failure), HANDLER_ERROR_GRACE_MS);
         })
         .finally(() => {
           pendingHandlers -= 1;
@@ -301,14 +320,14 @@ export function receiveZmodemSession(session: Session, onOffer: (offer: ZmodemOf
     });
     session.on("session_end", () => {
       endSeen = true;
-      if (pendingHandlers === 0) settle({});
+      if (pendingHandlers === 0) settle(handlerError ?? {});
     });
     // Receive sessions must be started explicitly: start() emits the ZRINIT
     // that invites the sender's first ZFILE (confirm() alone stays silent).
     void session.start?.()?.catch(() => undefined);
     if (session.has_ended()) {
       endSeen = true;
-      if (pendingHandlers === 0) settle({});
+      if (pendingHandlers === 0) settle(handlerError ?? {});
     }
   });
 }

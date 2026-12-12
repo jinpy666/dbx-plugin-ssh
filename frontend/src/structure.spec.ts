@@ -28,7 +28,8 @@ const LINE_ALLOWLIST: Record<string, number> = {
   "./App.vue": 12748,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
-  "./lib/i18n.ts": 5009,
+  // +14：sz/ZMODEM 零保存提示与保存超时兜底文案（每语 2 个 key，issue #361）。
+  "./lib/i18n.ts": 5023,
   "./mockDbxHost.ts": 2420,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,
