@@ -2,6 +2,7 @@ import { type Ref } from "vue";
 import type { SftpEntryKind } from "../lib/sftpEntries";
 import { confirmDialog } from "../lib/confirmDialog";
 import { expandSelection } from "../lib/sftpFileFilters";
+import { invertSelectionUris } from "../lib/sftpMarquee";
 
 // 列表条目的最小结构（App.vue 的 SftpEntry 为局部接口，按消费字段收敛）。
 type ListingEntry = { uri: string; name: string; kind: SftpEntryKind };
@@ -37,7 +38,25 @@ export function useSftpSelectionClipboard(options: {
 
 function clearRowSelection() {
   selectedUris.value = [];
+  // 主高亮与模板是 selectedPath || selectedUriSet 双条件：不清 selectedPath
+  // 的话「清除选择」后仍有一行保持高亮（幻影选中，issue #360 走查实录）。
+  selectedPath.value = "";
   lastClickedUri.value = "";
+}
+
+// issue #360：全选/反选——只作用于可见条目（与 Shift 范围选择同一口径），
+// Ctrl/Cmd+A 与空白处右键菜单共用。
+function selectAllVisible() {
+  selectedUris.value = visibleEntries.value.map((item) => item.uri);
+  // 锚点落到末行：随后 Shift+点击 从列表末尾扩展语义成立；主高亮指到首行。
+  selectedPath.value = visibleEntries.value[0]?.uri ?? "";
+  lastClickedUri.value = visibleEntries.value.at(-1)?.uri ?? "";
+}
+
+function invertSelection() {
+  selectedUris.value = invertSelectionUris(selectedUris.value, visibleEntries.value.map((item) => item.uri));
+  // 主高亮若已不在新选择集里（被反选掉）随之清空，规则同 Ctrl+点击取消。
+  if (selectedPath.value && !selectedUriSet.value.has(selectedPath.value)) selectedPath.value = "";
 }
 
 /** 行宽大于 .file-rows 容器宽时（开满 5 列），mousedown 默认聚焦会把整行
@@ -141,6 +160,8 @@ async function pasteClipboard() {
 
   return {
     clearRowSelection,
+    selectAllVisible,
+    invertSelection,
     onFileRowMousedown,
     selectFile,
     copySelectedEntries,

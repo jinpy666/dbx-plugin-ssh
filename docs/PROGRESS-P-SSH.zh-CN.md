@@ -5037,3 +5037,17 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **未做**：#358 ② SFTP 偶发卡慢（已有四轮提速，需报告人提供复现信息）、③ 批量新建/导出（依赖宿主 API，见 `IMPL_PLAN_CONNECTION_IMPORT`）。
 
 **验证**：新增 9 个单测（纯函数 / chip / 对比行 / 卡片 + 隐私）；`pnpm typecheck` 0 错；全量 333 files / 3258 tests；`validate_repo.py`、`mock_host_registry_check.mjs` 通过；mock 走查（`mock.html?render=dom&panel=monitor&conns=12`）三处显示点截图确认。
+
+## SFTP 面板多选易用性：框选 / 全选反选 / 紧凑行高（2026-12-12，issue #360，分支 `codex/ssh/issue360-sftp-multiselect`）
+
+**问题**：多选能力（Ctrl/Shift+点击、批量删除）早已存在但完全不可见；窄面板行高偏大、没有框选，报告人只能逐个点选。
+
+**实现**：
+- 框选：`lib/sftpMarquee.ts` 纯几何/集合（`marqueeRowRange`/`mergeMarqueeSelection`/`invertSelectionUris`）+ `composables/useSftpMarquee.ts` 指针接线。空白处左键拖动起框（≥3px 阈值，否则按空白单击清除选择）；普通拖动替换、Ctrl/Shift 拖动在按下快照上追加；起点锚定内容坐标，滚轮/边缘 24px 自动滚动后重算；松开回写行尾锚点供后续 Shift+点击扩展。触摸/笔不启用；行、表头、列宽手柄、输入框、滚动条一律让路。
+- 可发现性：面板 Ctrl/Cmd+A 全选可见条目（文本输入控件让路）；空白右键菜单新增 全选/反选/清除选择；批量栏沿用既有计数与操作。
+- 紧凑行高：列设置弹层新增 `ssh-sftp-compact-rows` 持久化开关（28px 行、隐藏权限行），虚拟窗口行高改为响应式三档（44/32/28）并与 CSS 同源，顺带修正「隐藏权限档 CSS 32px、窗口按 44px 算」的既有漂移。
+- 顺带修复：`clearRowSelection` 未清 `selectedPath` 导致清空选择后残留一行幻影高亮；框选进行中隐藏批量栏，避免拖动中途列表跳动。
+
+**验证**（2026-12-12）：`pnpm typecheck` 通过；全量 vitest 332 files / 3260 tests 通过（新增 `sftpMarquee` 11 个纯函数用例）；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过；playwright 走查（mock.html?render=dom&rw=1）21 项断言：替换/追加框选、空白单击清除、Ctrl+A、批量删除弹窗、右键三项、紧凑开关 28px 与刷新持久。协调者复核时补了两处边界硬化：未过拖动阈值不触发边缘自动滚动；落在原生滚动条上的 pointerdown 不起框。
+
+**剩余风险**：真机（DBX.app 内）未验证；「空白单击清除选择」为新增行为，如需保守可去掉 `onDocumentPointerUp` 的 `!moved` 分支。合并注意：与 issue #361 分支同时改了 `structure.spec.ts` 的 i18n 白名单（都到 5023），合并后应为 5037 并保留两条注释。改动未提交。
