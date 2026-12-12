@@ -5029,3 +5029,11 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **修复**：`onSftpClipboardPaste` 去掉 File System Access 调用，复用拖拽的 `webkitGetAsEntry` 遍历（`collectDropRootEntries` / `scanDroppedEntries`）：含目录走文件夹管线，纯文件走 `uploadLocalFiles`；无 `webkitGetAsEntry` 或扫描为空时回退 `files` 车道（即 0.7.19 行为）。删除只为该调用存在的 `lib/clipboardEntries.ts`（#353 的修复不受影响）。
 
 **验证**：`useUploadChain.spec.ts` 新增 6 个用例（目录/文件夹、不调用 `getAsFileSystemHandle`、无 `webkitGetAsEntry` 回退、扫描为空回退、纯文本粘贴忽略）；`pnpm typecheck` 0 错；全量 330 files / 3247 tests；`validate_repo.py` 通过。未做 Windows 真机复现（本机为 macOS，剪贴板实验会破坏用户当前剪贴板内容），需报告人用修复版复测。
+
+## 监控同名主机区分（2026-12-12，issue #358 ①，分支 `codex/ssh/issue358-monitor-identity`）
+
+**实现**：`monitorIdentityDetail(row, withGroup)` 纯函数（`lib/monitorProtocol.ts`）把宿主清单自带的 `groupName`/`username`/`host`/`port` 拼成「分组 · user@host:port」（22 端口省略）；分组管理成员 chip（分节内不重复组名）、监控卡片第二行、对比表主机列三处渲染，隐私模式下与名称一并隐藏。纯数据展示、无新增用户文案；样式归入 `monitorPanel.css`（`MonitorCard.vue` 维持 600 行预算内）。mock `host.listConnections` 夹具补齐 `username/host/port`，与真机 `PluginConnectionSummary` 同形。
+
+**未做**：#358 ② SFTP 偶发卡慢（已有四轮提速，需报告人提供复现信息）、③ 批量新建/导出（依赖宿主 API，见 `IMPL_PLAN_CONNECTION_IMPORT`）。
+
+**验证**：新增 9 个单测（纯函数 / chip / 对比行 / 卡片 + 隐私）；`pnpm typecheck` 0 错；全量 333 files / 3258 tests；`validate_repo.py`、`mock_host_registry_check.mjs` 通过；mock 走查（`mock.html?render=dom&panel=monitor&conns=12`）三处显示点截图确认。

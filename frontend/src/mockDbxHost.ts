@@ -847,7 +847,7 @@ const request: DbxPluginApi["request"] = async <T = unknown>(method: string, par
     if (connsFixtureCount && !localOnlyContext && !quickFixture) return mockManyConnections(treeGroups) as T;
     return (localOnlyContext || quickFixture
       ? []
-      : [{ id: "visual-connection", name: "Production SSH", dbType: "plugin", connected: true, isConnected: true, providerId: "io.dbx.ssh.connection", connectionType: "ssh", readOnly: !writable, ...(treeGroups ? { groupId: "tree-prod", groupName: "Production" } : {}) }]) as T;
+      : [{ id: "visual-connection", name: "Production SSH", dbType: "plugin", connected: true, isConnected: true, providerId: "io.dbx.ssh.connection", connectionType: "ssh", readOnly: !writable, username: "ops", host: "192.0.2.10", port: 22, ...(treeGroups ? { groupId: "tree-prod", groupName: "Production" } : {}) }]) as T;
   }
   return null as T;
 };

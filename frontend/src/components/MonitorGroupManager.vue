@@ -6,7 +6,7 @@ import { computed } from "vue";
 import { X } from "@lucide/vue";
 import { GROUP_COLOR_PALETTE } from "./MonitorCard.vue";
 import { useMonitorGroupManager } from "../composables/useMonitorGroupManager";
-import type { MonitorConnectionRow, MonitorGroupConfig } from "../lib/monitorProtocol";
+import { monitorIdentityDetail, type MonitorConnectionRow, type MonitorGroupConfig } from "../lib/monitorProtocol";
 import type { MonitorGroupView } from "../composables/useMonitorGrouping";
 
 const props = defineProps<{
@@ -30,6 +30,12 @@ const emit = defineEmits<{
   (event: "close"): void;
   (event: "update:activeTab", value: string): void;
 }>();
+
+// issue #358：不同分组里有同名主机，只显示名称分不清——chip 附带「分组 ·
+// user@host」副标题；分节展示时分节头已是组名，只带地址；隐私模式下不显示。
+function memberDetail(row: MonitorConnectionRow, withGroup: boolean): string {
+  return props.privacy ? "" : monitorIdentityDetail(row, withGroup);
+}
 
 // 父子 ref 桥：配置/树为只读视图，activeTab 双向代理（tab 条与成员分节共用
 // 同一选中态，权威态仍在父层）。
@@ -98,7 +104,11 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
             <div class="monitor-group-members">
               <label v-for="row in section.rows" :key="row.id" class="monitor-member-chip" :class="{ 'is-member': group.connectionIds.includes(row.id) }">
                 <input type="checkbox" :checked="group.connectionIds.includes(row.id)" @change="() => toggleGroupMember(group.id, row.id)" />
-                {{ privacy ? `#${connections.indexOf(row) + 1}` : row.name }}
+                <template v-if="privacy">{{ `#${connections.indexOf(row) + 1}` }}</template>
+                <template v-else>
+                  <span class="monitor-member-name">{{ row.name }}</span>
+                  <small v-if="memberDetail(row, false)" class="monitor-member-detail">{{ memberDetail(row, false) }}</small>
+                </template>
               </label>
             </div>
           </div>
@@ -106,7 +116,11 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
         <div v-else class="monitor-group-members">
           <label v-for="row in connections" :key="row.id" class="monitor-member-chip" :class="{ 'is-member': group.connectionIds.includes(row.id) }">
             <input type="checkbox" :checked="group.connectionIds.includes(row.id)" @change="() => toggleGroupMember(group.id, row.id)" />
-            {{ privacy ? `#${connections.indexOf(row) + 1}` : row.name }}
+            <template v-if="privacy">{{ `#${connections.indexOf(row) + 1}` }}</template>
+            <template v-else>
+              <span class="monitor-member-name">{{ row.name }}</span>
+              <small v-if="memberDetail(row, true)" class="monitor-member-detail">{{ memberDetail(row, true) }}</small>
+            </template>
           </label>
         </div>
       </div>

@@ -56,7 +56,7 @@ import { sparklineSegments } from "../lib/metricsSparkline";
 import { formatHealthReasons, type MonitorHealth } from "../lib/monitorHealth";
 import type { LatencyRow } from "../lib/connectionLatency";
 import ConnectionLatencyBadge from "./ConnectionLatencyBadge.vue";
-import type { MonitorConnectionRow, MonitorSnapshot, MonitorState } from "../lib/monitorProtocol";
+import { monitorIdentityDetail, type MonitorConnectionRow, type MonitorSnapshot, type MonitorState } from "../lib/monitorProtocol";
 
 const props = withDefaults(defineProps<{
   row: MonitorConnectionRow;
@@ -110,6 +110,8 @@ const BADGE_KEY: Record<MonitorState, string> = {
 
 const connected = computed(() => props.row.connected === true || props.row.isConnected === true);
 const displayName = computed(() => (props.privacy ? `#${props.privacyIndex}` : props.row.name));
+// issue #358：不同分组里有同名主机，卡片附「分组 · user@host」副标题；隐私模式下不显示。
+const identityDetail = computed(() => (props.privacy ? "" : monitorIdentityDetail(props.row)));
 const badgeKey = computed(() => (props.state && props.state in BADGE_KEY ? BADGE_KEY[props.state as MonitorState] : ""));
 const details = computed(() => props.snapshot?.details ?? null);
 const detailsExpanded = ref(false);
@@ -166,7 +168,7 @@ function formatUptime(seconds: number): string {
         data-testid="monitor-card-select"
         @click.stop="onSelect"
       />
-      <strong class="monitor-card-name" :title="displayName">{{ displayName }}</strong>
+      <strong class="monitor-card-name" :title="identityDetail ? `${displayName} · ${identityDetail}` : displayName">{{ displayName }}</strong>
       <span class="monitor-card-spacer" aria-hidden="true"></span>
       <!-- 状态徽标/健康点/延迟挪到第二行（头部一行放不下名称+徽标+3 按钮） -->
       <!-- 开关收敛为单一 icon-toggle：on=实色勾（title 承载移出文案），off=线框加号 -->
@@ -217,6 +219,7 @@ function formatUptime(seconds: number): string {
       ></span>
       <ConnectionLatencyBadge :row="connected ? latency : null" :t="t" class="monitor-card-latency" />
       <span class="monitor-card-spacer" aria-hidden="true"></span>
+      <span v-if="identityDetail" class="monitor-card-detail" data-testid="monitor-card-detail" :title="identityDetail">{{ identityDetail }}</span>
     </div>
 
     <!-- 未连接：灰色占位替代 sparkline 区（开关在头部，说明落位） -->
