@@ -46,6 +46,11 @@ export function mockManyConnections(treeGroups: boolean) {
       providerId: "io.dbx.ssh.connection",
       connectionType: "ssh",
       readOnly: false,
+      // 宿主 PluginConnectionSummary 自带的连接元数据（issue #358：同名主机靠
+      // 它区分）；mock 与真机 wire 同形。RFC 5737 文档地址段，不指向真实主机。
+      username: "deploy",
+      host: `192.0.2.${index + 1}`,
+      port: index % 5 === 4 ? 6001 : 22,
       ...(treeGroups ? { groupId, groupName } : {}),
     };
   });

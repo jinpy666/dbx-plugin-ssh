@@ -19,6 +19,8 @@ export interface MonitorCompareRow {
   load1: number | null;
   diskPct: number | null;
   uptimeSec: number | null;
+  /** 同名主机的区分信息（issue #358）：`分组 · user@host`；隐私模式/未知为空。 */
+  detail?: string;
 }
 
 export type MonitorCompareSortKey =
@@ -60,12 +62,14 @@ export function buildCompareRow(input: {
   privacy: boolean;
   snapshot: MonitorSnapshot | null | undefined;
   thresholds: MonitorThresholds;
+  detail?: string;
 }): MonitorCompareRow {
   const live = input.snapshot?.live ?? null;
   const details = input.snapshot?.details ?? null;
   return {
     id: input.id,
     name: input.privacy ? `#${input.index}` : input.name,
+    detail: input.privacy ? "" : (input.detail ?? ""),
     state: input.state,
     health: monitorHealth(input.state, input.snapshot, input.thresholds),
     cpuPct: live ? Math.round(live.cpuPct * 10) / 10 : null,

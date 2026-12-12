@@ -46,6 +46,9 @@ export const PLUGIN_STORE_KEYS: readonly string[] = [
   "ssh-download-to-dir",
   "ssh-follow-directory",
   "ssh-sftp-show-permissions",
+  // issue #360 紧凑行高（28px 档）：App.vue 读写的纯前端 UI 偏好；漏登记 =
+  // 水合不拉，重启后静默回落 44px（同上 double-click-action 的教训）。
+  "ssh-sftp-compact-rows",
   // 文件浏览双击行为（preview/edit，issue #288）：此前只在运行时写入、漏登记
   // 水合白名单，关闭连接重开工作台后 getItem 命中不到 → 静默回落 preview。
   "ssh-sftp-double-click-action",

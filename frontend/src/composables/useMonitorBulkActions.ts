@@ -5,7 +5,7 @@
 import { computed, ref, watch, type Ref } from "vue";
 import { buildCompareRow, type MonitorCompareMetric, type MonitorCompareRow } from "../lib/monitorCompare";
 import { monitorHealth, type MonitorHealth, type MonitorThresholds } from "../lib/monitorHealth";
-import type { MonitorConnectionRow, MonitorSnapshot } from "../lib/monitorProtocol";
+import { monitorIdentityDetail, type MonitorConnectionRow, type MonitorSnapshot } from "../lib/monitorProtocol";
 import type { MonitorCardEntry, MonitorGroupView } from "./useMonitorGrouping";
 import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
 import { useMonitorSelection } from "./useMonitorSelection";
@@ -68,6 +68,8 @@ export function useMonitorBulkActions(options: {
       privacy: options.privacy.value,
       snapshot: options.snapshots.value[row.id],
       thresholds: options.thresholds.value,
+      // issue #358：对比表里同名主机靠副标题区分（隐私判定在 buildCompareRow 内）。
+      detail: monitorIdentityDetail(row),
     });
   }
 

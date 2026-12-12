@@ -1,5 +1,4 @@
 import { computed, onBeforeUnmount, ref, type Ref } from "vue";
-import { collectClipboardHandleReads, scanClipboardHandles } from "../lib/clipboardEntries";
 import { filesFromClipboard } from "../lib/clipboardFiles";
 import { collectDropRootEntries, scanDroppedEntries, type DropRootEntry } from "../lib/dropEntries";
 import { planHostFileDrop } from "../lib/hostFileDrop";
@@ -321,29 +320,40 @@ function onLzpackUploadInput(event: Event) {
  * clipboard files. Text paste is deliberately left untouched so path/search
  * inputs and the remote SFTP clipboard keep their existing behavior.
  *
- * Chromium exposes a copied folder as a `DataTransferItem` whose
- * `getAsFileSystemHandle()` resolves to a directory handle; `clipboardData.files`
- * only carries a zero-byte directory placeholder (issue #353). Start the handle
- * reads synchronously (paste user activation + transient item list), then scan
- * asynchronously: root directories join the same folder-upload pipeline as
- * drag-and-drop, everything else keeps the existing files lane.
+ * Directory detection shares the drag-and-drop traversal: Chromium exposes a
+ * copied folder as a `DataTransferItem` whose `webkitGetAsEntry()` resolves to
+ * a directory entry while `clipboardData.files` only carries a zero-byte
+ * placeholder (issue #353). Roots must be read synchronously (the clipboard
+ * item list dies with the event), scanning continues asynchronously.
+ *
+ * Deliberately not `getAsFileSystemHandle()`: 0.7.20 resolved File System
+ * Access handles here and paste uploads started taking DBX down (reload or
+ * restart) on WebView2 hosts (issue #362). That call goes through the browser
+ * process' permission machinery; `webkitGetAsEntry` only reads entries the
+ * page already received.
  */
 function onSftpClipboardPaste(event: ClipboardEvent) {
   if (!connected.value || !canWrite.value) return;
   const data = event.clipboardData;
-  const handleReads = collectClipboardHandleReads(data?.items);
+  const roots = collectDropRootEntries(data?.items);
   const files = filesFromClipboard(data);
-  if (!files.length && !handleReads?.length) return;
+  if (!files.length && !roots?.length) return;
   event.preventDefault();
   event.stopPropagation();
   void (async () => {
-    if (handleReads?.length) {
-      const scan = await scanClipboardHandles(handleReads);
+    if (roots?.length) {
+      const scan = await scanDroppedEntries(roots);
       if (scan.directories > 0) {
+        // 含目录（空目录也一样）走文件夹管线，与拖拽同款分工。
         await uploadFolderFiles(scan.entries.map(folderEntryFromFile));
         return;
       }
+      if (scan.entries.length) {
+        await uploadLocalFiles(scan.entries.map((entry) => entry.file));
+        return;
+      }
     }
+    // 无 webkitGetAsEntry（WKWebView 等旧内核）或条目扫描为空：回退 files 车道。
     if (files.length) await uploadLocalFiles(files);
   })().catch(showError);
 }

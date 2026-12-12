@@ -34,6 +34,7 @@ import {
   LayoutGrid,
   Copy,
   Crosshair,
+  Diff,
   Download,
   Eraser,
   ExternalLink,
@@ -282,6 +283,7 @@ import { useSftpDownload } from "./composables/useSftpDownload";
 import { useSftpDelete } from "./composables/useSftpDelete";
 import { useSftpListLayout } from "./composables/useSftpListLayout";
 import { useSftpSelectionClipboard } from "./composables/useSftpSelectionClipboard";
+import { useSftpMarquee } from "./composables/useSftpMarquee";
 import { useSftpNavigation } from "./composables/useSftpNavigation";
 import { useTerminalAppearance } from "./composables/useTerminalAppearance";
 import { useTerminalBell } from "./composables/useTerminalBell";
@@ -852,6 +854,12 @@ const terminalCwd = ref("");
 const directoryTrackingSupported = ref<boolean | undefined>();
 const SFTP_SHOW_PERMISSIONS_KEY = "ssh-sftp-show-permissions";
 const showSftpPermissions = ref(parseSftpPermissionVisibility(pluginStore.getItem(SFTP_SHOW_PERMISSIONS_KEY)));
+// issue #360 紧凑行高：纯前端 pluginStore 单键（同 showSftpPermissions 家族）。
+// 紧凑档行高 28px 且隐藏权限行；虚拟窗口行高经 sftpFileRowHeight 与 CSS 同源。
+const SFTP_COMPACT_ROWS_KEY = "ssh-sftp-compact-rows";
+const sftpCompactRows = ref(pluginStore.getItem(SFTP_COMPACT_ROWS_KEY) === "true");
+// 行高三档与 style.css 的 .file-row 高度保持同源：紧凑 28 / 隐藏权限 32 / 默认 44。
+const sftpFileRowHeight = computed(() => (sftpCompactRows.value ? 28 : showSftpPermissions.value ? 44 : 32));
 // 文件浏览（双击文件行为）：preview=预览（默认）/ edit=直接进编辑态。纯前端
 // 偏好（不入 sidecar preferences 白名单），默认不落键；权威态在此，设置弹窗
 // 经 transferPrefs 适配器读写，双击链路经 useFilePreview 消费。
@@ -2082,6 +2090,7 @@ const {
   entries, sort, visibleColumns, sftpColumnWidths, sftpNameWidth,
   sftpSearch, sftpTypeFilter, sftpShowHidden,
   session, sudoMode,
+  rowHeight: sftpFileRowHeight,
   loadDirectory: (path?: string) => loadDirectory(path),
   persistState,
 });
@@ -7625,6 +7634,8 @@ function remoteBasename(path: string) {
 // 选中与剪贴板粘贴：收口在 composables/useSftpSelectionClipboard。
 const {
   clearRowSelection,
+  selectAllVisible,
+  invertSelection,
   onFileRowMousedown,
   selectFile,
   copySelectedEntries,
@@ -7636,6 +7647,23 @@ const {
   fileMenu,
   closeFileMenu: () => { fileMenu.value = undefined; },
   joinRemote, remoteBasename, pathFromUri, loadDirectory,
+});
+
+// issue #360 框选（marquee）：几何/集合计算在 lib/sftpMarquee（有单测），
+// 事件编排收口在 useSftpMarquee；选框覆盖层锚在 .file-table（已 position:relative）。
+const fileTableEl = ref<HTMLElement | null>(null);
+const { marqueeBox, onFileRowsPointerDown } = useSftpMarquee({
+  fileRowsEl,
+  fileTableEl,
+  visibleEntries,
+  rowHeight: sftpFileRowHeight,
+  selectedUris,
+  selectedPath,
+  // 松开时把行尾锚点写回：随后 Shift+点击 从框选末行扩展。
+  onAnchor: (uri) => {
+    lastClickedUri.value = uri;
+    selectedPath.value = uri;
+  },
 });
 
 // R3-P2-5/#337：文件行键盘语义——Enter 打开恒定；重命名/删除走可自定义绑定
@@ -7654,6 +7682,14 @@ function onFileRowKeydown(event: KeyboardEvent, entry: SftpEntry) {
 // 控件内不接管，行级已接管的键 stopPropagation 不会重复到这里。
 function onSftpPaneKeydown(event: KeyboardEvent) {
   if (isTextEditingTarget(event.target)) return;
+  // #360：Ctrl/Cmd+A 全选可见条目（A 是保留组合不入热键表；文本输入控件已在
+  // 上面让路，终端 xterm 不在本面板子树内，不受影响）。
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === "a" || event.key === "A")) {
+    event.preventDefault();
+    event.stopPropagation();
+    selectAllVisible();
+    return;
+  }
   const action = decideSftpHotkey(event, sftpHotkeys.value, { canWrite: canWrite.value, connected: connected.value, selectionCount: selectedEntries.value.length, loading: loadingFiles.value, atRoot: currentPath.value === "/" });
   if (!action) return;
   event.preventDefault();
@@ -8354,6 +8390,12 @@ function toggleColumnsMenu() {
 function toggleSftpPermissions() {
   showSftpPermissions.value = !showSftpPermissions.value;
   pluginStore.setItem(SFTP_SHOW_PERMISSIONS_KEY, String(showSftpPermissions.value));
+}
+
+// issue #360 紧凑行高：28px 行 + 隐藏权限行（虚拟窗口行高经 sftpFileRowHeight 联动）。
+function toggleSftpCompactRows() {
+  sftpCompactRows.value = !sftpCompactRows.value;
+  pluginStore.setItem(SFTP_COMPACT_ROWS_KEY, String(sftpCompactRows.value));
 }
 
 function toggleTransferPanel() {
@@ -10056,6 +10098,7 @@ function flagHintsSource(command: string): string {
             <PopoverContent class="popover columns-popover" align="end" :side-offset="5">
             <label v-for="column in (['modified', 'size', 'kind', 'owner', 'group'] as SftpColumn[])" :key="column"><input type="checkbox" :checked="visibleColumns.includes(column)" @change="toggleColumn(column)" />{{ column === "kind" ? t("sftpKind") : t(column) }}</label>
             <label><input type="checkbox" :checked="showSftpPermissions" @change="toggleSftpPermissions" />{{ t("sftpShowPermissions") }}</label>
+            <label :title="t('sftpCompactRows')"><input type="checkbox" :checked="sftpCompactRows" @change="toggleSftpCompactRows" />{{ t("sftpCompactRows") }}</label>
             <hr class="columns-popover-separator" />
             <label :title="t('sftpPane.defaultOpenHint')"><input type="checkbox" :checked="sftpPaneDefaultOpen" @change="toggleSftpPaneDefaultOpen" />{{ t("sftpPane.defaultOpen") }}</label>
             <label :title="t('sftpPane.autoConnectHint')"><input type="checkbox" :checked="sftpAutoConnect" @change="toggleSftpAutoConnect" />{{ t("sftpPane.autoConnect") }}</label>
@@ -10671,7 +10714,7 @@ function flagHintsSource(command: string): string {
           <progress v-if="zmodemState === 'uploading' || zmodemState === 'receiving'" :value="zmodemPercent" max="100" />
           <span v-if="(zmodemState === 'uploading' || zmodemState === 'receiving') && zmodemFileCount > 1" class="trzsz-count mono">{{ zmodemFileIndex }}/{{ zmodemFileCount }}</span>
           <span v-if="zmodemSpeed">{{ formatBytes(zmodemSpeed) }}/s</span>
-          <button class="trzsz-cancel" :title="t('cancel')" :aria-label="t('cancel')" @click="cancelZmodemUpload"><X /></button>
+          <button class="trzsz-cancel" :title="t('cancel')" :aria-label="t('cancel')" @click="cancelZmodemUpload(true)"><X /></button>
         </div>
         <div v-if="trzszOverlayVisible" class="zmodem-status trzsz-status" role="status" :class="{ 'trzsz-done': trzszPhase === 'success', 'trzsz-failed': trzszPhase === 'failed' }">
           <Loader2 v-if="trzszPhase === 'waiting' || trzszPhase === 'transferring'" class="spinning" />
@@ -11206,7 +11249,9 @@ function flagHintsSource(command: string): string {
               <EyeOff v-else />
             </button>
           </div>
-          <div v-if="selectedUris.length > 1" class="sftp-batch-bar">
+          <!-- #360：框选进行中（marqueeBox 非空）隐藏批量栏，避免拖动中途批量栏
+               插入把列表顶下去、选框与行的对位漂移；松开后按最终计数出现。 -->
+          <div v-if="selectedUris.length > 1 && !marqueeBox" class="sftp-batch-bar">
             <span>{{ t("sftpBatch.selected", { count: selectedUris.length }) }}</span>
             <template v-if="batchProgress">
               <progress class="batch-progress-bar" :value="batchProgressPercent(batchProgress)" max="100" />
@@ -11225,13 +11270,13 @@ function flagHintsSource(command: string): string {
             <span class="sftp-soft-error-text">{{ sftpSoftError.message }}</span>
             <button class="sftp-soft-error-action" @click="sftpSoftError.action.run()">{{ sftpSoftError.action.label }}</button>
           </div>
-          <div class="file-table">
+          <div class="file-table" ref="fileTableEl">
             <!-- 行右键（文件操作）与空白处右键（新建/刷新）共用同一 ContextMenu 根：
                  行处理器 showFileMenu 先行设置负载，容器处理器按事件目标兜空白区；
                  定位/碰撞/Esc/外点关闭均由 reka 承担。 -->
             <ContextMenu :open="!!(fileMenu || blankMenu)" @update:open="(open) => { if (!open) { fileMenu = undefined; blankMenu = false; } }">
               <ContextMenuTrigger as-child>
-            <div ref="fileRowsEl" class="file-rows" :class="{ 'file-rows--permissions-hidden': !showSftpPermissions }" @scroll.passive="onFileRowsScroll" @contextmenu="onFileAreaContextMenu">
+            <div ref="fileRowsEl" class="file-rows" :class="{ 'file-rows--permissions-hidden': !showSftpPermissions, 'file-rows--compact': sftpCompactRows }" @scroll.passive="onFileRowsScroll" @pointerdown="onFileRowsPointerDown" @contextmenu="onFileAreaContextMenu">
               <div class="file-header" :style="sftpGridStyle">
                 <button class="col-wrap" @click="toggleSort('name')">{{ t("name") }}<component :is="sortIcon('name')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('name', e)" /></button>
                 <button v-if="visibleColumns.includes('modified')" class="col-wrap" @click="toggleSort('modified')">{{ t("modified") }}<component :is="sortIcon('modified')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('modified', e)" /></button>
@@ -11376,8 +11421,13 @@ function flagHintsSource(command: string): string {
                   <ContextMenuSeparator />
                   <ContextMenuItem variant="destructive" :disabled="!canWrite" @select="deleteTarget = fileMenu.entry"><Trash2 />{{ t("delete") }}</ContextMenuItem>
                 </template>
-                <!-- 文件列表空白处右键：新建文件夹 / 新建文件 / 上传文件 / 刷新 -->
+                <!-- 文件列表空白处右键：全选/反选/清除选择 + 新建文件夹 / 新建文件 / 上传文件 / 刷新 -->
                 <template v-else>
+                  <!-- #360 多选入口：与 Ctrl/Cmd+A、批量栏同一套可见条目口径。 -->
+                  <ContextMenuItem :disabled="!visibleEntries.length" @select="selectAllVisible()"><ListChecks />{{ t("sftpBatch.selectAll") }}</ContextMenuItem>
+                  <ContextMenuItem :disabled="!visibleEntries.length" @select="invertSelection()"><Diff />{{ t("sftpBatch.invert") }}</ContextMenuItem>
+                  <ContextMenuItem :disabled="!selectedUris.length" @select="clearRowSelection()"><X />{{ t("sftpBatch.clear") }}</ContextMenuItem>
+                  <ContextMenuSeparator />
                   <ContextMenuItem :disabled="!canWrite" @select="blankMenuAction('mkdir')"><FolderPlus />{{ t("newFolder") }}</ContextMenuItem>
                   <ContextMenuItem :disabled="!canWrite" @select="blankMenuAction('newFile')"><FilePlus />{{ t("sftpNewFile.action") }}</ContextMenuItem>
                   <ContextMenuItem :disabled="!canWrite" @select="blankMenuAction('symlink')"><Link2 />{{ t("symlink.createAction") }}</ContextMenuItem>
@@ -11387,6 +11437,9 @@ function flagHintsSource(command: string): string {
                 </template>
               </ContextMenuContent>
             </ContextMenu>
+            <!-- #360 框选选框：绝对定位叠在 .file-table 上（坐标由 useSftpMarquee
+                 相对该容器计算），不参与布局、不拦截行事件，松开即消失。 -->
+            <div v-if="marqueeBox" class="sftp-marquee-box" :style="{ left: `${marqueeBox.left}px`, top: `${marqueeBox.top}px`, width: `${marqueeBox.width}px`, height: `${marqueeBox.height}px` }" aria-hidden="true"></div>
             <footer class="file-footer"><span>{{ sftpFiltersActive ? t("sftpSearch.footerMatch", { matched: visibleEntries.length, total: entries.length }) : t("items", { count: entries.length }) }}</span><span v-if="diskUsage" :title="`${diskUsage.filesystem} → ${diskUsage.mount}`">{{ formatBytes(diskUsage.availableBytes) }} {{ t("diskFreeOf", { total: formatBytes(diskUsage.totalBytes) }) }}</span><span>{{ currentPath }}</span></footer>
             <!-- 加载浮层：绝对定位叠在列表之上，不参与布局，换目录/刷新时列表不再
                  被「加载中」挤下去；旧目录行保持原位，加载完成后原地替换。 -->

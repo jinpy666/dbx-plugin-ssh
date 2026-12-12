@@ -61,6 +61,25 @@ export interface MonitorConnectionRow {
   connectionType?: string;
   groupId?: string;
   groupName?: string;
+  /** 宿主清单自带的连接元数据（host.listConnections 白名单字段，凭据不可达）。 */
+  username?: string;
+  host?: string;
+  port?: number;
+}
+
+/**
+ * 同名主机的区分信息（issue #358）：`分组 · user@host[:port]`，宿主清单给
+ * 多少显示多少；`withGroup` 为 false 时不带分组（所在分节已经写着组名）。
+ * 都拿不到时返回空串，调用方不渲染。隐私模式下由调用方决定不渲染。
+ */
+export function monitorIdentityDetail(
+  row: Pick<MonitorConnectionRow, "groupName" | "username" | "host" | "port">,
+  withGroup = true,
+): string {
+  const address = row.host
+    ? `${row.username ? `${row.username}@` : ""}${row.host}${row.port && row.port !== 22 ? `:${row.port}` : ""}`
+    : "";
+  return [withGroup ? row.groupName : undefined, address].filter(Boolean).join(" · ");
 }
 
 /** 插件自建监控分组（面板 tab/区块/配色单一来源；宿主侧栏组独立于本配置）。 */

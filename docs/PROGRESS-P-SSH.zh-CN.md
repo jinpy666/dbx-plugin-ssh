@@ -5021,3 +5021,53 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **实现**：后端只读 `docker/files/download`，`offset`/`maxBytes`（缺省 4 MiB、上限 8 MiB）分块读取，返回 `size/nextOffset/eof`；前端文件行下载按钮按 4 MiB 循环，fileTransfer 流式写入、saveFile 合并落盘、浏览器顶层兜底；七语 `docker-files-download.ts`。
 
 **验证**：后端 5 个下载单测；真机 3 MiB 文件分块下载 SHA-256 与容器内一致；前端 326 files / 3219 tests、结构预算与 mock 注册表通过。
+
+## SFTP 粘贴上传致宿主重启（2026-12-12，issue #362，分支 `codex/ssh/issue362-paste-restart`）
+
+**根因（高置信假设，未在 Windows 真机复现）**：0.7.20（PR #354）在 SFTP 粘贴处理里引入 `DataTransferItem.getAsFileSystemHandle()`，文件与文件夹都会走到；拖拽路径不用它，0.7.19 也没有。DBX 把插件 UI 放在 `sandbox="allow-scripts"` 的不透明源 iframe 里，该调用会触发浏览器进程侧的剪贴板文件系统/句柄注册，WebView2 失败恢复（`webview2_recovery.rs`）随即重启或重载应用——与「粘贴即重启」吻合。
+
+**修复**：`onSftpClipboardPaste` 去掉 File System Access 调用，复用拖拽的 `webkitGetAsEntry` 遍历（`collectDropRootEntries` / `scanDroppedEntries`）：含目录走文件夹管线，纯文件走 `uploadLocalFiles`；无 `webkitGetAsEntry` 或扫描为空时回退 `files` 车道（即 0.7.19 行为）。删除只为该调用存在的 `lib/clipboardEntries.ts`（#353 的修复不受影响）。
+
+**验证**：`useUploadChain.spec.ts` 新增 6 个用例（目录/文件夹、不调用 `getAsFileSystemHandle`、无 `webkitGetAsEntry` 回退、扫描为空回退、纯文本粘贴忽略）；`pnpm typecheck` 0 错；全量 330 files / 3247 tests；`validate_repo.py` 通过。未做 Windows 真机复现（本机为 macOS，剪贴板实验会破坏用户当前剪贴板内容），需报告人用修复版复测。
+
+## 监控同名主机区分（2026-12-12，issue #358 ①，分支 `codex/ssh/issue358-monitor-identity`）
+
+**实现**：`monitorIdentityDetail(row, withGroup)` 纯函数（`lib/monitorProtocol.ts`）把宿主清单自带的 `groupName`/`username`/`host`/`port` 拼成「分组 · user@host:port」（22 端口省略）；分组管理成员 chip（分节内不重复组名）、监控卡片第二行、对比表主机列三处渲染，隐私模式下与名称一并隐藏。纯数据展示、无新增用户文案；样式归入 `monitorPanel.css`（`MonitorCard.vue` 维持 600 行预算内）。mock `host.listConnections` 夹具补齐 `username/host/port`，与真机 `PluginConnectionSummary` 同形。
+
+**未做**：#358 ② SFTP 偶发卡慢（已有四轮提速，需报告人提供复现信息）、③ 批量新建/导出（依赖宿主 API，见 `IMPL_PLAN_CONNECTION_IMPORT`）。
+
+**验证**：新增 9 个单测（纯函数 / chip / 对比行 / 卡片 + 隐私）；`pnpm typecheck` 0 错；全量 333 files / 3258 tests；`validate_repo.py`、`mock_host_registry_check.mjs` 通过；mock 走查（`mock.html?render=dom&panel=monitor&conns=12`）三处显示点截图确认。
+
+## SFTP 面板多选易用性：框选 / 全选反选 / 紧凑行高（2026-12-12，issue #360，分支 `codex/ssh/issue360-sftp-multiselect`）
+
+**问题**：多选能力（Ctrl/Shift+点击、批量删除）早已存在但完全不可见；窄面板行高偏大、没有框选，报告人只能逐个点选。
+
+**实现**：
+- 框选：`lib/sftpMarquee.ts` 纯几何/集合（`marqueeRowRange`/`mergeMarqueeSelection`/`invertSelectionUris`）+ `composables/useSftpMarquee.ts` 指针接线。空白处左键拖动起框（≥3px 阈值，否则按空白单击清除选择）；普通拖动替换、Ctrl/Shift 拖动在按下快照上追加；起点锚定内容坐标，滚轮/边缘 24px 自动滚动后重算；松开回写行尾锚点供后续 Shift+点击扩展。触摸/笔不启用；行、表头、列宽手柄、输入框、滚动条一律让路。
+- 可发现性：面板 Ctrl/Cmd+A 全选可见条目（文本输入控件让路）；空白右键菜单新增 全选/反选/清除选择；批量栏沿用既有计数与操作。
+- 紧凑行高：列设置弹层新增 `ssh-sftp-compact-rows` 持久化开关（28px 行、隐藏权限行），虚拟窗口行高改为响应式三档（44/32/28）并与 CSS 同源，顺带修正「隐藏权限档 CSS 32px、窗口按 44px 算」的既有漂移。
+- 顺带修复：`clearRowSelection` 未清 `selectedPath` 导致清空选择后残留一行幻影高亮；框选进行中隐藏批量栏，避免拖动中途列表跳动。
+
+**验证**（2026-12-12）：`pnpm typecheck` 通过；全量 vitest 332 files / 3260 tests 通过（新增 `sftpMarquee` 11 个纯函数用例）；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过；playwright 走查（mock.html?render=dom&rw=1）21 项断言：替换/追加框选、空白单击清除、Ctrl+A、批量删除弹窗、右键三项、紧凑开关 28px 与刷新持久。协调者复核时补了两处边界硬化：未过拖动阈值不触发边缘自动滚动；落在原生滚动条上的 pointerdown 不起框。
+
+**剩余风险**：真机（DBX.app 内）未验证；「空白单击清除选择」为新增行为，如需保守可去掉 `onDocumentPointerUp` 的 `!moved` 分支。合并注意：与 issue #361 分支同时改了 `structure.spec.ts` 的 i18n 白名单（都到 5023），合并后应为 5037 并保留两条注释。改动未提交。
+
+## sz 下载失败后终端刷屏 / 结束帧残留 / 零反馈（2026-12-12，issue #361，分支 `codex/ssh/issue361-sz-fix`）
+
+**问题**（issue #361 三张截图）：远端 `sz` 下载失败或用户中途取消后，① 终端里常驻一行 `**\x18B08…`（ZFIN hex 帧）；② 文本/日志文件正文整屏刷进终端；③ 失败没有任何可见提示，进度条直接消失。
+
+**根因**：
+- zmodem.js 的 `Sentry.consume` 对「无会话字节」一律原样回送 `to_terminal`——检测用的 ZRQINIT 与失会话后 `sz` 收尾的 ZFIN 都会上屏；失败收尾走 `showError(…, "terminal")` 只写连接遮罩，终端在线时无处渲染。
+- lrzsz `sz` 发送期间不读 stdin（ISIG 也被关掉）：接收方 abort 后它仍会盲发完当前文件。旧实现在失败/取消后立即拆除会话并把后续帧当普通输出分发，于是残余文件正文刷屏；完成回调先 `session.abort()` 再 `finishZmodemUpload`，以「会话未结束」为条件的清理又被绕过。
+- 落盘尾段（sidecar merge+base64+`local/saveFile`、`fileTransfer` 写排空/finish、宿主 saveFile）没有兜底超时，任一挂起就让接收态永久停在「接收中」且零反馈；冲突取消/跳过全部时全程静默。
+
+**修复**：
+- `lib/zmodemAbortQuarantine.ts`：中止接收后进入在途数据隔离——帧丢弃并顺延 250ms 静默窗口，出现 shell 提示符样帧、新的 ZMODEM 起始帧（ZRQINIT hex，用户立即重试）或到达 10s 硬上限即放行。
+- `useZmodem.cancelZmodemUpload(quarantineRemnants)`：只有「异常/中止的接收」才隔离；正常完成不隔离（紧随的提示符必须上屏），重连/关闭会话显式清掉遗留隔离。`finishZmodemUpload` 按 `cause && !gracefulReceive` 传参，失败回调里先到先 abort 也不再绕过（R7）。
+- `terminalZmodem.createZmodemDetectionFeeder` 的 consume 回调新增 `isHexFrame`：完整 hex 首帧 burst 在 consume 期间挂起 `to_terminal` 回显，只抑制协议帧，显示字节与形状破坏的假哨兵照常放行。
+- 三条落盘路径全部套 `withSaveTimeout`（60s，同一常量兼作 `local/saveFile` IPC 超时），超时按失败结算（abort + 可见错误 + 状态复位）；接收结束但零文件保存时补 `zmodemReceiveNoneSaved` 提示。
+- 七语新增 `zmodemReceiveNoneSaved` / `zmodemSaveTimeout`，i18n 结构预算 5009→5023。
+
+**验证**（2026-12-12）：`pnpm typecheck` 通过；定向 vitest（隔离/定界器/useZmodem，63 tests）与全量前端 332 files / 3275 tests 通过；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过。新增用例覆盖：隔离的静默/提示符/硬上限/起始帧放行、重连不隔离、R7 完成回调先 abort 仍隔离、ZRQINIT 与 ZFIN 回显抑制、零保存提示、保存挂起 60s 可见失败。
+
+**剩余风险**：真机 `sz`（lrzsz 0.13.1）交互流未在本轮复跑；建议合入前用真实终端做一次「大文件下载中取消 → 立即重试」「远端 sz 失败」两条走查。改动未提交。

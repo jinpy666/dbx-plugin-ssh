@@ -103,4 +103,16 @@ describe("MonitorCompareDrawer", () => {
     expect(empty.text()).toContain("monitor.compareEmpty");
     expect(empty.find('[data-testid="monitor-compare-table"]').exists()).toBe(false);
   });
+
+  // issue #358：同名主机靠「分组 · user@host」副标题区分。
+  it("shows the identifying detail under same-named hosts", () => {
+    const wrapper = mountDrawer([
+      { ...row("b", 20), name: "web-01", detail: "华南 · ops@10.0.0.9" },
+      { ...row("a", 60), name: "web-01", detail: "华东 · ops@10.0.0.5" },
+    ]);
+    const details = wrapper.findAll(".monitor-compare-host-detail").map((node) => node.text());
+    expect(details.sort()).toEqual(["华东 · ops@10.0.0.5", "华南 · ops@10.0.0.9"]);
+    // 没有可区分信息的行不渲染空节点。
+    expect(mountDrawer().findAll(".monitor-compare-host-detail")).toHaveLength(0);
+  });
 });

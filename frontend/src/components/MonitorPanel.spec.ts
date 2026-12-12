@@ -154,6 +154,25 @@ describe("MonitorPanel", () => {
     masked.wrapper.unmount();
   });
 
+  // issue #358：同名主机靠「分组 · user@host」副标题区分；隐私模式下一并隐藏。
+  it("shows group and address beside the card name and masks them under privacy mode", async () => {
+    const rows = [
+      connectionRow("c1", { host: "10.0.0.5", username: "ops", port: 22 }),
+      connectionRow("c2", { host: "10.0.0.9", username: "ops", port: 6001 }),
+    ];
+    const samples = { c1: snapshot("live", [sample(10)]), c2: snapshot("live", [sample(20)]) };
+    const plain = await mountPanel({ rows, samples });
+    expect(plain.wrapper.findAll(".monitor-card-name").map((node) => node.text())).toEqual(["C1", "C2"]);
+    expect(plain.wrapper.findAll(".monitor-card-detail").map((node) => node.text())).toEqual(["ops@10.0.0.5", "ops@10.0.0.9:6001"]);
+    plain.wrapper.unmount();
+
+    pluginStore.setItem(MONITOR_PRIVACY_KEY, "1");
+    const masked = await mountPanel({ rows, samples });
+    expect(masked.wrapper.findAll(".monitor-card-name").map((node) => node.text())).toEqual(["#1", "#2"]);
+    expect(masked.wrapper.findAll(".monitor-card-detail")).toHaveLength(0);
+    masked.wrapper.unmount();
+  });
+
   it("renders the five-state badge, dims failed cards and only shows Retry there", async () => {
     const mounted = await mountPanel({
       rows: [connectionRow("c1"), connectionRow("c2"), connectionRow("c3"), connectionRow("c4"), connectionRow("c5")],
