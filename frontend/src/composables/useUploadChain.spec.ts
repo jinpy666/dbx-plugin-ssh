@@ -7,6 +7,7 @@
 // 完整生命周期，不需要真实文件。
 import { ref, type Ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DropRootEntry } from "../lib/dropEntries";
 import { useUploadChain } from "./useUploadChain";
 
 /** 最小 DragEvent 替身：处理器只读 dataTransfer.types / relatedTarget / currentTarget。 */
@@ -186,10 +187,15 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
 });
 
 // issue #353：Finder/Explorer 复制文件夹粘贴时，`clipboardData.files` 里只有
-// 一个 0 字节 File（目录占位），真正的目录树在 items[].getAsFileSystemHandle()
-// 里。旧实现只走 files 车道，把目录当空文件上传；这里守住粘贴入口改走目录
-// 句柄遍历 + 文件夹上传管线。
-describe("onSftpClipboardPaste pasted folder (issue #353)", () => {
+// 一个 0 字节 File（目录占位），真正的目录树在 items[].webkitGetAsEntry()
+// 里。旧实现只走 files 车道，把目录当空文件上传；这里守住粘贴入口与拖拽共用
+// 同一条目录遍历，根目录走文件夹上传管线。
+//
+// issue #362：0.7.20 曾在这里改用 getAsFileSystemHandle()（File System Access），
+// 随后 Windows 宿主上粘贴上传会让 DBX 重载/重启——那次调用要经浏览器进程的
+// 权限机制，而 webkitGetAsEntry 只读页面已经拿到的条目。粘贴入口不得再
+// 触碰 File System Access。
+describe("onSftpClipboardPaste (issue #353, #362)", () => {
   afterEach(() => {
     delete (window as { dbxPlugin?: unknown }).dbxPlugin;
   });
@@ -209,21 +215,43 @@ describe("onSftpClipboardPaste pasted folder (issue #353)", () => {
     } as unknown as ClipboardEvent;
   }
 
-  it("traverses the pasted directory handle and uploads its file instead of the directory placeholder", async () => {
+  function fileEntry(fullPath: string, file: File): DropRootEntry {
+    return { isFile: true, isDirectory: false, fullPath, name: file.name, file: (success) => success(file) };
+  }
+
+  function directoryEntry(fullPath: string, children: DropRootEntry[]): DropRootEntry {
+    return {
+      isFile: false,
+      isDirectory: true,
+      fullPath,
+      name: fullPath.split("/").pop() || fullPath,
+      createReader: () => {
+        let batched = false;
+        return {
+          // readEntries 每批一交（≤100），交完即空批结束。
+          readEntries: (success) => {
+            if (batched) success([]);
+            batched = true;
+            success(children);
+          },
+        };
+      },
+    };
+  }
+
+  /** uploadSource 替身不声明形参，调用记录要先断言成元组才能取首参。 */
+  function uploadedNames(uploadSource: { mock: { calls: unknown[][] } }): string[] {
+    return uploadSource.mock.calls.map((call) => (call as unknown as [string])[0]);
+  }
+
+  it("traverses the pasted directory via webkitGetAsEntry and uploads its files instead of the directory placeholder", async () => {
     const invoke = stubInvoke();
     const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
     const pasted = new File(["png"], "a.png", { type: "image/png" });
-    const directory = {
-      kind: "directory",
-      name: "shots",
-      entries: async function* () {
-        yield ["a.png", { kind: "file", name: "a.png", getFile: async () => pasted }];
-      },
-    };
     const event = fakePasteEvent({
       // Chromium 对目录粘贴暴露的 File 是 0 字节占位。
       files: [new File([], "shots")],
-      items: [{ kind: "file", getAsFileSystemHandle: async () => directory }],
+      items: [{ kind: "file", webkitGetAsEntry: () => directoryEntry("/shots", [fileEntry("/shots/a.png", pasted)]) }],
     });
 
     chain.onSftpClipboardPaste(event);
@@ -235,5 +263,81 @@ describe("onSftpClipboardPaste pasted folder (issue #353)", () => {
     expect(targetDir).toBe("/root/shots");
     expect(event.preventDefault).toHaveBeenCalled();
     expect(invoke.mock.calls.map(([method, params]) => [method, (params as { path?: string }).path])).toContainEqual(["sftp/createDirectory", "/root/shots"]);
+  });
+
+  it("never asks the File System Access API for a handle, even when the browser offers it", async () => {
+    stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const files = [new File(["a"], "a.txt"), new File(["bb"], "b.txt")];
+    const getAsFileSystemHandle = vi.fn();
+    const event = fakePasteEvent({
+      files,
+      items: files.map((file) => ({ kind: "file", getAsFileSystemHandle, webkitGetAsEntry: () => fileEntry(`/${file.name}`, file) })),
+    });
+
+    chain.onSftpClipboardPaste(event);
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(2));
+    expect(getAsFileSystemHandle).not.toHaveBeenCalled();
+    expect(uploadedNames(uploadSource)).toEqual(["a.txt", "b.txt"]);
+    // 纯文件不进文件夹管线：不建目录。
+    expect(window.dbxPlugin.invoke).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the files lane when the engine has no webkitGetAsEntry (WKWebView)", async () => {
+    stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const file = new File(["x"], "x.txt");
+    const getAsFileSystemHandle = vi.fn();
+    const event = fakePasteEvent({ files: [file], items: [{ kind: "file", getAsFileSystemHandle }] });
+
+    chain.onSftpClipboardPaste(event);
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(1));
+    expect(uploadedNames(uploadSource)).toEqual(["x.txt"]);
+    expect(getAsFileSystemHandle).not.toHaveBeenCalled();
+  });
+
+  it("still uploads plain files when the entry scan comes back empty", async () => {
+    stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const file = new File(["z"], "z.txt");
+    const event = fakePasteEvent({ files: [file], items: [{ kind: "file", webkitGetAsEntry: () => null }] });
+
+    chain.onSftpClipboardPaste(event);
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(1));
+    expect(uploadedNames(uploadSource)).toEqual(["z.txt"]);
+  });
+
+  it("reads root entries synchronously inside the paste handler", async () => {
+    stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    // 剪贴板条目列表随事件失效：处理器返回后再取条目必须抛错。
+    let live = true;
+    const file = new File(["y"], "y.txt");
+    const entry = fileEntry("/y.txt", file);
+    const webkitGetAsEntry = vi.fn(() => {
+      if (!live) throw new Error("clipboard items expired");
+      return entry;
+    });
+
+    chain.onSftpClipboardPaste(fakePasteEvent({ files: [file], items: [{ kind: "file", webkitGetAsEntry }] }));
+    live = false;
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(1));
+    expect(webkitGetAsEntry).toHaveBeenCalledTimes(1);
+    expect(uploadedNames(uploadSource)).toEqual(["y.txt"]);
+  });
+
+  it("ignores text-only paste events", () => {
+    stubInvoke();
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const event = fakePasteEvent({ files: [], items: [{ kind: "string" }] });
+
+    chain.onSftpClipboardPaste(event);
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(uploadSource).not.toHaveBeenCalled();
   });
 });
