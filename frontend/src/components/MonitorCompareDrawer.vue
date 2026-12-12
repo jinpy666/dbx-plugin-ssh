@@ -180,7 +180,9 @@ const COLUMNS: Array<{ key: MonitorCompareSortKey; labelKey: string }> = [
             >
               <td class="monitor-compare-host">
                 <span class="monitor-health-dot" :class="`is-${row.health.level}`" :title="formatHealthReasons(row.health.reasons, t)" aria-hidden="true"></span>
-                {{ row.name }}
+                <span>{{ row.name }}</span>
+                <!-- issue #358：同名主机靠「分组 · user@host」副标题区分；隐私模式/未知不渲染。 -->
+                <small v-if="row.detail" class="monitor-compare-host-detail">{{ row.detail }}</small>
               </td>
               <td>{{ stateLabel(row.state) }}</td>
               <td>{{ pct(row.cpuPct) }}</td>

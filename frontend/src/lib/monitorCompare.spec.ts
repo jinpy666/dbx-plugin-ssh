@@ -87,6 +87,13 @@ describe("buildCompareRow", () => {
     expect(built.health.level).toBe("ok");
   });
 
+  // issue #358：同名主机靠副标题区分；隐私模式下与名称一并隐藏。
+  it("carries the identity detail and hides it in privacy mode", () => {
+    const input = { id: "a", name: "prod-a", index: 1, state: "live", snapshot: snapshot(), thresholds: DEFAULT_MONITOR_THRESHOLDS, detail: "生产 · ops@10.0.0.5" };
+    expect(buildCompareRow({ ...input, privacy: false }).detail).toBe("生产 · ops@10.0.0.5");
+    expect(buildCompareRow({ ...input, privacy: true }).detail).toBe("");
+  });
+
   it("masks names in privacy mode", () => {
     const built = buildCompareRow({
       id: "a",

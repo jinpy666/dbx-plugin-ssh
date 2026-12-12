@@ -605,3 +605,32 @@
   border-color: var(--destructive);
   cursor: default;
 }
+
+/* 同名主机的区分信息（issue #358）：分组管理 chip / 卡片 / 对比表里的
+   「分组 · user@host」副标题。单行可省略，完整内容在 title。 */
+.monitor-member-detail {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.625rem;
+  color: var(--muted-foreground);
+}
+.monitor-card-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  color: var(--muted-foreground);
+}
+.monitor-compare-host-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}

@@ -5021,3 +5021,11 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **实现**：后端只读 `docker/files/download`，`offset`/`maxBytes`（缺省 4 MiB、上限 8 MiB）分块读取，返回 `size/nextOffset/eof`；前端文件行下载按钮按 4 MiB 循环，fileTransfer 流式写入、saveFile 合并落盘、浏览器顶层兜底；七语 `docker-files-download.ts`。
 
 **验证**：后端 5 个下载单测；真机 3 MiB 文件分块下载 SHA-256 与容器内一致；前端 326 files / 3219 tests、结构预算与 mock 注册表通过。
+
+## 监控同名主机区分（2026-12-12，issue #358 ①，分支 `codex/ssh/issue358-monitor-identity`）
+
+**实现**：`monitorIdentityDetail(row, withGroup)` 纯函数（`lib/monitorProtocol.ts`）把宿主清单自带的 `groupName`/`username`/`host`/`port` 拼成「分组 · user@host:port」（22 端口省略）；分组管理成员 chip（分节内不重复组名）、监控卡片第二行、对比表主机列三处渲染，隐私模式下与名称一并隐藏。纯数据展示、无新增用户文案；样式归入 `monitorPanel.css`（`MonitorCard.vue` 维持 600 行预算内）。mock `host.listConnections` 夹具补齐 `username/host/port`，与真机 `PluginConnectionSummary` 同形。
+
+**未做**：#358 ② SFTP 偶发卡慢（已有四轮提速，需报告人提供复现信息）、③ 批量新建/导出（依赖宿主 API，见 `IMPL_PLAN_CONNECTION_IMPORT`）。
+
+**验证**：新增 9 个单测（纯函数 / chip / 对比行 / 卡片 + 隐私）；`pnpm typecheck` 0 错；全量 333 files / 3258 tests；`validate_repo.py`、`mock_host_registry_check.mjs` 通过；mock 走查（`mock.html?render=dom&panel=monitor&conns=12`）三处显示点截图确认。

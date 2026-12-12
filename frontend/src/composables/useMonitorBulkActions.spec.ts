@@ -82,6 +82,14 @@ describe("useMonitorBulkActions", () => {
     expect(actions.compareEntries.value.a).toEqual([]);
   });
 
+  // issue #358：对比行带上「分组 · user@host」副标题，隐私模式下隐藏。
+  it("carries the identity detail into compare rows", () => {
+    const { actions, privacy } = setup([{ ...row("a"), host: "10.0.0.5", username: "ops", groupName: "生产" }, row("b")]);
+    expect(actions.compareRows.value.map((entry) => entry.detail)).toEqual(["生产 · ops@10.0.0.5", ""]);
+    privacy.value = true;
+    expect(actions.compareRows.value.map((entry) => entry.detail)).toEqual(["", ""]);
+  });
+
   it("confirms before opening more terminals than the threshold", () => {
     const { actions, openTerminal } = setup([row("a"), row("b"), row("c")]);
     actions.selectAllVisible();
