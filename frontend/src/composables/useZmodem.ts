@@ -13,6 +13,12 @@ import {
 import { sampleTransferSpeed, type TransferSpeedSample } from "../lib/transferSpeed";
 import { standaloneArrayBuffer } from "../lib/standaloneBuffer";
 import { chooseTransferSinkChannel } from "../lib/downloadPrefs";
+import { beginAbortQuarantine, quarantineVerdict, type AbortQuarantine } from "../lib/zmodemAbortQuarantine";
+
+/** 落盘尾段的兜底超时（issue #336 加固 + issue #361）：整文件 base64 经桥
+ *  上行、fileTransfer 写排空/finish 都可能挂起；接收态会永远停在「接收中」
+ *  且全程无反馈。超时按失败收尾（abort + 可见错误 + 状态复位）。 */
+export const ZMODEM_SAVE_TIMEOUT_MS = 60_000;
 
 /** ZMODEM 上传/下载（sentry 常驻下行流 + rz 菜单上传 + 远端 sz 自动接收）：
  * 检测/协商/进度/落盘/收尾。与 trzsz 同一条终端输出分发链
@@ -67,6 +73,8 @@ let pendingZmodemFiles: File[] = [];
 let zmodemDetectionTimer = 0;
 let zmodemSampledAt = 0;
 let zmodemSampledBytes = 0;
+// 接收会话中途中止后的在途数据隔离（issue #361），null = 未在隔离。
+let abortQuarantine: AbortQuarantine | null = null;
 
 // 接收（sz 下载）会话状态：落盘通道按批次决定一次，文件逐个落盘。
 type ZmodemReceiveChannel = "fileTransfer" | "sidecar" | "hostSave" | "cancelled";
@@ -96,10 +104,22 @@ const zmodemStatusLabel = computed(() => {
   }
 });
 
+// 完整 hex 帧 burst 的回显抑制（issue #361）：zmodem.js 对无会话字节一律
+// 原样回送 to_terminal——检测用的 ZRQINIT、失会话后 sz 收尾的 ZFIN
+// （`**\x18B08…`，截图 1 里常驻终端的那行）都会上屏。定界器标出的 hex 帧
+// burst 在 consume 期间置位，回调返回即清；只拦协议帧，显示字节不受影响。
+let zmodemHexEchoHold = false;
+
+/** sentry 的 to_terminal 出口：hex 帧回显期间静默，其余照常上屏。 */
+function dispatchZmodemTerminalOutput(data: Uint8Array) {
+  if (zmodemHexEchoHold) return;
+  dispatchTerminalOutput(data);
+}
+
 function resetZmodemSentry() {
   zmodemSentry = createZmodemSentry({
     send: sendTerminalBytes,
-    toTerminal: dispatchTerminalOutput,
+    toTerminal: dispatchZmodemTerminalOutput,
     onDetect: handleZmodemDetection,
     onRetract() {},
   });
@@ -107,8 +127,14 @@ function resetZmodemSentry() {
 
 // 空闲帧的检测定界器（issue #307）：consume 闭包晚绑定 zmodemSentry，
 // sentry 重建后自动跟随新实例；held 残留是显示字节，跨重建只需继续放行。
-const zmodemDetectionFeeder = createZmodemDetectionFeeder((chunk) => {
-  zmodemSentry?.consume(chunk.slice().buffer);
+// isHexFrame burst 的 consume 是同步的：期间挂起的回显正好是该协议帧本身。
+const zmodemDetectionFeeder = createZmodemDetectionFeeder((chunk, isHexFrame) => {
+  zmodemHexEchoHold = isHexFrame;
+  try {
+    zmodemSentry?.consume(chunk.slice().buffer);
+  } finally {
+    zmodemHexEchoHold = false;
+  }
 });
 
 function handleZmodemDetection(detection: ZmodemDetection) {
@@ -215,7 +241,9 @@ function finishZmodemUpload(cause?: unknown): boolean {
   const gracefulReceive = Boolean(cause) && receiving && savedFileCount > 0 && savedFileCount === receivedFileCount;
   const savedCount = savedFileCount;
   const savedPath = receiveLastSavedPath;
-  cancelZmodemUpload();
+  // 失败/中止的接收才隔离在途帧；正常完成时紧随的 shell 提示符必须照常上屏。
+  // 注意不能以「会话未结束」为条件：完成回调常常先 abort 再进来（R7）。
+  cancelZmodemUpload(Boolean(cause) && !gracefulReceive);
   if (!wasActive) return false;
   if (gracefulReceive) {
     // #245：sz 收完自动在文件管理器中定位落盘目录（local/reveal 由 sidecar
@@ -225,8 +253,10 @@ function finishZmodemUpload(cause?: unknown): boolean {
       ? [{ label: t("revealInFolder"), run: () => void revealTransferTarget(savedPath) }]
       : undefined);
   } else if (cause) {
+    // 走可见的错误横幅而不是 "terminal"：后者只写连接遮罩的错误文案，
+    // 终端在线时无处渲染，sz/rz 失败对用户就是「无任何反馈」（issue #361）。
     const key = receiving ? "zmodemReceiveFailed" : "zmodemUploadFailed";
-    showError(new Error(t(key, { error: cause instanceof Error ? cause.message : String(cause) })), "terminal");
+    showError(new Error(t(key, { error: cause instanceof Error ? cause.message : String(cause) })), "sftp");
   }
   terminalGet()?.focus();
   return true;
@@ -238,8 +268,14 @@ function finishZmodemUpload(cause?: unknown): boolean {
  * or failed transfer and when the SSH session is closed mid-transfer —
  * without it a closed session would leave zmodemBusy stuck true and terminal
  * input routed into a dead sentry.
+ *
+ * `quarantineRemnants`：异常收尾的接收会话隔离对端在途帧（issue #361）。
+ * 重连/关闭会话不隔离——新会话的首帧必须照常显示；非隔离收尾同时清掉
+ * 上一次遗留的隔离状态。
  */
-function cancelZmodemUpload() {
+function cancelZmodemUpload(quarantineRemnants = false) {
+  const wasReceiving = zmodemState.value === "receiving";
+  abortQuarantine = quarantineRemnants && wasReceiving ? beginAbortQuarantine(Date.now()) : null;
   promptedZmodemDetection = undefined;
   window.clearTimeout(zmodemDetectionTimer);
   if (zmodemSession && !zmodemSession.has_ended()) {
@@ -287,6 +323,12 @@ function onZmodemInput(event: Event) {
 /** 终端帧经 zmodem sentry 消费；失败时按占用态分流：busy=收尾传输，
  * 空闲=重建 sentry 并把帧回落到普通终端输出分发。 */
 function consumeFrameViaZmodem(data: Uint8Array) {
+  // 中止后的在途协议帧：丢弃，直到输出静默 / 出现提示符 / 到达上限
+  // （issue #361：此前这些帧失去会话接管，整屏刷进终端）。
+  if (abortQuarantine) {
+    if (quarantineVerdict(abortQuarantine, Date.now(), data) === "drop") return;
+    abortQuarantine = null;
+  }
   try {
     if (!zmodemSentry) resetZmodemSentry();
     if (zmodemBusy.value) {
@@ -347,6 +389,10 @@ function startZmodemReceive(session: ZmodemSession) {
       showNotice(t("zmodemReceiveComplete", { count: savedCount }), savedPath
         ? [{ label: t("revealInFolder"), run: () => void revealTransferTarget(savedPath) }]
         : undefined);
+    } else if (finalized && receivedFileCount > 0) {
+      // 传输结束但一个文件都没保存（取消目录选择/冲突取消/跳过全部/远端
+      // 放弃）：此前全程静默，用户只看到进度条消失（issue #361）。
+      showNotice(t("zmodemReceiveNoneSaved"), undefined);
     }
     if (receiveSetDefaultAfter && receiveTargetDir) applyChosenDirAsDefault(receiveTargetDir);
   });
@@ -387,7 +433,16 @@ async function handleReceiveOffer(offer: ZmodemOffer): Promise<void> {
   zmodemFileIndex.value = receivedFileCount;
   zmodemFileCount.value = details.files_remaining ?? 0;
 
-  if (receiveChannel === null) await chooseReceiveChannel(fileName);
+  if (receiveChannel === null) {
+    try {
+      await chooseReceiveChannel(fileName);
+    } catch (cause) {
+      // 落盘通道都没选出来：让对端跳过这个文件后正常收尾，而不是中止会话
+      // 把在途数据留给终端（issue #361）；错误照常上报。
+      void offer.skip();
+      throw cause;
+    }
+  }
   if (receiveChannel === "cancelled") {
     void offer.skip();
     return;
@@ -405,9 +460,22 @@ async function handleReceiveOffer(offer: ZmodemOffer): Promise<void> {
     // hostSave 通道此前从不计数（issue #336）：savedFileCount 不落账，
     // 完成回调的 savedCount>0 门判恒假——该通道下每次 sz 下载成功都静默
     // 收场（无提示、无 reveal）。浏览器保存无路径可记，只补计数。
-    await saveHostFile(chunks, fileName);
+    await withSaveTimeout(saveHostFile(chunks, fileName));
     savedFileCount += 1;
   }
+}
+
+/** 落盘保存尾段的兜底超时（issue #361）：保存 promise 一旦挂起，接收会话
+ * 既不复位也无反馈（进度卡常驻、零提示、文件缺失）。超时按失败收尾，走
+ * 既有 error 结算（abort + 可见错误 + 状态复位）。 */
+function withSaveTimeout<T>(save: Promise<T>): Promise<T> {
+  let timer = 0;
+  return Promise.race([
+    save,
+    new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error(t("zmodemSaveTimeout"))), ZMODEM_SAVE_TIMEOUT_MS);
+    }),
+  ]).finally(() => window.clearTimeout(timer));
 }
 
 /** 宿主 fileTransfer 流式落盘：beginSave 打开目标后随 on_input 逐块写，
@@ -441,9 +509,12 @@ async function receiveViaFileTransfer(offer: ZmodemOffer, fileName: string, deta
         });
       },
     });
-    await writeChain;
-    if (writeState.error !== null) throw writeState.error;
-    await fileTransfer.finish(target.handleId);
+    // 写排空 + finish 挂起会让整个接收永不收尾（issue #361）：套保存兜底超时。
+    await withSaveTimeout((async () => {
+      await writeChain;
+      if (writeState.error !== null) throw writeState.error;
+      await fileTransfer.finish(target.handleId);
+    })());
   } catch (cause) {
     await fileTransfer.cancel(target.handleId).catch(() => undefined);
     throw cause;
@@ -455,13 +526,17 @@ async function saveReceivedFileViaSidecar(fileName: string, chunks: Uint8Array[]
   // 冲突策略逐文件生效：ask 撞名逐个询问，取消只跳过该文件（与 trzsz 一致）。
   const conflict = await resolveDownloadConflictFor(receiveTargetDir, fileName);
   if (conflict === undefined) return;
-  const merged = mergeZmodemChunks(chunks);
-  const saved = await window.dbxPlugin.invoke<{ localPath: string; name: string }>("local/saveFile", {
-    name: fileName,
-    dataBase64: window.dbxPlugin.encodeBase64(merged),
-    targetDir: receiveTargetDir || undefined,
-    conflict: conflict === "overwrite" ? "overwrite" : undefined,
-  });
+  // merge + base64 + local/saveFile IPC 是接收收尾的最后一段（issue #361）：
+  // 大文件约 1.3 倍 base64 载荷，挂起即静默卡死——套保存兜底超时。
+  const saved = await withSaveTimeout((async () => {
+    const merged = mergeZmodemChunks(chunks);
+    return window.dbxPlugin.invoke<{ localPath: string; name: string }>("local/saveFile", {
+      name: fileName,
+      dataBase64: window.dbxPlugin.encodeBase64(merged),
+      targetDir: receiveTargetDir || undefined,
+      conflict: conflict === "overwrite" ? "overwrite" : undefined,
+    }, { timeoutMs: ZMODEM_SAVE_TIMEOUT_MS });
+  })());
   receiveLastSavedPath = saved.localPath;
   savedFileCount += 1;
 }

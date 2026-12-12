@@ -5051,3 +5051,23 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **验证**（2026-12-12）：`pnpm typecheck` 通过；全量 vitest 332 files / 3260 tests 通过（新增 `sftpMarquee` 11 个纯函数用例）；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过；playwright 走查（mock.html?render=dom&rw=1）21 项断言：替换/追加框选、空白单击清除、Ctrl+A、批量删除弹窗、右键三项、紧凑开关 28px 与刷新持久。协调者复核时补了两处边界硬化：未过拖动阈值不触发边缘自动滚动；落在原生滚动条上的 pointerdown 不起框。
 
 **剩余风险**：真机（DBX.app 内）未验证；「空白单击清除选择」为新增行为，如需保守可去掉 `onDocumentPointerUp` 的 `!moved` 分支。合并注意：与 issue #361 分支同时改了 `structure.spec.ts` 的 i18n 白名单（都到 5023），合并后应为 5037 并保留两条注释。改动未提交。
+
+## sz 下载失败后终端刷屏 / 结束帧残留 / 零反馈（2026-12-12，issue #361，分支 `codex/ssh/issue361-sz-fix`）
+
+**问题**（issue #361 三张截图）：远端 `sz` 下载失败或用户中途取消后，① 终端里常驻一行 `**\x18B08…`（ZFIN hex 帧）；② 文本/日志文件正文整屏刷进终端；③ 失败没有任何可见提示，进度条直接消失。
+
+**根因**：
+- zmodem.js 的 `Sentry.consume` 对「无会话字节」一律原样回送 `to_terminal`——检测用的 ZRQINIT 与失会话后 `sz` 收尾的 ZFIN 都会上屏；失败收尾走 `showError(…, "terminal")` 只写连接遮罩，终端在线时无处渲染。
+- lrzsz `sz` 发送期间不读 stdin（ISIG 也被关掉）：接收方 abort 后它仍会盲发完当前文件。旧实现在失败/取消后立即拆除会话并把后续帧当普通输出分发，于是残余文件正文刷屏；完成回调先 `session.abort()` 再 `finishZmodemUpload`，以「会话未结束」为条件的清理又被绕过。
+- 落盘尾段（sidecar merge+base64+`local/saveFile`、`fileTransfer` 写排空/finish、宿主 saveFile）没有兜底超时，任一挂起就让接收态永久停在「接收中」且零反馈；冲突取消/跳过全部时全程静默。
+
+**修复**：
+- `lib/zmodemAbortQuarantine.ts`：中止接收后进入在途数据隔离——帧丢弃并顺延 250ms 静默窗口，出现 shell 提示符样帧、新的 ZMODEM 起始帧（ZRQINIT hex，用户立即重试）或到达 10s 硬上限即放行。
+- `useZmodem.cancelZmodemUpload(quarantineRemnants)`：只有「异常/中止的接收」才隔离；正常完成不隔离（紧随的提示符必须上屏），重连/关闭会话显式清掉遗留隔离。`finishZmodemUpload` 按 `cause && !gracefulReceive` 传参，失败回调里先到先 abort 也不再绕过（R7）。
+- `terminalZmodem.createZmodemDetectionFeeder` 的 consume 回调新增 `isHexFrame`：完整 hex 首帧 burst 在 consume 期间挂起 `to_terminal` 回显，只抑制协议帧，显示字节与形状破坏的假哨兵照常放行。
+- 三条落盘路径全部套 `withSaveTimeout`（60s，同一常量兼作 `local/saveFile` IPC 超时），超时按失败结算（abort + 可见错误 + 状态复位）；接收结束但零文件保存时补 `zmodemReceiveNoneSaved` 提示。
+- 七语新增 `zmodemReceiveNoneSaved` / `zmodemSaveTimeout`，i18n 结构预算 5009→5023。
+
+**验证**（2026-12-12）：`pnpm typecheck` 通过；定向 vitest（隔离/定界器/useZmodem，63 tests）与全量前端 332 files / 3275 tests 通过；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过。新增用例覆盖：隔离的静默/提示符/硬上限/起始帧放行、重连不隔离、R7 完成回调先 abort 仍隔离、ZRQINIT 与 ZFIN 回显抑制、零保存提示、保存挂起 60s 可见失败。
+
+**剩余风险**：真机 `sz`（lrzsz 0.13.1）交互流未在本轮复跑；建议合入前用真实终端做一次「大文件下载中取消 → 立即重试」「远端 sz 失败」两条走查。改动未提交。

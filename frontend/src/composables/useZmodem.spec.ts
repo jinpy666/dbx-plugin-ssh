@@ -2,42 +2,111 @@
 // issue #307 回归锚点：drain 合帧后 ZRQINIT 与后续杂字节常在同一帧批次里
 // 到达，consumeFrameViaZmodem 的空闲路径必须仍能触发检测并自动确认接收
 // （状态条 + 进度反馈全依赖这条边沿）。
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
-import { useZmodem } from "./useZmodem";
+import * as Zmodem from "zmodem.js";
+import { QUARANTINE_IDLE_MS } from "../lib/zmodemAbortQuarantine";
+import { HANDLER_ERROR_GRACE_MS } from "../lib/terminalZmodem";
+import { ZMODEM_SAVE_TIMEOUT_MS, useZmodem } from "./useZmodem";
 
 const ZRQINIT_LRZSZ = Uint8Array.from("**\x18B00000000000000\r\x8a\x11".split("").map((c) => c.charCodeAt(0)));
 const BANNER = new TextEncoder().encode("sz waiting to send.\r\n");
 const TRAILING = new TextEncoder().encode("background output\r\n");
+/** 中止序列：8 个 ZDLE（CAN）+ 若干退格，单帧内 ZDLE 数量即为其特征。 */
+const ABORT_ZDLE_COUNT = 8;
 
 function latin1(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
 }
 
-function mountZmodem() {
+function bytes(text: string): number[] {
+  return Array.from(new TextEncoder().encode(text));
+}
+
+function hexHeader(type: number, data: readonly number[] = [0, 0, 0, 0]): number[] {
+  const body = [type, ...data];
+  const hex = [...body, ...Zmodem.CRC.crc16(body)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [0x2a, 0x2a, 0x18, 0x42, ...Array.from(hex, (char) => char.charCodeAt(0)), 0x0d, 0x0a];
+}
+
+function bin32Header(type: number, data: readonly number[] = [0, 0, 0, 0]): number[] {
+  const body = [type, ...data];
+  return [0x2a, 0x18, 0x43, ...body, ...Zmodem.CRC.crc32(body)];
+}
+
+/** 子包终止：ZDLE ZCRCW + CRC32 over payload + frame-end octet。 */
+function zcrcw(payload: readonly number[]): number[] {
+  const marker = 0x6b;
+  return [0x18, marker, ...Zmodem.CRC.crc32([...payload, marker])];
+}
+
+function u32le(value: number): number[] {
+  return [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >>> 24) & 0xff];
+}
+
+type ZmodemOptions = Parameters<typeof useZmodem>[0];
+type Mock<F extends (...args: never[]) => unknown> = ReturnType<typeof vi.fn<F>>;
+
+interface MountOverrides {
+  showError?: Mock<ZmodemOptions["showError"]>;
+  dispatchTerminalOutput?: Mock<ZmodemOptions["dispatchTerminalOutput"]>;
+  probeLocalCapabilities?: Mock<ZmodemOptions["probeLocalCapabilities"]>;
+  askDownloadTarget?: Mock<ZmodemOptions["askDownloadTarget"]>;
+  loadDownloadUseDefaultDir?: ZmodemOptions["loadDownloadUseDefaultDir"];
+  resolveDownloadConflictFor?: ZmodemOptions["resolveDownloadConflictFor"];
+  /** window.dbxPlugin.invoke 替身（给了才挂 window.dbxPlugin）。 */
+  invoke?: (method: string, params?: unknown, options?: unknown) => Promise<unknown>;
+}
+
+function mountZmodem(overrides: MountOverrides = {}) {
   const sentToRemote: Uint8Array[] = [];
+  const showError = overrides.showError ?? vi.fn<ZmodemOptions["showError"]>();
+  const showNotice = vi.fn<ZmodemOptions["showNotice"]>();
+  const dispatchTerminalOutput = overrides.dispatchTerminalOutput ?? vi.fn<ZmodemOptions["dispatchTerminalOutput"]>();
+  const probeLocalCapabilities =
+    overrides.probeLocalCapabilities ?? vi.fn<ZmodemOptions["probeLocalCapabilities"]>(async () => ({ canSaveLocal: false, downloadsDir: "" }));
+  const askDownloadTarget = overrides.askDownloadTarget ?? vi.fn<ZmodemOptions["askDownloadTarget"]>(async () => ({ dir: "", setDefault: false }));
   const composable = useZmodem({
     t: (key) => key,
-    showNotice: vi.fn(),
-    showError: vi.fn(),
+    showNotice,
+    showError,
     connected: ref(true),
     terminal: () => undefined,
     sendTerminalBytes: (data) => sentToRemote.push(data),
-    dispatchTerminalOutput: vi.fn(),
+    dispatchTerminalOutput,
     loadDirectory: vi.fn(async () => undefined),
     receiveAllowed: () => true,
     pickUploadFiles: vi.fn(),
     dismissNotice: vi.fn(),
-    probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: false, downloadsDir: "" })),
+    probeLocalCapabilities,
     saveHostFile: vi.fn(async () => undefined),
-    loadDownloadUseDefaultDir: () => true,
-    askDownloadTarget: vi.fn(async () => ({ dir: "", setDefault: false })),
+    askDownloadTarget,
+    loadDownloadUseDefaultDir: overrides.loadDownloadUseDefaultDir ?? (() => true),
     loadDownloadDir: () => "",
-    resolveDownloadConflictFor: vi.fn(async (): Promise<"rename" | "overwrite" | undefined> => "rename"),
+    resolveDownloadConflictFor: overrides.resolveDownloadConflictFor ?? vi.fn(async (): Promise<"rename" | "overwrite" | undefined> => "rename"),
     applyChosenDirAsDefault: vi.fn(),
     revealTransferTarget: vi.fn(async () => undefined),
   });
-  return { composable, sentToRemote };
+  if (overrides.invoke) {
+    window.dbxPlugin = {
+      invoke: overrides.invoke,
+      encodeBase64: (data: Uint8Array) => btoa(String.fromCharCode(...data)),
+      decodeBase64: (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0)),
+    } as unknown as DbxPluginApi;
+  }
+  return { composable, sentToRemote, showError, showNotice, dispatchTerminalOutput };
+}
+
+/** ZRQINIT → ZFILE（单个 3 字节文件）→ ZDATA：走到 offer 被接受、数据已收。
+ *  offer 处理是异步的（先选落盘通道），数据帧必须等 ZRPOS 发出后再喂。 */
+async function feedOfferedFile(composable: ReturnType<typeof useZmodem>, sentToRemote: Uint8Array[]) {
+  composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x00)));
+  expect(composable.zmodemState.value).toBe("receiving");
+  const file = [...bytes("a.log"), 0, ...bytes("3 0 0 1 1 3")];
+  composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...file, ...zcrcw(file)]));
+  await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B09"))).toBe(true));
+  const block = bytes("abc");
+  composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x0a, u32le(0)), ...block, ...zcrcw(block)]));
 }
 
 describe("useZmodem sz detection under merged drain batches (issue #307)", () => {
@@ -73,5 +142,255 @@ describe("useZmodem completion is one-shot (issue #350)", () => {
     // post-ZFIN 容错分支已收尾后，正常完成路径不得再次 reveal/提示，
     // 否则同一次 sz 下载会把下载目录打开两次。
     expect(composable.finishZmodemUpload()).toBe(false);
+  });
+});
+
+// issue #361：sz 下载失败后的三个现象同源——失败提示不可见、结束帧
+// `**\x18B08…` 留在终端、重试时文件正文刷屏。这里用真实 zmodem.js 帧钉住
+// 接收失败的处理方式。
+describe("useZmodem failed receive leaves the terminal clean (issue #361)", () => {
+  afterEach(() => {
+    delete (window as { dbxPlugin?: unknown }).dbxPlugin;
+  });
+
+  it("reports a failed download through the visible error banner, not the connection overlay", () => {
+    // showError(cause, "terminal") 只写连接遮罩的错误文案，终端在线时无处渲染。
+    const { composable, showError } = mountZmodem();
+    composable.zmodemState.value = "receiving";
+    composable.finishZmodemUpload(new Error("disk full"));
+    expect(composable.zmodemState.value).toBe("idle");
+    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: "zmodemReceiveFailed" }), "sftp");
+  });
+
+  it("lets the wire finish after the save fails: no abort sequence, no ZFIN dumped to the terminal", async () => {
+    const invoke = vi.fn(async (method: string) => {
+      if (method === "local/saveFile") throw new Error("disk full");
+      return {};
+    });
+    const { composable, sentToRemote, showError, dispatchTerminalOutput } = mountZmodem({
+      invoke,
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+    });
+    await feedOfferedFile(composable, sentToRemote);
+    composable.consumeFrameViaZmodem(new Uint8Array(bin32Header(0x0b, u32le(3))));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("local/saveFile", expect.anything(), { timeoutMs: ZMODEM_SAVE_TIMEOUT_MS }));
+
+    // 处理器已失败，但会话仍在线：等对端 ZFIN/"OO" 自己收尾。
+    expect(composable.zmodemState.value).toBe("receiving");
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("OO")));
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+
+    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: "zmodemReceiveFailed" }), "sftp");
+    const aborted = sentToRemote.some((data) => data.filter((byte) => byte === 0x18).length >= ABORT_ZDLE_COUNT);
+    expect(aborted).toBe(false);
+    const dumped = dispatchTerminalOutput.mock.calls.some(([data]: [Uint8Array]) => latin1(data).includes("B08"));
+    expect(dumped).toBe(false);
+  });
+
+  it("skips the offer when the sink channel cannot be chosen, instead of aborting the session", async () => {
+    // 落盘目录选择对话框出错：选不出落盘位置，这个文件必须让对端跳过。
+    const { composable, sentToRemote, showError } = mountZmodem({
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+      loadDownloadUseDefaultDir: () => false,
+      askDownloadTarget: vi.fn(async () => {
+        throw new Error("dialog failed");
+      }),
+    });
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x00)));
+    const file = [...bytes("a.log"), 0, ...bytes("3 0 0 1 1 3")];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...file, ...zcrcw(file)]));
+
+    // ZSKIP 让对端跳过这个文件后正常 ZFIN 收尾，在途数据不会失去接管。
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B05"))).toBe(true));
+    expect(composable.zmodemState.value).toBe("receiving");
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("OO")));
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: "zmodemReceiveFailed" }), "sftp");
+  });
+});
+
+describe("useZmodem abort quarantine (issue #361)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function cancelledReceive() {
+    const harness = mountZmodem();
+    harness.composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x00)));
+    expect(harness.composable.zmodemState.value).toBe("receiving");
+    harness.composable.cancelZmodemUpload(true);
+    expect(harness.composable.zmodemState.value).toBe("idle");
+    // 检测时 zmodem.js 会把初始 ZRQINIT 字节照常送上屏，这部分不算在途数据。
+    harness.dispatchTerminalOutput.mockClear();
+    return harness;
+  }
+
+  it("drops in-flight frames after cancelling a receive until the output goes idle", () => {
+    vi.useFakeTimers();
+    const { composable, dispatchTerminalOutput } = cancelledReceive();
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("2026-12-11 07:12.261 [http-nio-8080-exec-1] ERROR\r\n")));
+    expect(dispatchTerminalOutput).not.toHaveBeenCalled();
+    // 对端还在发：静默窗口顺延。
+    vi.advanceTimersByTime(QUARANTINE_IDLE_MS - 1);
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("    at org.apache.catalina.core.ApplicationFilterChain.java:193)\r\n")));
+    expect(dispatchTerminalOutput).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(QUARANTINE_IDLE_MS);
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("after idle\r\n")));
+    expect(dispatchTerminalOutput).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases on a prompt-like frame so the shell stays usable right after sz exits", () => {
+    vi.useFakeTimers();
+    const { composable, dispatchTerminalOutput } = cancelledReceive();
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("    at java.base/java.lang.Thread.run(Thread.java:61)\r\n")));
+    expect(dispatchTerminalOutput).not.toHaveBeenCalled();
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("[jumperuser@saas-system-pro logs]$ ")));
+    expect(dispatchTerminalOutput).toHaveBeenCalledTimes(1);
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("ls\r\n")));
+    expect(dispatchTerminalOutput).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold output when no live receive session was aborted", () => {
+    vi.useFakeTimers();
+    const { composable, dispatchTerminalOutput } = mountZmodem();
+    composable.cancelZmodemUpload();
+    composable.consumeFrameViaZmodem(TRAILING);
+    expect(dispatchTerminalOutput).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not quarantine when the session is torn down for a reconnect or close", () => {
+    // openSession/closeSession 都会 cancelZmodemUpload()：新会话的首帧必须
+    // 照常显示，不能继承上一个中止接收的隔离状态。
+    vi.useFakeTimers();
+    const { composable, dispatchTerminalOutput } = mountZmodem();
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x00)));
+    expect(composable.zmodemState.value).toBe("receiving");
+    composable.cancelZmodemUpload();
+    dispatchTerminalOutput.mockClear();
+    composable.consumeFrameViaZmodem(TRAILING);
+    expect(dispatchTerminalOutput).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases on the next transfer's ZRQINIT so an immediate retry is detected", () => {
+    vi.useFakeTimers();
+    const { composable } = cancelledReceive();
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("residual file body\r\n")));
+    expect(composable.zmodemState.value).toBe("idle");
+    // 起始帧带 ZDLE，提示符判定不会放行——必须由隔离模块显式识别。
+    composable.consumeFrameViaZmodem(new Uint8Array(ZRQINIT_LRZSZ));
+    expect(composable.zmodemState.value).toBe("receiving");
+  });
+});
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i += 1) await vi.advanceTimersByTimeAsync(0);
+}
+
+describe("useZmodem failed receive completes without bypassing the quarantine (issue #361)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("quarantines even when the completion callback aborts the session first", async () => {
+    // R7：startZmodemReceive 的失败分支先 session.abort() 再 finishZmodemUpload；
+    // 隔离若以「会话未结束」为条件就会被绕过（abort 后 has_ended() 为真）。
+    vi.useFakeTimers();
+    const { composable, dispatchTerminalOutput, showError } = mountZmodem({
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+      loadDownloadUseDefaultDir: () => false,
+      askDownloadTarget: vi.fn(async () => {
+        throw new Error("dialog failed");
+      }),
+    });
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x00)));
+    expect(composable.zmodemState.value).toBe("receiving");
+    const file = [...bytes("a.log"), 0, ...bytes("3 0 0 1 1 3")];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...file, ...zcrcw(file)]));
+    await flushMicrotasks();
+    // 处理器已失败但会话仍在线：宽限期结束才 abort + 失败收尾。
+    expect(composable.zmodemState.value).toBe("receiving");
+    await vi.advanceTimersByTimeAsync(HANDLER_ERROR_GRACE_MS);
+    await flushMicrotasks();
+    expect(composable.zmodemState.value).toBe("idle");
+    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: "zmodemReceiveFailed" }), "sftp");
+    // 会话已 abort/ended，sz 仍在盲发：残帧必须被隔离，不上屏。
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("2026-12-11 ERROR log body\r\n")));
+    expect(dispatchTerminalOutput).not.toHaveBeenCalled();
+  });
+});
+
+// issue #361 截图 1：sz 收尾的 ZFIN（hex `**B08…`）与检测用的 ZRQINIT 都被
+// zmodem.js 原样回送 to_terminal，终端里常驻一行 `**\x18B…`。
+describe("useZmodem suppresses ZMODEM hex-frame echo (issue #361)", () => {
+  it("does not dispatch the ZRQINIT hex frame while still detecting it", () => {
+    const { composable, dispatchTerminalOutput } = mountZmodem();
+    composable.consumeFrameViaZmodem(new Uint8Array([...BANNER, ...ZRQINIT_LRZSZ, ...TRAILING]));
+    expect(composable.zmodemState.value).toBe("receiving");
+    const dispatched = dispatchTerminalOutput.mock.calls.map((call) => latin1(call[0] as Uint8Array)).join("");
+    expect(dispatched).toContain(latin1(BANNER));
+    expect(dispatched).toContain(latin1(TRAILING));
+    expect(dispatched).not.toContain("**\x18B00");
+  });
+
+  it("does not dispatch a stale sz ZFIN hex frame at idle", () => {
+    const { composable, dispatchTerminalOutput } = mountZmodem();
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array(TRAILING));
+    const dispatched = dispatchTerminalOutput.mock.calls.map((call) => latin1(call[0] as Uint8Array)).join("");
+    expect(dispatched).not.toContain("**\x18B08");
+    expect(dispatched).toContain(latin1(TRAILING));
+  });
+});
+
+describe("useZmodem receive without any saved file (issue #361)", () => {
+  it("shows a visible notice when the session ends with zero files saved", async () => {
+    // 冲突取消只跳过保存（不报错）：sz 正常收尾，但用户既没文件也没提示。
+    const { composable, sentToRemote, showNotice } = mountZmodem({
+      // sidecar 通道要求 dbxPlugin 存在（chooseTransferSinkChannel 读 fileTransfer）。
+      invoke: vi.fn(async () => ({})),
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+      resolveDownloadConflictFor: vi.fn(async () => undefined),
+    });
+    composable.consumeFrameViaZmodem(new Uint8Array(ZRQINIT_LRZSZ));
+    expect(composable.zmodemState.value).toBe("receiving");
+    const file = [...bytes("a.log"), 0, ...bytes("3 0 0 1 1 3")];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...file, ...zcrcw(file)]));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B09"))).toBe(true));
+    composable.consumeFrameViaZmodem(new Uint8Array(bin32Header(0x0b, u32le(0))));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B01"))).toBe(true));
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array([0x4f, 0x4f]));
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+    expect(showNotice).toHaveBeenCalledWith("zmodemReceiveNoneSaved", undefined);
+  });
+});
+
+describe("useZmodem save-chain stall (issue #361)", () => {
+  afterEach(() => {
+    delete (window as { dbxPlugin?: unknown }).dbxPlugin;
+    vi.useRealTimers();
+  });
+
+  it("fails the receive visibly when the sidecar save hangs, resetting state", async () => {
+    vi.useFakeTimers();
+    const { composable, sentToRemote, showError } = mountZmodem({
+      invoke: () => new Promise(() => {}), // local/saveFile 永不返回
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+    });
+    composable.consumeFrameViaZmodem(new Uint8Array(ZRQINIT_LRZSZ));
+    expect(composable.zmodemState.value).toBe("receiving");
+    const file = [...bytes("a.log"), 0, ...bytes("3 0 0 1 1 3")];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...file, ...zcrcw(file)]));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B09"))).toBe(true));
+    composable.consumeFrameViaZmodem(new Uint8Array(bin32Header(0x0b, u32le(0))));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B01"))).toBe(true));
+    expect(composable.zmodemState.value).toBe("receiving"); // 保存挂起中，状态未复位
+    // 保存超时 + handler 宽限后才可见收尾。
+    await vi.advanceTimersByTimeAsync(ZMODEM_SAVE_TIMEOUT_MS + HANDLER_ERROR_GRACE_MS + 1000);
+    await flushMicrotasks();
+    expect(showError).toHaveBeenCalled();
+    expect(composable.zmodemState.value).toBe("idle");
   });
 });

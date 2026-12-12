@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as Zmodem from "zmodem.js";
 import type { Detection } from "zmodem.js";
 import {
+  HANDLER_ERROR_GRACE_MS,
   createZmodemDetectionFeeder,
   createZmodemSentry,
   decideZmodemDetection,
@@ -145,13 +146,61 @@ describe("receiveZmodemSession", () => {
     await expect(done).resolves.toEqual({});
   });
 
-  it("resolves with the error when an offer handler throws (wire must not hang)", async () => {
+  it("keeps the wire open when an offer handler throws, then resolves with the error at session_end (issue #361)", async () => {
+    // 处理器一失败就结算，调用方会立刻中止会话：对端随后的 ZFIN（或在途
+    // 数据）失去接管，被当成普通输出刷进终端。等对端自己收尾再把错误交出去。
     const session = stubSession();
     const done = receiveZmodemSession(session as never, () => {
       throw new Error("save failed");
     });
     session.emit("offer", {} as never);
+    let settled = false;
+    void done.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    session.emit("session_end");
     await expect(done).resolves.toEqual({ error: expect.any(Error) });
+  });
+
+  it("releases a peer that never ends the session after a handler failure (grace timer)", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = stubSession();
+      const done = receiveZmodemSession(session as never, () => {
+        throw new Error("save failed");
+      });
+      session.emit("offer", {} as never);
+      await vi.advanceTimersByTimeAsync(0);
+      let settled = false;
+      void done.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(HANDLER_ERROR_GRACE_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(done).resolves.toEqual({ error: expect.any(Error) });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears the grace timer once the session ends normally", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = stubSession();
+      const done = receiveZmodemSession(session as never, () => {
+        throw new Error("save failed");
+      });
+      session.emit("offer", {} as never);
+      await vi.advanceTimersByTimeAsync(0);
+      session.emit("session_end");
+      await expect(done).resolves.toEqual({ error: expect.any(Error) });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resolves immediately for a session that already ended", async () => {
@@ -424,6 +473,27 @@ describe("createZmodemDetectionFeeder (merged-burst detection guard, issue #307)
     feeder.feed(new Uint8Array([...TRAILING]));
     expect(onDetect).not.toHaveBeenCalled();
     expect(toTerminal.join("")).toBe(latin1([...BANNER, ...TRAILING]));
+  });
+
+  // issue #361：完整 hex 帧是纯协议字节（检测用的 ZRQINIT、失会话后 sz 的
+  // 收尾 ZFIN），zmodem.js 会把它们原样回送 to_terminal（截图 1 里常驻
+  // 终端的 `**B08…`）。定界器标出该 burst，调用方据此抑制这段回显。
+  it("marks isolated complete hex frames for echo suppression (issue #361)", () => {
+    const bursts: Array<{ bytes: number[]; isHexFrame: boolean }> = [];
+    const feeder = createZmodemDetectionFeeder((chunk, isHexFrame) => {
+      bursts.push({ bytes: [...chunk], isHexFrame });
+    });
+    feeder.feed(new Uint8Array([...BANNER, ...hexFirstFrame(0x00), ...TRAILING]));
+    expect(bursts[0]).toEqual({ bytes: BANNER, isHexFrame: false });
+    expect(bursts[bursts.length - 1]).toEqual({ bytes: TRAILING, isHexFrame: false });
+    expect(bursts.find((burst) => burst.isHexFrame)?.bytes).toEqual(hexFirstFrame(0x00));
+  });
+
+  it("marks shape-broken sentinel bytes as display, not hex frames (issue #361)", () => {
+    const bursts: boolean[] = [];
+    const feeder = createZmodemDetectionFeeder((_chunk, isHexFrame) => bursts.push(isHexFrame));
+    feeder.feed(new Uint8Array([...new TextEncoder().encode("cat **\x18Bzz.. not a header\r\n")]));
+    expect(bursts.every((flag) => !flag)).toBe(true);
   });
 });
 
