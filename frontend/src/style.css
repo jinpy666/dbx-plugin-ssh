@@ -636,6 +636,17 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .sftp-loading-veil { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 16px; background: color-mix(in srgb, var(--background) 62%, transparent); color: var(--muted-foreground); font-size: 12px; pointer-events: none; }
 .file-row { width: 100%; height: 44px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; color: var(--foreground); font-size: 13px; cursor: default; }
 .file-rows--permissions-hidden .file-row { height: 32px; }
+/* issue #360 紧凑行高（28px 档，虚拟窗口行高同源联动）：放在 permissions-hidden
+   之后，紧凑模式一并压过 44/32 两档；权限行随之隐藏，保证行高确定。 */
+.file-rows--compact .file-row { height: 28px; font-size: 12px; }
+.file-rows--compact .file-name { gap: 6px; }
+.file-rows--compact .file-name > svg { width: 15px; height: 15px; flex: 0 0 15px; }
+.file-rows--compact .file-name-permissions { display: none; }
+/* issue #360 框选（marquee）：选框绝对定位叠在 .file-table 上，坐标由
+   useSftpMarquee 相对该容器计算；pointer-events none 不拦行事件。拖动期间
+   body 挂 sftp-marquee-active 兜底禁文本选择，列表区光标随十字。 */
+.sftp-marquee-box { position: absolute; z-index: 4; border: 1px solid var(--primary); border-radius: 2px; background: color-mix(in srgb, var(--primary) 14%, transparent); pointer-events: none; }
+body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .file-row:hover { background: color-mix(in srgb, var(--accent) 65%, transparent); }
 .file-row.selected, .file-row.selected:hover { background: var(--accent); color: var(--accent-foreground); }
 .file-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

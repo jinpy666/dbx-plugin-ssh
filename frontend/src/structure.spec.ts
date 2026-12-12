@@ -25,10 +25,13 @@ const MAX_SPEC_LINES = 1_200;
 /** 迁移期白名单：路径 → 当前允许的行数。 */
 const LINE_ALLOWLIST: Record<string, number> = {
   // +28：只读连接 Quick Sudo 审批回调（确认弹窗 + 决策 RPC）。
-  "./App.vue": 12748,
+  // +53：issue #360 SFTP 框选接线 + Ctrl/Cmd+A 全选 + 空白右键多选入口
+  //      + 紧凑行高开关（模板 + 脚本，含批量栏拖动中隐藏与幻影高亮清理）。
+  "./App.vue": 12801,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
-  "./lib/i18n.ts": 5009,
+  // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
+  "./lib/i18n.ts": 5023,
   "./mockDbxHost.ts": 2420,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,

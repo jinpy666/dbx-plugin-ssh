@@ -26,11 +26,13 @@ export function useSftpListLayout(options: {
   sftpShowHidden: Ref<boolean>;
   session: Ref<{ sessionId?: string } | undefined>;
   sudoMode: Ref<boolean>;
+  /** 单行总高（px，含分隔线）：与 .file-row 的 CSS 档位保持同源（44/32/28）。 */
+  rowHeight: Ref<number>;
   loadDirectory: (path?: string) => Promise<void>;
   persistState: () => void;
 }) {
   let sftpResizing: { column: SftpColumn | "name"; startX: number; startWidth: number } | null = null;
-  const { entries, sort, visibleColumns, sftpColumnWidths, sftpNameWidth, sftpSearch, sftpTypeFilter, sftpShowHidden, session, sudoMode, loadDirectory, persistState } = options;
+  const { entries, sort, visibleColumns, sftpColumnWidths, sftpNameWidth, sftpSearch, sftpTypeFilter, sftpShowHidden, session, sudoMode, rowHeight, loadDirectory, persistState } = options;
 
 const sortedEntries = computed(() => {
   const direction = sort.value.direction === "asc" ? 1 : -1;
@@ -64,10 +66,10 @@ const sftpFiltersActive = computed(() => sftpSearch.value.trim() !== "" || sftpT
 const visibleEntries = computed(() => filterSftpEntries(sortedEntries.value, sftpSearch.value, sftpTypeFilter.value, sftpShowHidden.value));
 
 // —— 文件列表窗口化（虚拟滚动）——
-// 渲染层只挂可见窗口的行（.file-row 44px + 上下 spacer 撑总高，滚动条比例
-// 真实）；选中、范围选择等逻辑层始终作用于全量 visibleEntries，与窗口无关。
-// 方案：docs/SFTP_LIST_VIRTUAL_SCROLL_PLAN.zh-CN.md。
-const FILE_ROW_HEIGHT_PX = 44;
+// 渲染层只挂可见窗口的行（行高 + 上下 spacer 撑总高，滚动条比例真实）；
+// 选中、范围选择等逻辑层始终作用于全量 visibleEntries，与窗口无关。
+// 方案：docs/SFTP_LIST_VIRTUAL_SCROLL_PLAN.zh-CN.md。行高由调用方给响应式
+// 值（issue #360：紧凑行高 28 / 隐藏权限 32 / 默认 44，与 CSS 同源联动）。
 const FILE_ROW_OVERSCAN = 10;
 const fileRowsEl = ref<HTMLElement | null>(null);
 const fileRowsViewportHeight = ref(0);
@@ -76,7 +78,7 @@ const virtualFileWindow = computed(() =>
   computeWindow({
     scrollTop: fileScrollTop.value,
     viewportHeight: fileRowsViewportHeight.value,
-    rowHeight: FILE_ROW_HEIGHT_PX,
+    rowHeight: rowHeight.value,
     total: visibleEntries.value.length,
     overscan: FILE_ROW_OVERSCAN,
   }),
