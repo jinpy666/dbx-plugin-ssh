@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_COLUMN_WIDTHS } from "./sftpEntries";
-import { sftpColumnTrack, sftpGridMinWidth, sftpNameTrack } from "./sftpGrid";
+import { SFTP_CHECK_COL_WIDTH, sftpCheckTrack, sftpColumnTrack, sftpGridMinWidth, sftpNameTrack } from "./sftpGrid";
 
 describe("responsive SFTP grid", () => {
   it("gives the name column the largest flexible share", () => {
@@ -16,6 +16,10 @@ describe("responsive SFTP grid", () => {
   });
 
   it("computes the horizontal-scroll threshold from tracks and gaps", () => {
-    expect(sftpGridMinWidth(240, ["modified", "size", "kind"], DEFAULT_COLUMN_WIDTHS)).toBe(240 + 20 + 130 + 80 + 64 + 48);
+    // issue #360 续作：复选框列是固定窄轨（宽 + 间距），不计入比例分配。
+    expect(sftpCheckTrack()).toBe(`${SFTP_CHECK_COL_WIDTH}px`);
+    expect(sftpGridMinWidth(240, ["modified", "size", "kind"], DEFAULT_COLUMN_WIDTHS)).toBe(
+      SFTP_CHECK_COL_WIDTH + 16 + 240 + 20 + 130 + 80 + 64 + 48,
+    );
   });
 });

@@ -6,7 +6,7 @@ type SftpSortColumn = "name" | "size" | "modified";
 import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { filterSftpEntries } from "../lib/sftpFileFilters";
 import { computeWindow } from "../lib/virtualWindow";
-import { sftpColumnTrack, sftpGridMinWidth, sftpNameTrack } from "../lib/sftpGrid";
+import { sftpCheckTrack, sftpColumnTrack, sftpGridMinWidth, sftpNameTrack } from "../lib/sftpGrid";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "@lucide/vue";
 
 // 列表条目的最小结构（App.vue 的 SftpEntry 为局部接口，按消费字段收敛）。
@@ -53,7 +53,8 @@ const sftpGridStyle = computed(() => {
   // 全部列按比例分配剩余空间，手动拖宽只抬升对应列的最小宽度；
   // 达到可读下限后才通过 .file-rows 横向滚动兜底。
   const nameMin = sftpNameWidth.value ?? NAME_COLUMN_MIN;
-  const cols: string[] = [sftpNameTrack(nameMin)];
+  // 复选框列（issue #360 续作）固定窄轨在最前，不参与比例分配与列宽拖拽。
+  const cols: string[] = [sftpCheckTrack(), sftpNameTrack(nameMin)];
   const list: SftpColumn[] = ["modified", "size", "kind", "owner", "group"];
   const columns = list.filter((column) => visibleColumns.value.includes(column));
   for (const column of columns) cols.push(sftpColumnTrack(column, sftpColumnWidths[column]));

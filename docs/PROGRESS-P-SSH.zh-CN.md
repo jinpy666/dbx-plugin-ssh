@@ -5071,3 +5071,18 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **验证**（2026-12-12）：`pnpm typecheck` 通过；定向 vitest（隔离/定界器/useZmodem，63 tests）与全量前端 332 files / 3275 tests 通过；`validate_repo.py`、`mock_host_registry_check.mjs`、structure 预算通过。新增用例覆盖：隔离的静默/提示符/硬上限/起始帧放行、重连不隔离、R7 完成回调先 abort 仍隔离、ZRQINIT 与 ZFIN 回显抑制、零保存提示、保存挂起 60s 可见失败。
 
 **剩余风险**：真机 `sz`（lrzsz 0.13.1）交互流未在本轮复跑；建议合入前用真实终端做一次「大文件下载中取消 → 立即重试」「远端 sz 失败」两条走查。改动未提交。
+
+## SFTP 面板多选续作：文件行复选框 + 表头三态全选（2026-12-12，issue #360 续作，分支 `codex/ssh/issue360-sftp-checkbox`）
+
+**问题**：框选（上一批）只在空白处按住拖动才能起框——行、表头一律让路，用户在行上长按拖动没有反馈，多选仍缺一个直接可见的入口。
+
+**实现**：
+- 行级复选框：Name 列前新增固定窄轨（18px，`sftpCheckTrack`/`SFTP_CHECK_COL_WIDTH`，`sftpGridMinWidth` 同步计入），每行一枚；点击=增量 toggle（`toggleSelectedUri`），不动其他行，规则与 Ctrl+点击一致（取消的行恰是主高亮时同步清掉，回写 `lastClickedUri` 锚点）。`@click/@dblclick/@keydown` 在列内消化，不触发行单击替换、双击打开与行快捷键；`@mousedown.stop` 放行复选框自身聚焦。
+- 表头三态全选：`masterCheckState`（none/some/all）按「可见条目中被选中的数量」判定，reka `checked="indeterminate"` 半选（蓝底白减号）；点击走 `toggleMasterSelection`（未全选→选全部可见条目；已全选→只清可见条目），口径与 Ctrl/Cmd+A、右键全选一致。
+- 纯逻辑收口 `lib/sftpCheckbox.ts`（有单测），选中态联动收口 `useSftpSelectionClipboard`（`toggleFileCheck`/`toggleMasterCheck`）；新增 `components/ui/checkbox` wrapper（reka-ui CheckboxRoot/Indicator，对齐 `ui/switch` 的样式写法，checked=对勾/indeterminate=减号）。
+- 行级 aria-label 七语新增 `sftpBatch.selectEntry`（"选择 {name}"）；表头复用已有 `sftpBatch.selectAll`。
+- 框选零改动：复选框在 `.file-row` 内部，空白处起框的排除规则天然让路；批量栏/批量操作全部由 `selectedUris` 驱动自动兼容。
+
+**验证**（2026-12-12）：`vue-tsc --noEmit` 通过；全量 vitest 3268 tests 通过（较 issue360 基线 +8 个 `sftpCheckbox` 纯函数用例；`sftpGrid` 断言先改后实现）；`npm run build` 通过。浏览器走查（vite dev + mock.html?render=dom&rw=1，截图确认）：行复选框勾选/取消、双击不触发打开与导航、普通行点击替换选择且复选框同步、表头三态 none→mixed→true→false 全链路、批量栏 2/7 selected 计数、紧凑行高 28px 下复选框 16px 垂直居中。走查中发现并修复：reka-ui v2 Checkbox 事件是 `update:modelValue` 而非 `update:checked`（v1/radix 旧名）——传错名字不报错、变成透传 attr + reka 内部态假勾选，务必用 `:model-value` + `@update:model-value`。
+
+**剩余风险**：真机（DBX.app 内）未验证；复选框按钮嵌在行 `<button>` 内（Vue 渲染函数创建 DOM，不经 HTML 解析器，点击/键盘均已用 .stop 隔离；若未来做 SSR 需改为非按钮元素）。合并落地：与 #361 线合并后 `structure.spec.ts` 白名单为 App.vue 12836、i18n.ts 5044（+14 #361 +7 本批，三条注释保留）。

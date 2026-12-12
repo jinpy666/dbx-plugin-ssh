@@ -642,6 +642,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .file-rows--compact .file-name { gap: 6px; }
 .file-rows--compact .file-name > svg { width: 15px; height: 15px; flex: 0 0 15px; }
 .file-rows--compact .file-name-permissions { display: none; }
+/* issue #360 续作：复选框列（表头三态全选 + 行级）。固定窄轨由
+   sftpCheckTrack（lib/sftpGrid）提供，这里只负责居中；checkbox 本体样式
+   收在 components/ui/checkbox。放开 .file-header/.file-row span 的
+   overflow:hidden，聚焦描边不被裁切。 */
+.file-header .col-check, .file-row .col-check { display: flex; align-items: center; justify-content: center; overflow: visible; }
 /* issue #360 框选（marquee）：选框绝对定位叠在 .file-table 上，坐标由
    useSftpMarquee 相对该容器计算；pointer-events none 不拦行事件。拖动期间
    body 挂 sftp-marquee-active 兜底禁文本选择，列表区光标随十字。 */
