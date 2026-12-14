@@ -22,14 +22,22 @@ export function transferShowsPercent(task: TransferTask): boolean {
   return transferBarValue(task) !== undefined;
 }
 
+/** 传输状态文案 key：running 且处于本地 staging 时展示「缓冲中」（七语已有
+ * `transferStatus.staging`），与真正网络推送的「传输中」区分开（issue #352）。 */
+export function transferStatusKey(task: TransferTask): string {
+  return task.status === "running" && task.phase === "staging" ? "staging" : task.status;
+}
+
 /** staging/compressing 行展示的字节数：本地阶段计数（spool 缓存/压缩输入）；
  * 其余阶段是已推送/已接收计数。 */
 export function transferShownBytes(task: TransferTask): number {
   return task.phase === "staging" || task.phase === "compressing" ? task.staged ?? 0 : task.transferred;
 }
 
-/** 精确字节数 tooltip：化解 5.9GB(十进制) vs 5.49GiB(二进制) 的口径困惑（issue #60）。 */
+/** 精确字节数 tooltip：化解 5.9GB(十进制) vs 5.49GiB(二进制) 的口径困惑（issue #60）。
+ * 不定态阶段（staging/compressing 等）不再展示会归零重跑的本地计数，仅显示总字节数。 */
 export function transferBytesTitle(task: TransferTask): string | undefined {
   if (!(task.size > 0)) return undefined;
+  if (!transferShowsPercent(task)) return `${task.size.toLocaleString()} bytes`;
   return `${transferShownBytes(task).toLocaleString()} / ${task.size.toLocaleString()} bytes`;
 }

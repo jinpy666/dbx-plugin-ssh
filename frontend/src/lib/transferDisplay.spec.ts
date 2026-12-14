@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transferBarValue, transferBytesTitle, transferPercent, transferShowsPercent, transferShownBytes } from "./transferDisplay";
+import { transferBarValue, transferBytesTitle, transferPercent, transferShowsPercent, transferShownBytes, transferStatusKey } from "./transferDisplay";
 import type { TransferTask } from "./transferQueue";
 
 function task(overrides: Partial<TransferTask>): TransferTask {
@@ -76,9 +76,22 @@ describe("transferShownBytes", () => {
   });
 });
 
+describe("transferStatusKey", () => {
+  it("maps running staging tasks to the staging status label", () => {
+    expect(transferStatusKey(task({ status: "running", phase: "staging" }))).toBe("staging");
+  });
+
+  it("keeps the raw status for network phases and terminal states", () => {
+    expect(transferStatusKey(task({ status: "running", phase: "uploading" }))).toBe("running");
+    expect(transferStatusKey(task({ status: "queued", phase: "staging" }))).toBe("queued");
+    expect(transferStatusKey(task({ status: "completed", phase: "staging" }))).toBe("completed");
+  });
+});
+
 describe("transferBytesTitle", () => {
   it("formats exact byte counts for the tooltip", () => {
     expect(transferBytesTitle(task({ size: 2048, transferred: 1024 }))).toBe("1,024 / 2,048 bytes");
+    expect(transferBytesTitle(task({ size: 2048, staged: 1024, phase: "staging" }))).toBe("2,048 bytes");
     expect(transferBytesTitle(task({ size: 0 }))).toBeUndefined();
   });
 });

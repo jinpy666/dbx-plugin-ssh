@@ -28,6 +28,30 @@ impl SshRuntime {
             ));
         }
         let remote_path = normalize_remote_path(&remote_path)?;
+        // 前置校验远端目标父目录存在性（issue #352）：普通 SFTP 车道在建 spool
+        // 之前先 STAT 父目录，若目录不存在（如终端拖拽落点 OSC 7 cwd 已失效）
+        // 或目标父路径不是目录，立即失败，避免本地白跑完整个 staging/压缩后才在
+        // finish 报 `No such file`。sudo 车道暂存落在登录用户 home，latin-1 车道
+        // 走裸字节路径，均不在此拦截。
+        if !sudo_lane && encoding != NameEncoding::Latin1 {
+            if let Some(parent) = upload_parent_dir(&remote_path) {
+                let sftp = self.sftp(&session_id).await?;
+                let metadata = sftp.lock().await.metadata(parent.to_string()).await;
+                match metadata {
+                    Ok(attrs) if !attrs.is_dir() => {
+                        return Err(format!(
+                            "Remote upload directory is not a directory: {parent}"
+                        ));
+                    }
+                    Err(russh_sftp::client::error::Error::Status(status))
+                        if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
+                    {
+                        return Err(format!("Remote upload directory does not exist: {parent}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
         // 压缩通道决策（M33，W6 单入口）：偏好/阈值/黑名单 + 远端 gunzip
         // 探测一次，决策结果随任务存续，finish 推送前消费。latin-1 车道
         // 强制 None（远端 gunzip 的 shell 路径不做 latin-1 字节）；sudo 车道
@@ -453,5 +477,28 @@ impl SshRuntime {
                 json!({ "taskId": task_id, "offset": offset, "length": chunk.len(), "nextOffset": upload.received }),
             )
             .map_err(plugin_error)
+    }
+}
+
+/// 从规范化后的远端上传目标路径提取父目录（`"/a/b/c"` → `Some("/a/b")`，
+/// `"/c"` → `Some("/")`，无 `/` 的裸文件名返回 `None`）。
+pub(super) fn upload_parent_dir(remote_path: &str) -> Option<&str> {
+    let (parent, _) = remote_path.rsplit_once('/')?;
+    if parent.is_empty() {
+        Some("/")
+    } else {
+        Some(parent)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upload_parent_dir;
+
+    #[test]
+    fn upload_parent_dir_extracts_parent_or_root() {
+        assert_eq!(upload_parent_dir("/var/log/app.log"), Some("/var/log"));
+        assert_eq!(upload_parent_dir("/app.log"), Some("/"));
+        assert_eq!(upload_parent_dir("app.log"), None);
     }
 }
