@@ -68,4 +68,20 @@ declare module "zmodem.js" {
     crc16(octets: readonly number[]): number[];
     crc32(octets: readonly number[]): number[];
   };
+
+  /** ZDLE encoder/decoder exported by zmodem.js (`src/zdle.js`). */
+  export class ZDLE {
+    constructor(config?: { escape_ctrl_chars?: boolean });
+    encode(octets: number[]): number[];
+  }
+
+  /** Subpacket builder exported by zmodem.js (`src/zsubpacket.js`). */
+  export class Subpacket {
+    static build(
+      octets: number[],
+      frameend: "no_end_no_ack" | "end_no_ack" | "no_end_ack" | "end_ack",
+    ): Subpacket;
+    encode16(zencoder: ZDLE): number[];
+    encode32(zencoder: ZDLE): number[];
+  }
 }

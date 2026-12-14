@@ -36,7 +36,8 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +14：sz/ZMODEM 零保存提示与保存超时兜底文案（每语 2 个 key，issue #361）。
   // +7：issue #360 续作 sftpBatch.selectEntry 七语（每语 1 个 key）。
   "./lib/i18n.ts": 5044,
-  "./mockDbxHost.ts": 2420,
+  // +4：issue #361 分块本机落盘 local/save/{start,chunk,finish,cancel} mock 分支。
+  "./mockDbxHost.ts": 2424,
   "./components/SettingsDialog.vue": 1880,
   "./composables/useCommandSuggestions.ts": 652,
 };

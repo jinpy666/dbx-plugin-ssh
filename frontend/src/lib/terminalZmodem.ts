@@ -18,6 +18,25 @@ export interface ZmodemSentryHandlers {
 }
 
 const ZMODEM_CHUNK_SIZE = 64 * 1024;
+/** 单次喂给 zmodem.js 的上限（16 KiB，issue #361）：低于 V8/JSC 的 apply 栈上限，
+ *  且把 zmodem.js 内部 `_input_buffer` 控在小窗内，避免 4 MiB 合帧引发 O(N²) splice 退化。 */
+export const ZMODEM_CONSUME_CHUNK_BYTES = 16 * 1024;
+
+/** 按 `chunkSize`（默认 16 KiB）切分帧并依次回调；回调返回 `false` 立即中止遍历。 */
+export function forEachZmodemConsumeChunk(
+  data: Uint8Array,
+  visit: (slice: Uint8Array, offset: number) => boolean | void,
+  chunkSize = ZMODEM_CONSUME_CHUNK_BYTES,
+): void {
+  if (data.byteLength <= chunkSize) {
+    if (data.byteLength) visit(data, 0);
+    return;
+  }
+  for (let offset = 0; offset < data.byteLength; offset += chunkSize) {
+    const slice = data.subarray(offset, Math.min(offset + chunkSize, data.byteLength));
+    if (visit(slice, offset) === false) return;
+  }
+}
 
 /**
  * Decision for an incoming ZMODEM detection. The terminal owns the stream for

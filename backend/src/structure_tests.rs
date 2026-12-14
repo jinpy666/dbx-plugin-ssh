@@ -54,7 +54,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
     // +19：ssh/exec 只读确认参数与 ssh/auto-sudo/decide 决策入口。
     // +64：#363 串口连接表单配置校验与暂存接入 connection/test、connect、protocol 与 disconnect。
-    ("main.rs", 3498),
+    // +16：#361 分块本机落盘 local/save/{start,chunk,finish,cancel} 分派臂与注册表字段。
+    ("main.rs", 3514),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),

@@ -570,4 +570,65 @@ describe("zmodem.js ZCRCW block compatibility (lrzsz 0.13.x)", () => {
     }).not.toThrow();
     expect(new TextDecoder().decode(Uint8Array.from(received))).toBe("abcdef");
   });
+
+  // issue #361 复测（11M 日志）：#302 合帧把多包终端输出拼成 >128KiB–4MiB 的段，
+  // zmodem.js 原版的 push.apply / unshift.apply 会超过 V8/JSC 参数栈上限，直接抛
+  // RangeError: Maximum call stack size exceeded。
+  it("consumes >256KiB idle and active-receive bursts without overflowing the call stack (issue #361)", () => {
+    const idleSentry = createZmodemSentry({
+      send: () => {},
+      toTerminal: () => {},
+      onDetect: () => {},
+      onRetract: () => {},
+    });
+    const bigIdle = new Uint8Array(256 * 1024);
+    bigIdle.fill(0x41);
+    expect(() => idleSentry.consume(bigIdle.buffer)).not.toThrow();
+
+    let detection: Detection | undefined;
+    let receivedBytes = 0;
+    const recvSentry = createZmodemSentry({
+      send: () => {},
+      toTerminal: () => {},
+      onDetect: (value) => { detection = value; },
+      onRetract: () => {},
+    });
+    recvSentry.consume(new Uint8Array(hexHeader(0x00)).buffer);
+    const session = detection!.confirm();
+    session.on("offer", (offer) => {
+      void offer.accept({ on_input: (payload) => { receivedBytes += payload.length; } });
+    });
+    void session.start?.();
+
+    const totalBytes = 256 * 1024;
+    const filePayload = [...new TextEncoder().encode("big.log"), 0, ...new TextEncoder().encode(`${totalBytes} 0 0 1 1 ${totalBytes}`)];
+    recvSentry.consume(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...filePayload, ...zcrcw(filePayload)]).buffer);
+
+    // 256 KiB 的单次合并 ZDATA burst（256 个 1 KiB ZCRCG/ZCRCE 子包拼在一次 consume 里）。
+    const zdle = new Zmodem.ZDLE({ escape_ctrl_chars: false });
+    const parts: number[][] = [bin32Header(0x0a, u32le(0))];
+    const block = new Array<number>(1024).fill(0x61); // 'a'
+    for (let i = 0; i < 256; i += 1) {
+      const spkt = Zmodem.Subpacket.build(block, i === 255 ? "end_no_ack" : "no_end_no_ack");
+      parts.push(spkt.encode32(zdle));
+    }
+    parts.push(bin32Header(0x0b, u32le(totalBytes)));
+    const totalWire = parts.reduce((sum, part) => sum + part.length, 0);
+    const burst = new Uint8Array(totalWire);
+    let offset = 0;
+    for (const part of parts) {
+      burst.set(part, offset);
+      offset += part.length;
+    }
+
+    expect(() => recvSentry.consume(burst.buffer)).not.toThrow();
+    expect(receivedBytes).toBe(totalBytes);
+  });
+
+  it("ZDLE-encodes a 64KiB control-byte chunk without overflowing the call stack (issue #361)", () => {
+    const zdle = new Zmodem.ZDLE({ escape_ctrl_chars: true });
+    const allControl = new Array<number>(64 * 1024).fill(0x18);
+    expect(() => zdle.encode(allControl)).not.toThrow();
+    expect(allControl.length).toBe(128 * 1024);
+  });
 });

@@ -4,7 +4,7 @@ import {
   createZmodemDetectionFeeder,
   createZmodemSentry,
   decideZmodemDetection,
-  mergeZmodemChunks,
+  forEachZmodemConsumeChunk,
   receiveZmodemSession,
   sanitizeZmodemFileName,
   sendZmodemFiles,
@@ -13,10 +13,11 @@ import {
 import { sampleTransferSpeed, type TransferSpeedSample } from "../lib/transferSpeed";
 import { standaloneArrayBuffer } from "../lib/standaloneBuffer";
 import { chooseTransferSinkChannel } from "../lib/downloadPrefs";
+import { saveChunksViaSidecar } from "../lib/sidecarLocalSave";
 import { beginAbortQuarantine, quarantineVerdict, type AbortQuarantine } from "../lib/zmodemAbortQuarantine";
 
-/** 落盘尾段的兜底超时（issue #336 加固 + issue #361）：整文件 base64 经桥
- *  上行、fileTransfer 写排空/finish 都可能挂起；接收态会永远停在「接收中」
+/** 落盘尾段的兜底超时（issue #336 加固 + issue #361）：单次或分块保存的
+ *  IPC、fileTransfer 写排空/finish 都可能挂起；接收态会永远停在「接收中」
  *  且全程无反馈。超时按失败收尾（abort + 可见错误 + 状态复位）。 */
 export const ZMODEM_SAVE_TIMEOUT_MS = 60_000;
 
@@ -131,7 +132,9 @@ function resetZmodemSentry() {
 const zmodemDetectionFeeder = createZmodemDetectionFeeder((chunk, isHexFrame) => {
   zmodemHexEchoHold = isHexFrame;
   try {
-    zmodemSentry?.consume(chunk.slice().buffer);
+    forEachZmodemConsumeChunk(chunk, (slice) => {
+      zmodemSentry?.consume(slice.slice().buffer);
+    });
   } finally {
     zmodemHexEchoHold = false;
   }
@@ -332,8 +335,18 @@ function consumeFrameViaZmodem(data: Uint8Array) {
   try {
     if (!zmodemSentry) resetZmodemSentry();
     if (zmodemBusy.value) {
-      // 会话进行中：会话内解析是真正的流式解析，与 burst 边界无关，整帧直喂。
-      zmodemSentry?.consume(data.slice().buffer);
+      // 会话进行中：按 16 KiB 分片流式喂入，防 #302 大合帧触发栈溢出或 O(N²) 退化（issue #361）。
+      forEachZmodemConsumeChunk(data, (slice, offset) => {
+        if (abortQuarantine) {
+          if (quarantineVerdict(abortQuarantine, Date.now(), slice) === "drop") return;
+          abortQuarantine = null;
+        }
+        if (!zmodemBusy.value) {
+          zmodemDetectionFeeder.feed(data.subarray(offset));
+          return false;
+        }
+        zmodemSentry?.consume(slice.slice().buffer);
+      });
       return;
     }
     // 空闲路径经检测定界器喂入（issue #307）：#302 合帧后 ZRQINIT 常与
@@ -526,17 +539,18 @@ async function saveReceivedFileViaSidecar(fileName: string, chunks: Uint8Array[]
   // 冲突策略逐文件生效：ask 撞名逐个询问，取消只跳过该文件（与 trzsz 一致）。
   const conflict = await resolveDownloadConflictFor(receiveTargetDir, fileName);
   if (conflict === undefined) return;
-  // merge + base64 + local/saveFile IPC 是接收收尾的最后一段（issue #361）：
-  // 大文件约 1.3 倍 base64 载荷，挂起即静默卡死——套保存兜底超时。
-  const saved = await withSaveTimeout((async () => {
-    const merged = mergeZmodemChunks(chunks);
-    return window.dbxPlugin.invoke<{ localPath: string; name: string }>("local/saveFile", {
-      name: fileName,
-      dataBase64: window.dbxPlugin.encodeBase64(merged),
-      targetDir: receiveTargetDir || undefined,
-      conflict: conflict === "overwrite" ? "overwrite" : undefined,
-    }, { timeoutMs: ZMODEM_SAVE_TIMEOUT_MS });
-  })());
+  // 小文件走 local/saveFile，>2 MiB 自动切分块 local/save/{start,chunk,finish}
+  // 绕开 8 MiB JSON 帧上限（issue #361），每步套保存兜底超时。
+  const saved = await saveChunksViaSidecar({
+    fileName,
+    chunks,
+    targetDir: receiveTargetDir || undefined,
+    conflict,
+    timeoutMs: ZMODEM_SAVE_TIMEOUT_MS,
+    invoke: (method, params, opts) => window.dbxPlugin.invoke(method, params, opts),
+    encodeBase64: (value) => window.dbxPlugin.encodeBase64(value),
+    wrapCall: withSaveTimeout,
+  });
   receiveLastSavedPath = saved.localPath;
   savedFileCount += 1;
 }

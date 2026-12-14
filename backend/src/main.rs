@@ -18,6 +18,7 @@ mod keys;
 mod local_downloads;
 mod local_editors;
 mod local_fs;
+mod local_save_stream;
 mod local_target;
 mod local_terminal;
 mod lzpack;
@@ -116,6 +117,8 @@ struct Plugin {
     monitors: monitor::MonitorRegistry,
     /// 容器日志流注册表（docker/logs/stream/*），见 src/docker/streams.rs。
     docker_streams: docker::StreamRegistry,
+    /// 分块本机落盘会话表（local/save/*，issue #361），绕开 8MiB JSON 帧上限。
+    local_saves: local_save_stream::LocalSaveRegistry,
 }
 
 impl Plugin {
@@ -150,6 +153,7 @@ impl Plugin {
             tasks: Arc::new(task_provider::TaskProvider::new()),
             monitors: monitor::MonitorRegistry::new(),
             docker_streams: docker::StreamRegistry::new(),
+            local_saves: local_save_stream::LocalSaveRegistry::new(),
         })
     }
 
@@ -2106,6 +2110,18 @@ impl Plugin {
                     conflict,
                 )
             }
+            "local/save/start" => self
+                .local_saves
+                .handle_rpc(method, &params, &plugin_data_dir()),
+            "local/save/chunk" => self
+                .local_saves
+                .handle_rpc(method, &params, &plugin_data_dir()),
+            "local/save/finish" => self
+                .local_saves
+                .handle_rpc(method, &params, &plugin_data_dir()),
+            "local/save/cancel" => self
+                .local_saves
+                .handle_rpc(method, &params, &plugin_data_dir()),
             // 插件级 UI 偏好（下载目录、「每次询问」等）：工作台 iframe 是
             // sandbox="allow-scripts"（opaque origin），localStorage 不可用，
             // sidecar 的 preferences.json 是唯一持久存储。固定键白名单。

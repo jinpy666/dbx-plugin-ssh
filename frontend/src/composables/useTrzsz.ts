@@ -15,6 +15,7 @@ import {
 import { sampleTransferSpeed, type TransferSpeedSample } from "../lib/transferSpeed";
 import { standaloneArrayBuffer } from "../lib/standaloneBuffer";
 import { chooseTransferSinkChannel } from "../lib/downloadPrefs";
+import { saveChunksViaSidecar } from "../lib/sidecarLocalSave";
 
 /** trzsz (trz / tsz)：官方 trzsz.js TrzszFilter 常驻下行流，announce 自动接管。
  * 传输的协议协商/收发全在 filter 内，插件只负责：选文件（浏览器 File API）、
@@ -311,17 +312,13 @@ async function saveTrzszDownloadedFiles(files: readonly TrzszDownloadFile[]) {
     // 冲突策略逐文件生效：ask 撞名逐个询问，取消只跳过该文件。
     const conflict = await resolveDownloadConflictFor(dir || "", file.fileName);
     if (conflict === undefined) continue;
-    const merged = new Uint8Array(file.byteLength);
-    let offset = 0;
-    for (const chunk of file.chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
-    }
-    lastSaved = await window.dbxPlugin.invoke<{ localPath: string; name: string }>("local/saveFile", {
-      name: file.fileName,
-      dataBase64: window.dbxPlugin.encodeBase64(merged),
+    lastSaved = await saveChunksViaSidecar({
+      fileName: file.fileName,
+      chunks: file.chunks,
       targetDir: dir,
-      conflict: conflict === "overwrite" ? "overwrite" : undefined,
+      conflict,
+      invoke: (method, params, opts) => window.dbxPlugin.invoke(method, params, opts),
+      encodeBase64: (value) => window.dbxPlugin.encodeBase64(value),
     });
   }
   if (lastSaved) {
