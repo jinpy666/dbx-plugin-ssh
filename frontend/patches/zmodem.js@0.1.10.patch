@@ -1,8 +1,105 @@
+diff --git a/src/text.js b/src/text.js
+index d267817107a73a5eb53cf6b6b4a496917904a562..68d40fef55bac96eaf37f8dfc38406317723eb87 100644
+--- a/src/text.js
++++ b/src/text.js
+@@ -14,7 +14,11 @@ class _my_TextEncoder {
+ 
+ class _my_TextDecoder {
+     decode(bytes) {
+-        return decodeURIComponent( escape( String.fromCharCode.apply(String, bytes) ) );
++        var str = "";
++        for (var i = 0; i < bytes.length; i += 8192) {
++            str += String.fromCharCode.apply(String, bytes.slice(i, i + 8192));
++        }
++        return decodeURIComponent( escape( str ) );
+     }
+ }
+ 
+diff --git a/src/zdle.js b/src/zdle.js
+index 989222eb4c0ea7e1151f3a1b968b5d37a6c5e18a..c24c9e92ea4d154c9863142920492930adcbaba8 100644
+--- a/src/zdle.js
++++ b/src/zdle.js
+@@ -126,8 +126,8 @@ Zmodem.ZDLE = class ZmodemZDLE {
+ 
+         this._lastcode = last_code;
+ 
+-        octets.splice(0);
+-        octets.push.apply(octets, new Uint8Array( arrbuf, 0, arrbuf_i ));
++        octets.length = arrbuf_i;
++        for (var i = 0; i < arrbuf_i; i++) octets[i] = arrbuf_uint8[i];
+ 
+         return octets;
+     }
+diff --git a/src/zheader.js b/src/zheader.js
+index 56c22fc259e666632cf50fc5f4718f3fa9810c3a..f510a5405486dce582e5a349f107564dd556c7a7 100644
+--- a/src/zheader.js
++++ b/src/zheader.js
+@@ -73,7 +73,8 @@ Zmodem.Header = class ZmodemHeader {
+                 break TRIM_LOOP;
+             }
+             else {
+-                garbage.push.apply( garbage, ibuffer.splice(0, first_ZPAD) );
++                var skipped = ibuffer.splice(0, first_ZPAD);
++                for (var s = 0; s < skipped.length; s++) garbage.push(skipped[s]);
+ 
+                 //buffer has only an asterisk … gotta see about more
+                 if (ibuffer.length < 2) {
+@@ -118,7 +119,8 @@ Zmodem.Header = class ZmodemHeader {
+         }
+ 
+         if (discard_all) {
+-            garbage.push.apply( garbage, ibuffer.splice(0) );
++            var rest = ibuffer.splice(0);
++            for (var r = 0; r < rest.length; r++) garbage.push(rest[r]);
+         }
+ 
+         //For now we’ll throw away the parser.
+diff --git a/src/zsentry.js b/src/zsentry.js
+index 470769a619f5c51066e6e5df4a62b81681657f30..4cb08dbd7fa5baeb0e3fe843327a9958448afdaf 100644
+--- a/src/zsentry.js
++++ b/src/zsentry.js
+@@ -360,7 +360,8 @@ Zmodem.Sentry = class ZmodemSentry {
+     _parse(array_like) {
+         var cache = this._cache;
+ 
+-        cache.push.apply( cache, array_like );
++        // Avoid push.apply() which overflows V8/JSC call stack on >64KiB–128KiB bursts.
++        for (let i = 0; i < array_like.length; i++) cache.push(array_like[i]);
+ 
+         while (true) {
+             let common_hex_at = Zmodem.ZMLIB.find_subarray( cache, COMMON_ZM_HEX_START );
 diff --git a/src/zsession.js b/src/zsession.js
-index 5f0b8f9d8afa6fba0acd6dd0477afa186f7aad9a..f1f03ea011dd71e2a8b59b70d774ada4cb2d6810 100644
+index 5f0b8f9d8afa6fba0acd6dd0477afa186f7aad9a..be94dfcbece8dd19b5a9ac594b5134f8bef8796d 100644
 --- a/src/zsession.js
 +++ b/src/zsession.js
-@@ -656,7 +656,12 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
+@@ -276,9 +276,13 @@ Zmodem.Session = class ZmodemSession extends _Eventer {
+ 
+         if (garbage.length) {
+             if (this._Happen("garbage", garbage) === 0) {
++                var garbage_str = "";
++                for (var g = 0; g < garbage.length; g += 8192) {
++                    garbage_str += String.fromCharCode.apply(String, garbage.slice(g, g + 8192));
++                }
+                 console.debug(
+                     "Garbage: ",
+-                    String.fromCharCode.apply(String, garbage),
++                    garbage_str,
+                     garbage
+                 );
+             }
+@@ -380,7 +384,10 @@ Zmodem.Session = class ZmodemSession extends _Eventer {
+         //It’s possible that “input” is empty at this point.
+         //It doesn’t seem to hurt anything to keep processing, though.
+ 
+-        this._input_buffer.push.apply( this._input_buffer, input );
++        // Avoid push.apply() which overflows V8/JSC call stack on merged bursts.
++        for (var i = 0; i < input.length; i++) {
++            this._input_buffer.push(input[i]);
++        }
+     }
+ 
+     /**
+@@ -656,7 +663,12 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
          throw "unimplemented";
          */
  
@@ -16,7 +113,7 @@ index 5f0b8f9d8afa6fba0acd6dd0477afa186f7aad9a..f1f03ea011dd71e2a8b59b70d774ada4
              this._send_header( "ZACK", Zmodem.ENCODELIB.pack_u32_le(this._file_offset) );
          }
      }
-@@ -740,34 +745,42 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
+@@ -740,34 +752,42 @@ Zmodem.Session.Receive = class ZmodemReceiveSession extends Zmodem.Session {
          var ret = new Promise( function(resolve_accept) {
              var last_ZDATA;
  
@@ -80,3 +177,30 @@ index 5f0b8f9d8afa6fba0acd6dd0477afa186f7aad9a..f1f03ea011dd71e2a8b59b70d774ada4
              };
          } );
  
+@@ -1471,7 +1491,9 @@ Zmodem.Session.Send = class ZmodemSendSession extends Zmodem.Session {
+ 
+         var data_bytes = this._build_subpacket_bytes(data_arr, frameend);
+ 
+-        bytes_hdr[0].push.apply( bytes_hdr[0], data_bytes );
++        for (var i = 0; i < data_bytes.length; i++) {
++            bytes_hdr[0].push(data_bytes[i]);
++        }
+ 
+         if (Zmodem.DEBUG) {
+             this._log_header( "SENDING HEADER", bytes_hdr[1] );
+diff --git a/src/zsubpacket.js b/src/zsubpacket.js
+index f77a527a0388c621edca18587f5ff2cafb8f76d7..b2eb3fab9def44d0f132b9f7ae40a4b282669b02 100644
+--- a/src/zsubpacket.js
++++ b/src/zsubpacket.js
+@@ -184,7 +184,10 @@ Zmodem.Subpacket = class ZmodemSubpacket {
+             //got payload but no CRC yet .. should be rare!
+ 
+             //We have to put the ZDLE-encoded payload back before returning.
+-            bytes_arr.unshift.apply(bytes_arr, zdle_encoded_payload);
++            //Avoid unshift.apply() which overflows the JS call stack on large payloads.
++            var restored = zdle_encoded_payload.concat(bytes_arr);
++            bytes_arr.length = 0;
++            for (var r = 0; r < restored.length; r++) bytes_arr.push(restored[r]);
+ 
+             return;
+         }

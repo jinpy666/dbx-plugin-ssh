@@ -774,6 +774,50 @@ def main() -> None:
             if result.get("broadcast") is not True:
                 raise AssertionError(f"want broadcast=true: {json.dumps(result)[:160]}")
 
+        def case_local_save_stream():
+            # #361 分块本机落盘：创建 .part → 顺序追加分块 → finish 原子提交 + cancel 清理。
+            save_dir = tempfile.mkdtemp(prefix="dbx-ssh-smoke-localsave-")
+            try:
+                started = req("local/save/start", {
+                    "name": "chunked-smoke.log",
+                    "targetDir": save_dir,
+                })
+                save_id = started.get("saveId")
+                if not save_id:
+                    raise AssertionError(f"missing saveId: {started!r}")
+                p1 = b"alpha-" * 1024
+                p2 = b"omega-" * 1024
+                c1 = req("local/save/chunk", {
+                    "saveId": save_id,
+                    "offset": 0,
+                    "dataBase64": base64.b64encode(p1).decode("ascii"),
+                })
+                if c1.get("nextOffset") != len(p1):
+                    raise AssertionError(f"unexpected nextOffset after chunk 1: {c1!r}")
+                c2 = req("local/save/chunk", {
+                    "saveId": save_id,
+                    "offset": len(p1),
+                    "dataBase64": base64.b64encode(p2).decode("ascii"),
+                })
+                if c2.get("nextOffset") != len(p1) + len(p2):
+                    raise AssertionError(f"unexpected nextOffset after chunk 2: {c2!r}")
+                done = req("local/save/finish", {"saveId": save_id})
+                local_path = done.get("localPath")
+                if not local_path or not os.path.isfile(local_path):
+                    raise AssertionError(f"finished file missing: {done!r}")
+                with open(local_path, "rb") as fh:
+                    if fh.read() != p1 + p2:
+                        raise AssertionError("chunked saved content mismatch")
+                # cancel 必须清理未提交的 .part 暂存件。
+                aborted = req("local/save/start", {"name": "aborted.log", "targetDir": save_dir})
+                req("local/save/cancel", {"saveId": aborted["saveId"]})
+                leftovers = [n for n in os.listdir(save_dir) if n.endswith(".part")]
+                if leftovers:
+                    raise AssertionError(f"cancelled save left .part files: {leftovers!r}")
+                print(f"    chunked local save verified ({len(p1) + len(p2)} B)")
+            finally:
+                shutil.rmtree(save_dir, ignore_errors=True)
+
         def case_profiles_save_create():
             result = req("sudo/profiles/save", {
                 "name": "smoke-ops",
@@ -1636,6 +1680,7 @@ def main() -> None:
 
         print("\n--- keys group ---")
         report.run("ssh/batchBar/state broadcast", "ssh/batchBar/state", case_batch_bar_state_broadcast)
+        report.run("local/save chunked stream (#361)", "local/save/start", case_local_save_stream)
         report.run("keys/discover", "keys/discover", case_keys_discover)
         report.run("keys/discover/options", "keys/discover/options", case_keys_discover_options)
         report.run("ssh/knownHosts/list", "ssh/knownHosts/list", case_known_hosts)

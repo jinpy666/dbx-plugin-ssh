@@ -394,3 +394,140 @@ describe("useZmodem save-chain stall (issue #361)", () => {
     expect(composable.zmodemState.value).toBe("idle");
   });
 });
+
+// issue #361 复测（11M 日志）：
+// 1. #302 合帧产生的 >128KiB 单段喂入 consumeFrameViaZmodem 不得触发栈溢出；
+// 2. 大文件（>2MiB，例如 11MiB 日志）走 sidecar 分块落盘（local/save/start →
+//    chunk → finish），单次 JSON 载荷不得触碰 8MiB 帧上限。
+describe("useZmodem large-file receive and chunked sidecar save (issue #361)", () => {
+  afterEach(() => {
+    delete (window as { dbxPlugin?: unknown }).dbxPlugin;
+  });
+
+  it("streams a >2MiB sz file delivered in >256KiB merged bursts via local/save/{start,chunk,finish}", async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const chunksWritten: Uint8Array[] = [];
+    const invoke = vi.fn(async (method: string, params?: unknown) => {
+      const record = (params ?? {}) as Record<string, unknown>;
+      calls.push({ method, params: record });
+      if (method === "local/save/start") return { saveId: "save-361" };
+      if (method === "local/save/chunk") {
+        const b64 = String(record.dataBase64 ?? "");
+        // 每片 JSON base64 必须远低于 8 MiB MAX_JSON_BYTES 上限。
+        expect(b64.length).toBeLessThan(6 * 1024 * 1024);
+        const bin = atob(b64);
+        const raw = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) raw[i] = bin.charCodeAt(i);
+        chunksWritten.push(raw);
+        return { written: raw.length, nextOffset: Number(record.offset ?? 0) + raw.length };
+      }
+      if (method === "local/save/finish") {
+        return { localPath: "/tmp/dl/jeecgboot.log", name: "jeecgboot.log" };
+      }
+      return {};
+    });
+
+    const { composable, sentToRemote, showError, showNotice } = mountZmodem({
+      invoke,
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+    });
+
+    // 3 MiB 合成文件，按每次 384 KiB 合帧大段喂入（模拟 #302 16ms rAF 合帧）。
+    const fileSize = 3 * 1024 * 1024;
+    composable.consumeFrameViaZmodem(new Uint8Array(ZRQINIT_LRZSZ));
+    expect(composable.zmodemState.value).toBe("receiving");
+    const fileMeta = [...bytes("jeecgboot.log"), 0, ...bytes(`${fileSize} 0 0 1 1 ${fileSize}`)];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...fileMeta, ...zcrcw(fileMeta)]));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B09"))).toBe(true));
+
+    const zdle = new Zmodem.ZDLE({ escape_ctrl_chars: false });
+    const subpacketSize = 4096;
+    const subpacketCount = fileSize / subpacketSize;
+    const wireChunks: Uint8Array[] = [new Uint8Array(bin32Header(0x0a, u32le(0)))];
+    for (let i = 0; i < subpacketCount; i += 1) {
+      const payload = new Array<number>(subpacketSize).fill((i & 0x3f) + 0x20);
+      const spkt = Zmodem.Subpacket.build(payload, i === subpacketCount - 1 ? "end_no_ack" : "no_end_no_ack");
+      wireChunks.push(Uint8Array.from(spkt.encode32(zdle)));
+    }
+    wireChunks.push(new Uint8Array(bin32Header(0x0b, u32le(fileSize))));
+    const totalWire = wireChunks.reduce((sum, c) => sum + c.length, 0);
+    const fullWire = new Uint8Array(totalWire);
+    let wireOffset = 0;
+    for (const part of wireChunks) {
+      fullWire.set(part, wireOffset);
+      wireOffset += part.length;
+    }
+
+    // 每次喂入 384 KiB（远超 V8 ~124K apply 栈上限）。
+    const burstSize = 384 * 1024;
+    for (let pos = 0; pos < fullWire.length; pos += burstSize) {
+      composable.consumeFrameViaZmodem(fullWire.subarray(pos, Math.min(pos + burstSize, fullWire.length)));
+    }
+
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B01"))).toBe(true));
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array([0x4f, 0x4f]));
+
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+    expect(showError).not.toHaveBeenCalled();
+    expect(showNotice).toHaveBeenCalledWith("zmodemReceiveComplete", expect.any(Array));
+    expect(calls.some((c) => c.method === "local/saveFile")).toBe(false);
+    expect(calls.filter((c) => c.method === "local/save/start")).toHaveLength(1);
+    expect(calls.filter((c) => c.method === "local/save/chunk").length).toBeGreaterThanOrEqual(2);
+    expect(calls.filter((c) => c.method === "local/save/finish")).toHaveLength(1);
+    const savedTotal = chunksWritten.reduce((sum, c) => sum + c.length, 0);
+    expect(savedTotal).toBe(fileSize);
+  });
+
+  it("cancels the open sidecar chunk save and shows an error when a chunk write fails", async () => {
+    const cancelledIds: string[] = [];
+    const invoke = vi.fn(async (method: string, params?: unknown) => {
+      const record = (params ?? {}) as Record<string, unknown>;
+      if (method === "local/save/start") return { saveId: "save-361-fail" };
+      if (method === "local/save/chunk") throw new Error("ENOSPC");
+      if (method === "local/save/cancel") {
+        cancelledIds.push(String(record.saveId ?? ""));
+        return { cancelled: true };
+      }
+      return {};
+    });
+
+    const { composable, sentToRemote, showError } = mountZmodem({
+      invoke,
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+    });
+
+    // 2.5 MiB 触发分块保存路径。
+    const fileSize = 2_621_440;
+    composable.consumeFrameViaZmodem(new Uint8Array(ZRQINIT_LRZSZ));
+    const fileMeta = [...bytes("fail.log"), 0, ...bytes(`${fileSize} 0 0 1 1 ${fileSize}`)];
+    composable.consumeFrameViaZmodem(new Uint8Array([...bin32Header(0x04, [0, 0, 0, 1]), ...fileMeta, ...zcrcw(fileMeta)]));
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B09"))).toBe(true));
+
+    const zdle = new Zmodem.ZDLE({ escape_ctrl_chars: false });
+    const subpacketSize = 4096;
+    const subpacketCount = fileSize / subpacketSize;
+    const wireChunks: Uint8Array[] = [new Uint8Array(bin32Header(0x0a, u32le(0)))];
+    for (let i = 0; i < subpacketCount; i += 1) {
+      const payload = new Array<number>(subpacketSize).fill(0x78);
+      const spkt = Zmodem.Subpacket.build(payload, i === subpacketCount - 1 ? "end_no_ack" : "no_end_no_ack");
+      wireChunks.push(Uint8Array.from(spkt.encode32(zdle)));
+    }
+    wireChunks.push(new Uint8Array(bin32Header(0x0b, u32le(fileSize))));
+    const totalWire = wireChunks.reduce((sum, c) => sum + c.length, 0);
+    const fullWire = new Uint8Array(totalWire);
+    let wireOffset = 0;
+    for (const part of wireChunks) {
+      fullWire.set(part, wireOffset);
+      wireOffset += part.length;
+    }
+    composable.consumeFrameViaZmodem(fullWire);
+    await vi.waitFor(() => expect(sentToRemote.some((data) => latin1(data).includes("**\x18B01"))).toBe(true));
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array([0x4f, 0x4f]));
+
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+    expect(cancelledIds).toEqual(["save-361-fail"]);
+    expect(showError).toHaveBeenCalledWith(expect.objectContaining({ message: "zmodemReceiveFailed" }), "sftp");
+  });
+});

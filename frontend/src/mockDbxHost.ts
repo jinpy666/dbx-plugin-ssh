@@ -1344,6 +1344,10 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
       ],
     };
   } else if (method === "local/capabilities") result = { canSaveLocal: false, downloadsDir: "" };
+  else if (method === "local/save/start") result = { saveId: "mock-local-save-1" };
+  else if (method === "local/save/chunk") { const p = (params ?? {}) as { dataBase64?: string; offset?: number }; const written = typeof p.dataBase64 === "string" ? atob(p.dataBase64).length : 0; result = { written, nextOffset: Number(p.offset ?? 0) + written }; }
+  else if (method === "local/save/finish") result = { localPath: "/tmp/mock-download.bin", name: "mock-download.bin" };
+  else if (method === "local/save/cancel") result = { cancelled: true };
   else if (method === "local/editors/list") {
     // 外部编辑器目录（编辑器映射增强）：mock 给一条可用的 VS Code 让
     // 「打开方式」子菜单在无 sidecar 的开发环境也有可见选项。
