@@ -7,6 +7,13 @@ import { reactive, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import { workbenchMessage } from "../lib/i18n";
 import { loadLastConnectParams, persistLastConnectParams } from "../lib/connectLastParams";
+import {
+  DEFAULT_SERIAL_BAUD,
+  SERIAL_BAUD_MAX,
+  SERIAL_BAUD_MIN,
+  SERIAL_BAUD_PRESETS,
+  parseSerialBaudRate,
+} from "../lib/serialBaud";
 import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 
 export interface SerialConnectOptions {
@@ -17,8 +24,6 @@ export interface SerialConnectOptions {
   stopBits: "1" | "2";
   backspaceMode: "del" | "ctrl_h";
 }
-
-const BAUD_PRESETS = [9600, 19200, 38400, 57600, 115200, 230400];
 
 interface Props {
   locale: string;
@@ -32,7 +37,7 @@ const t = (key: string, values: Record<string, string | number> = {}) =>
 
 const form = reactive({
   port: "",
-  baudRate: "115200",
+  baudRate: String(DEFAULT_SERIAL_BAUD),
   dataBits: "8" as SerialConnectOptions["dataBits"],
   parity: "none" as SerialConnectOptions["parity"],
   stopBits: "1" as SerialConnectOptions["stopBits"],
@@ -57,12 +62,14 @@ function persistLastSerialForm() {
 const ports = ref<string[]>([]);
 const portsLoading = ref(false);
 const portError = ref(false);
+const baudError = ref(false);
 
 watch(
   () => props.open,
   (open) => {
     if (!open) return;
     portError.value = false;
+    baudError.value = false;
     portsLoading.value = true;
     window.dbxPlugin
       .invoke<{ ports: string[] }>("serial/ports/list", {})
@@ -80,17 +87,17 @@ watch(
 
 function submit() {
   const port = form.port.trim();
-  if (!port) {
-    portError.value = true;
-    return;
-  }
-  const baud = Number.parseInt(form.baudRate, 10);
+  const baud = parseSerialBaudRate(form.baudRate);
+  portError.value = !port;
+  baudError.value = baud === undefined;
+  if (!port || baud === undefined) return;
+  form.baudRate = String(baud);
   persistLastSerialForm();
   emit("update:open", false);
   emit("connect", {
     portName: port,
-    // 非法输入回退默认 115200；越界值由 sidecar clamp（50..4000000）兜底。
-    baudRate: Number.isInteger(baud) && baud > 0 ? baud : 115200,
+    // 严格校验落在 sidecar 允许的 50..=4000000 整数区间（含 1500000 及任意自定义值）。
+    baudRate: baud,
     dataBits: form.dataBits,
     parity: form.parity,
     stopBits: form.stopBits,
@@ -117,10 +124,11 @@ function submit() {
         </label>
         <label class="settings-field">
           <span>{{ t("serial.baudRate") }}</span>
-          <input v-model="form.baudRate" class="mono" inputmode="numeric" list="serial-baud-options" spellcheck="false" @keydown.enter="submit" />
+          <input v-model="form.baudRate" class="mono" inputmode="numeric" list="serial-baud-options" spellcheck="false" :aria-invalid="baudError" @keydown.enter="submit" @input="baudError = false" />
           <datalist id="serial-baud-options">
-            <option v-for="rate in BAUD_PRESETS" :key="rate" :value="String(rate)" />
+            <option v-for="rate in SERIAL_BAUD_PRESETS" :key="rate" :value="String(rate)" />
           </datalist>
+          <small v-if="baudError" class="serial-field-error">{{ t("serial.baudRateInvalid", { min: SERIAL_BAUD_MIN, max: SERIAL_BAUD_MAX }) }}</small>
         </label>
         <label class="settings-field">
           <span>{{ t("serial.dataBits") }}</span>
@@ -182,5 +190,11 @@ function submit() {
   display: block;
   font-size: 11px;
   line-height: 1.5;
+}
+.serial-field-error {
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--destructive, #dc2626);
 }
 </style>

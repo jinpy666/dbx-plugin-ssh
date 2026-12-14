@@ -1047,12 +1047,71 @@
             {
               "label": "230400",
               "value": "230400"
+            },
+            {
+              "label": "460800",
+              "value": "460800"
+            },
+            {
+              "label": "921600",
+              "value": "921600"
+            },
+            {
+              "label": "1500000",
+              "value": "1500000"
+            },
+            {
+              "label": "2000000",
+              "value": "2000000"
+            },
+            {
+              "label": "Custom",
+              "value": "custom"
             }
           ],
           "visible_when": {
             "field": "protocol",
             "one_of": [
               "serial"
+            ]
+          }
+        },
+        {
+          "key": "serial_baud_custom",
+          "label": "Custom baud rate",
+          "type": "number",
+          "binding": "config",
+          "description": "Custom serial baud rate (50–4000000), e.g. 1500000 or 74880.",
+          "visible_when": {
+            "all_of": [
+              {
+                "field": "protocol",
+                "one_of": [
+                  "serial"
+                ]
+              },
+              {
+                "field": "serial_baud",
+                "one_of": [
+                  "custom"
+                ]
+              }
+            ]
+          },
+          "required_when": {
+            "all_of": [
+              {
+                "field": "protocol",
+                "one_of": [
+                  "serial"
+                ]
+              },
+              {
+                "field": "serial_baud",
+                "one_of": [
+                  "custom"
+                ]
+              }
             ]
           }
         },
@@ -1868,8 +1927,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "Personalizado"
               }
+            },
+            "serial_baud_custom": {
+              "label": "Baudios personalizados",
+              "description": "Velocidad en baudios personalizada (50–4000000), p. ej. 1500000 o 74880."
             },
             "serial_data_bits": {
               "label": "Bits de datos",
@@ -2239,8 +2307,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "Personalizzato"
               }
+            },
+            "serial_baud_custom": {
+              "label": "Baud personalizzato",
+              "description": "Velocità in baud personalizzata (50–4000000), es. 1500000 o 74880."
             },
             "serial_data_bits": {
               "label": "Bit di dati",
@@ -2610,8 +2687,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "カスタム"
               }
+            },
+            "serial_baud_custom": {
+              "label": "カスタムボーレート",
+              "description": "任意のシリアルボーレート（50–4000000）。例: 1500000、74880。"
             },
             "serial_data_bits": {
               "label": "データビット",
@@ -2981,8 +3067,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "Personalizado"
               }
+            },
+            "serial_baud_custom": {
+              "label": "Taxa de bauds personalizada",
+              "description": "Velocidade serial personalizada (50–4000000), ex.: 1500000 ou 74880."
             },
             "serial_data_bits": {
               "label": "Bits de dados",
@@ -3352,8 +3447,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "自定义"
               }
+            },
+            "serial_baud_custom": {
+              "label": "自定义波特率",
+              "description": "手动输入串口波特率（50–4000000），例如 1500000 或 74880。"
             },
             "serial_data_bits": {
               "label": "数据位",
@@ -3723,8 +3827,17 @@
                 "38400": "38400",
                 "57600": "57600",
                 "115200": "115200",
-                "230400": "230400"
+                "230400": "230400",
+                "460800": "460800",
+                "921600": "921600",
+                "1500000": "1500000",
+                "2000000": "2000000",
+                "custom": "自訂"
               }
+            },
+            "serial_baud_custom": {
+              "label": "自訂鮑率",
+              "description": "手動輸入序列埠鮑率（50–4000000），例如 1500000 或 74880。"
             },
             "serial_data_bits": {
               "label": "資料位",
