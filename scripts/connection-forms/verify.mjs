@@ -747,6 +747,31 @@ for (const key of ["rdp_domain", "rdp_resolution", "rdp_certificate_policy", "rd
 }
 // serial_port 不设必填：设备可能尚未插上（后端连接时校验，表单不拦）。
 assert.equal(byKey.serial_port.required, undefined, "serial_port must not be form-required (device may be attached later)");
+// #363：serial_baud 保留 select 以兼容既有连接配置，追加嵌入式常见高速预设
+// （含 1500000）与 custom 选项；选中 custom 时显示并要求填写 serial_baud_custom。
+assert.deepEqual(
+  options("serial_baud"),
+  ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600", "1500000", "2000000", "custom"],
+  "serial_baud options must cover high-speed presets and custom",
+);
+assert.equal(byKey.serial_baud_custom.type, "number", "serial_baud_custom must be a numeric input");
+assert.equal(byKey.serial_baud_custom.binding, "config", "serial_baud_custom must persist in external_config");
+const SERIAL_BAUD_CUSTOM_CONDITION = {
+  all_of: [
+    { field: "protocol", one_of: ["serial"] },
+    { field: "serial_baud", one_of: ["custom"] },
+  ],
+};
+assert.deepEqual(
+  byKey.serial_baud_custom.visible_when,
+  SERIAL_BAUD_CUSTOM_CONDITION,
+  "serial_baud_custom must show only when protocol=serial and serial_baud=custom",
+);
+assert.deepEqual(
+  byKey.serial_baud_custom.required_when,
+  SERIAL_BAUD_CUSTOM_CONDITION,
+  "serial_baud_custom required_when must gate on protocol=serial too so non-serial forms are unaffected",
+);
 assert.deepEqual(options("protocol"), ["ssh", "telnet", "vnc", "serial", "rdp"], "protocol options must list every routed protocol");
 for (const protocol of options("protocol")) {
   const current = state({ protocol });
@@ -759,6 +784,8 @@ for (const protocol of options("protocol")) {
   current.visible("advanced_options", protocol === "ssh");
   current.visible("serial_port", protocol === "serial");
   current.visible("serial_baud", protocol === "serial");
+  current.visible("serial_baud_custom", false);
+  current.required("serial_baud_custom", false);
   current.visible("serial_data_bits", protocol === "serial");
   current.visible("serial_parity", protocol === "serial");
   current.visible("serial_stop_bits", protocol === "serial");
@@ -767,6 +794,17 @@ for (const protocol of options("protocol")) {
   current.visible("rdp_resolution", protocol === "rdp");
   current.visible("rdp_certificate_policy", protocol === "rdp");
   current.visible("rdp_clipboard", protocol === "rdp");
+}
+for (const baud of options("serial_baud")) {
+  const serialState = state({ protocol: "serial", serial_baud: baud });
+  serialState.visible("serial_baud_custom", baud === "custom");
+  serialState.required("serial_baud_custom", baud === "custom");
+}
+// 非 serial 协议即使历史 config 残留 serial_baud="custom"，也不得亮起或必填 serial_baud_custom。
+for (const protocol of TCP_PROTOCOLS) {
+  const leaked = state({ protocol, serial_baud: "custom" });
+  leaked.visible("serial_baud_custom", false);
+  leaked.required("serial_baud_custom", false);
 }
 
 // —— VNC / RDP dedicated connection providers（对标 io.dbx.ssh.local 的独立

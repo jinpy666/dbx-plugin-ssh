@@ -222,6 +222,7 @@ import { choosePromptHintsPlacement, PROMPT_HINTS_FALLBACK_BAR_HEIGHT } from "./
 import { registerWatch } from "./lib/watchEdits";
 import { batchTargetLabel } from "./lib/batchSend";
 import { formatLatency, formatAuthMethodLabel, normalizeConnectionPort, normalizeConnectionText, type KnownAuthMethod } from "./lib/connectionInfo";
+import { DEFAULT_SERIAL_BAUD, parseStoredSerialConfig, resolveSerialBaudRate, type StoredSerialConfig } from "./lib/serialBaud";
 import { readPluginMode, readPluginShell, readSplitConnections, resolveWorkbenchId, stripSplitConnections } from "./lib/pluginContext";
 import { createWorkbenchTitleSync, readListedConnectionName } from "./lib/workbenchTitle";
 import { clampFontSize } from "./lib/terminalZoom";
@@ -1919,7 +1920,7 @@ const connection = computed<ConnectionSummary>(() => {
     note: normalizeConnectionText(field("note")),
     protocol: protocolRaw === "telnet" || protocolRaw === "vnc" || protocolRaw === "serial" || protocolRaw === "rdp" ? protocolRaw : "ssh",
     serialPort: normalizeConnectionText(field("serial_port")),
-    serialBaud: [9600, 19200, 38400, 57600, 115200, 230400].includes(Number(field("serial_baud"))) ? Number(field("serial_baud")) : undefined,
+    serialBaud: resolveSerialBaudRate(field("serial_baud"), field("serial_baud_custom")),
     serialDataBits: field("serial_data_bits") === "7" ? "7" : field("serial_data_bits") === "8" ? "8" : undefined,
     serialParity: field("serial_parity") === "even" || field("serial_parity") === "odd" ? (field("serial_parity") as "even" | "odd") : field("serial_parity") === "none" ? ("none" as const) : undefined,
     serialStopBits: field("serial_stop_bits") === "1" ? "1" : field("serial_stop_bits") === "2" ? "2" : undefined,
@@ -1943,8 +1944,10 @@ const connection = computed<ConnectionSummary>(() => {
 // 话，isRdpConnection 在真实宿主恒为 ssh 形态，SSH 专属入口全部漏出。
 // 连接切换（宿主改推另一连接）即失效，避免把上一连接的协议带给下一个连接。
 const storedConnectionProtocol = ref("");
+const storedSerialConfig = ref<StoredSerialConfig | undefined>(undefined);
 watch(connectionId, () => {
   storedConnectionProtocol.value = "";
+  storedSerialConfig.value = undefined;
 });
 // 连接协议（对标 Tabby profile）：sidecar 暂存的权威协议 > 宿主连接表单的
 // protocol 字段，缺省 ssh。非 SSH 连接由 openSession 路由到各自的会话视图，
@@ -4544,12 +4547,12 @@ const connectCardStatusText = computed(() => {
 // 恢复态标签更晚的凭据重推，以及非 SSH 协议的迟到推送：恢复态 4×250ms、常规
 // 2×250ms。旧 sidecar 对 SSH 仍回空串，最多多等 0.75s，路由结果不变；真未命中
 // 的连接落进既有重试梯子（每次重试都会重新查询，协议一到就路由）。
-async function resolveStoredConnectionProtocol(connectionId: string, bootRestore: boolean): Promise<{ protocol: string; note: string; shell: string; cwd: string; env: Array<{ name: string; value: string }> }> {
+async function resolveStoredConnectionProtocol(connectionId: string, bootRestore: boolean): Promise<{ protocol: string; note: string; shell: string; cwd: string; env: Array<{ name: string; value: string }>; serial?: StoredSerialConfig }> {
   const attempts = bootRestore ? 4 : 2;
   const delayMs = 250;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      const result = await window.dbxPlugin.invoke<{ protocol?: string; note?: string; shell?: string; cwd?: string; env?: Array<{ name?: unknown; value?: unknown }> }>("connection/protocol", { connectionId });
+      const result = await window.dbxPlugin.invoke<{ protocol?: string; note?: string; shell?: string; cwd?: string; env?: Array<{ name?: unknown; value?: unknown }>; serial?: unknown }>("connection/protocol", { connectionId });
       const protocol = typeof result?.protocol === "string" ? result.protocol : "";
       if (protocol) {
         return {
@@ -4565,6 +4568,7 @@ async function resolveStoredConnectionProtocol(connectionId: string, bootRestore
                 .filter((entry): entry is { name: string; value: string } => typeof entry === "object" && entry !== null && typeof (entry as { name?: unknown }).name === "string" && typeof (entry as { value?: unknown }).value === "string")
                 .map((entry) => ({ name: entry.name, value: entry.value }))
             : [],
+          serial: parseStoredSerialConfig(result.serial),
         };
       }
     } catch {
@@ -4658,7 +4662,8 @@ async function openSession(forceNew = false, bootRestore = false, isRetry = fals
       return;
     }
     if (storedProtocol === "serial") {
-      if (!(await startSerialFromConnection())) serialDialogOpen.value = true;
+      storedSerialConfig.value = stored.serial;
+      if (!(await startSerialFromConnection(stored.serial))) serialDialogOpen.value = true;
       return;
     }
     if (storedProtocol === "rdp") {
@@ -5278,16 +5283,17 @@ async function startVncFromConnection(): Promise<boolean> {
 // M32-B：串口连接路由——从连接 config 组装 SerialConnectOptions。设备路径
 // 是唯一硬前提（其余参数有 sidecar 默认值）；startSerialSession 内部吞错并
 // 落 showError，成功与否以 serialSession 挂载为准。
-async function startSerialFromConnection(): Promise<boolean> {
+async function startSerialFromConnection(stored: StoredSerialConfig | undefined = storedSerialConfig.value): Promise<boolean> {
   const conn = connection.value;
-  if (!conn.serialPort) return false;
+  const portName = stored?.portName || conn.serialPort;
+  if (!portName) return false;
   await startSerialSession({
-    portName: conn.serialPort,
-    baudRate: conn.serialBaud ?? 115200,
-    dataBits: conn.serialDataBits ?? "8",
-    parity: conn.serialParity ?? "none",
-    stopBits: conn.serialStopBits ?? "1",
-    backspaceMode: conn.serialBackspace ?? "del",
+    portName,
+    baudRate: stored?.baudRate ?? conn.serialBaud ?? DEFAULT_SERIAL_BAUD,
+    dataBits: stored?.dataBits ?? conn.serialDataBits ?? "8",
+    parity: stored?.parity ?? conn.serialParity ?? "none",
+    stopBits: stored?.stopBits ?? conn.serialStopBits ?? "1",
+    backspaceMode: stored?.backspaceMode ?? conn.serialBackspace ?? "del",
   });
   return serialSession.value !== null;
 }

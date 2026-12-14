@@ -36,6 +36,7 @@ mod progress_throttle;
 mod proxy;
 mod quick_commands;
 mod rdp;
+mod serial_config;
 mod serial_session;
 mod serial_xmodem;
 mod session_recording;
@@ -107,6 +108,8 @@ struct Plugin {
     connection_import: connection_import::ImportStream,
     /// 非 SSH 连接的已存凭据暂存：连、合并、断开时清（non_ssh_credentials）。
     non_ssh_creds: non_ssh_credentials::NonSshCredentials,
+    /// 串口连接表单线路参数暂存（serial_config）：`connection/protocol` 回传给工作台。
+    serial_configs: serial_config::SerialConfigRegistry,
     /// Scheduler Task Provider（io.dbx.ssh.tasks）：task/* RPC 与常驻会话监管。
     tasks: Arc<task_provider::TaskProvider>,
     /// 监控面板常驻采集任务（monitor/* RPC 面）。
@@ -143,6 +146,7 @@ impl Plugin {
             watcher: Arc::new(file_watch::WatchRuntime::new()),
             connection_import: connection_import::ImportStream::default(),
             non_ssh_creds: non_ssh_credentials::NonSshCredentials::new(),
+            serial_configs: serial_config::SerialConfigRegistry::new(),
             tasks: Arc::new(task_provider::TaskProvider::new()),
             monitors: monitor::MonitorRegistry::new(),
             docker_streams: docker::StreamRegistry::new(),
@@ -435,8 +439,16 @@ impl Plugin {
                     }));
                 }
                 let endpoint = RuntimeEndpoint::from_lifecycle_params(&params)?;
-                // 串口无 TCP 语义（M32-B）：可达性只能真开串口校验，测试阶段放行。
+                // 串口无 TCP 语义（M32-B）：可达性只能真开串口校验，测试阶段先校验波特率范围。
                 if endpoint.protocol == "serial" {
+                    let connection = params.get("connection").cloned().unwrap_or(json!({}));
+                    if let Err(error) =
+                        serial_config::SerialConnectionConfig::from_connection_validated(
+                            &connection,
+                        )
+                    {
+                        return Ok(json!({ "success": false, "message": error }));
+                    }
                     return Ok(json!({
                         "success": true,
                         "message": "serial device: reachability is validated when the connection opens",
@@ -493,6 +505,18 @@ impl Plugin {
                 // 密码（binding:"password" → connection.password）暂存进凭据
                 // 注册表，*\/start 合并（表单存了密码 = 自动登录/免密认证的
                 // 用户意图；没存则回落各自的连接弹窗）。
+                if endpoint.protocol == "serial" {
+                    let connection = params.get("connection").cloned().unwrap_or(json!({}));
+                    let serial_cfg =
+                        serial_config::SerialConnectionConfig::from_connection_validated(
+                            &connection,
+                        )?;
+                    self.non_ssh_creds.drop_connection(&endpoint.connection_id);
+                    self.serial_configs
+                        .store(&endpoint.connection_id, serial_cfg);
+                    return Ok(json!({ "success": true }));
+                }
+                self.serial_configs.drop_connection(&endpoint.connection_id);
                 if endpoint.protocol != "ssh" {
                     let connection = params.get("connection").cloned().unwrap_or(json!({}));
                     self.non_ssh_creds.store(
@@ -515,13 +539,13 @@ impl Plugin {
             }
             // webview 路由前查询权威协议：宿主推给 webview 的 connection 上下文
             // 不含 external_config.protocol（只在 lifecycle connection/connect
-            // 推送里），前端据此把 RDP/telnet/vnc 连接路由到各自的 * /start，
+            // 推送里），前端据此把 RDP/telnet/vnc/serial 连接路由到各自的 * /start，
             // 而不是误拨 SSH。本地 Shell 目标（io.dbx.ssh.local）同理：返回
             // protocol="local" 与连接表单的 shell（空 = 默认 Shell 解析链），
             // 前端据此路由到 local/terminal/start 而非 SSH 拨号。SSH 连接（登记
             // 于 SSH 连接注册表）返回 protocol="ssh"：宿主 lifecycle 推送先于
             // webview 创建，首个查询即可命中，调用方不必把重试窗口跑满去等一个
-            // 永远为空的答案。三者都没有 = 宿主尚未推送该连接，返回空串由调用方
+            // 永远为空的答案。都没有 = 宿主尚未推送该连接，返回空串由调用方
             // 短暂重试（推送与 webview 创建存在固有竞态）。
             "connection/protocol" => {
                 let connection_id = params
@@ -530,6 +554,7 @@ impl Plugin {
                     .ok_or("Missing connectionId")?;
                 let mut payload = connection_protocol_payload(
                     self.runtime.block_on(self.ssh.local_target(connection_id)),
+                    self.serial_configs.get(connection_id),
                     self.non_ssh_creds.protocol_of(connection_id),
                     self.ssh.has_connection(connection_id),
                 );
@@ -554,6 +579,7 @@ impl Plugin {
                     .and_then(Value::as_str)
                     .ok_or("Missing connection id")?;
                 self.non_ssh_creds.drop_connection(connection_id);
+                self.serial_configs.drop_connection(connection_id);
                 // 本地 Shell 目标的登记随断开清除；SSH/telnet/vnc 连接 id 不在
                 // local_targets 里，此调用为空操作。
                 self.ssh.drop_local_target(connection_id);
@@ -2732,6 +2758,7 @@ fn operation_id(params: &Value) -> String {
 /// 尚未推送该连接，调用方短重试）。
 fn connection_protocol_payload(
     local_target: Option<crate::local_target::LocalTarget>,
+    serial_config: Option<crate::serial_config::SerialConnectionConfig>,
     stored_protocol: Option<String>,
     ssh_connection: bool,
 ) -> Value {
@@ -2747,6 +2774,12 @@ fn connection_protocol_payload(
                 .collect::<Vec<_>>(),
         }),
         None => {
+            if let Some(serial) = serial_config {
+                return json!({
+                    "protocol": "serial",
+                    "serial": serial.to_json(),
+                });
+            }
             let protocol = match stored_protocol {
                 Some(protocol) => protocol,
                 None if ssh_connection => "ssh".to_string(),
@@ -3072,6 +3105,7 @@ mod tests {
                 cwd: "/tmp/demo".to_string(),
                 env: vec![("EDITOR".to_string(), "/usr/bin/vim".to_string())],
             }),
+            None,
             Some("rdp".to_string()),
             false,
         );
@@ -3094,20 +3128,49 @@ mod tests {
                 env: Vec::new(),
             }),
             None,
+            None,
             false,
         );
         assert_eq!(
             local_default,
             json!({ "protocol": "local", "shell": "", "cwd": "", "env": [] })
         );
-        // 非 SSH 会话连接（telnet/vnc/rdp/serial）与未暂存连接维持原契约。
-        let stored = connection_protocol_payload(None, Some("telnet".to_string()), false);
+        // 串口连接表单暂存（#363）：透传协议与自定义波特率等线路参数。
+        let serial = connection_protocol_payload(
+            None,
+            Some(crate::serial_config::SerialConnectionConfig {
+                port_name: "/dev/ttyUSB0".to_string(),
+                baud_rate: Some(1_500_000),
+                data_bits: Some("8".to_string()),
+                parity: Some("none".to_string()),
+                stop_bits: Some("1".to_string()),
+                backspace_mode: Some("del".to_string()),
+            }),
+            None,
+            false,
+        );
+        assert_eq!(
+            serial,
+            json!({
+                "protocol": "serial",
+                "serial": {
+                    "portName": "/dev/ttyUSB0",
+                    "baudRate": 1_500_000,
+                    "dataBits": "8",
+                    "parity": "none",
+                    "stopBits": "1",
+                    "backspaceMode": "del",
+                },
+            })
+        );
+        // 非 SSH 会话连接（telnet/vnc/rdp）与未暂存连接维持原契约。
+        let stored = connection_protocol_payload(None, None, Some("telnet".to_string()), false);
         assert_eq!(stored, json!({ "protocol": "telnet" }));
-        let unstaged = connection_protocol_payload(None, None, false);
+        let unstaged = connection_protocol_payload(None, None, None, false);
         assert_eq!(unstaged, json!({ "protocol": "" }));
         // 已登记的 SSH 连接：首个查询即拿到 "ssh"，前端不再把重试窗口跑满
         // （原恢复态 10×500ms 的纯等待是每次连接约 4.5s 延迟的来源）。
-        let ssh = connection_protocol_payload(None, None, true);
+        let ssh = connection_protocol_payload(None, None, None, true);
         assert_eq!(ssh, json!({ "protocol": "ssh" }));
         // 本地 Shell 目标仍然优先（同一 id 不会双登记，防御性保持）。
         let local_beats_ssh = connection_protocol_payload(
@@ -3118,6 +3181,7 @@ mod tests {
                 cwd: String::new(),
                 env: Vec::new(),
             }),
+            None,
             None,
             true,
         );

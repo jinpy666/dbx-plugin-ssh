@@ -47,12 +47,14 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +15：#108 disable_auto_input 连接字段（结构体/默认/解析/清单对账表）；
     // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
     // +51：allow_read_only_sudo 字段/解析/清单对账/默认关闭用例。
-    ("model.rs", 3626),
+    // +13：#363 serial_baud_custom 字段清单对账 + serial 免 TCP host/port 强校验。
+    ("model.rs", 3639),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
     // +19：ssh/exec 只读确认参数与 ssh/auto-sudo/decide 决策入口。
-    ("main.rs", 3434),
+    // +64：#363 串口连接表单配置校验与暂存接入 connection/test、connect、protocol 与 disconnect。
+    ("main.rs", 3498),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),

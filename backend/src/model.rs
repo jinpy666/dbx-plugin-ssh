@@ -125,6 +125,21 @@ impl RuntimeEndpoint {
             .and_then(Value::as_object)
             .ok_or("Missing connection payload")?;
         let connection_id = string_field(connection, "id")?;
+        let protocol = optional_string(
+            connection.get("external_config").and_then(Value::as_object),
+            "protocol",
+        );
+        // 串口为本机设备，无 TCP 语义（连接表单对 serial 隐藏 host/port），跳过 TCP 端点强校验。
+        if protocol == "serial" {
+            return Ok(Self {
+                connection_id,
+                protocol,
+                host: String::new(),
+                port: 0,
+                runtime_host: String::new(),
+                runtime_port: 0,
+            });
+        }
         let host = validate_host_field(string_field(connection, "host")?)?;
         let port = connection
             .get("port")
@@ -140,16 +155,12 @@ impl RuntimeEndpoint {
             .and_then(|value| u16::try_from(value).ok())
             .filter(|value| *value > 0)
             .unwrap_or(port);
-        let protocol = optional_string(
-            connection.get("external_config").and_then(Value::as_object),
-            "protocol",
-        );
         Ok(Self {
             connection_id,
             protocol: match protocol.as_str() {
-                // M32-B：serial/rdp 连接记录与 telnet/vnc 同走非 SSH 生命周期
+                // M32-B：rdp 连接记录与 telnet/vnc 同走非 SSH 生命周期
                 // （test 探测 / connect 直通），不进 SSH 凭据解析。
-                "telnet" | "vnc" | "serial" | "rdp" => protocol,
+                "telnet" | "vnc" | "rdp" => protocol,
                 _ => "ssh".to_string(),
             },
             host: host.clone(),
@@ -1382,6 +1393,7 @@ mod tests {
             // 解析面只消费 external_config.protocol，其余字段由前端路由读取）。
             "serial_port",
             "serial_baud",
+            "serial_baud_custom",
             "serial_data_bits",
             "serial_parity",
             "serial_stop_bits",
@@ -3308,6 +3320,7 @@ mod manifest_contract_tests {
             // StoredConnection 凭据解析），但同为 external_config 键面。
             "serial_port",
             "serial_baud",
+            "serial_baud_custom",
             "serial_data_bits",
             "serial_parity",
             "serial_stop_bits",
