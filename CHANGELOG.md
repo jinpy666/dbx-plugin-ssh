@@ -4,6 +4,22 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.22-beta.1] — 2026-12-14
+
+预发布：串口协议新增常见嵌入式高速波特率预设（含 1500000）与任意自定义波特率输入，并打通连接表单串口线路参数到工作台的端到端透传。
+
+Pre-release: adds common embedded high-speed baud rate presets (including 1500000) and custom baud rate entry for serial connections, and wires saved serial form parameters end to end into the workbench.
+
+### 新功能与增强
+
+- **串口高速预设与自定义波特率（#363）**：连接表单 `serial_baud` 保留既有下拉以 100% 兼容存量配置，补充 `460800` / `921600` / `1500000` / `2000000` 高速预设并新增「自定义」选项；选中自定义时展示条件必填数字框 `serial_baud_custom`（50–4000000 整数，七语同步）。工作台串口连接弹窗同步扩充高速预设并补齐 50–4000000 整数校验与错误提示。
+  **High-speed presets and custom serial baud rates (#363).** The connection form keeps `serial_baud` as a select for full backwards compatibility, adds `460800` / `921600` / `1500000` / `2000000` high-speed presets plus a "Custom" choice, and reveals a conditionally required numeric `serial_baud_custom` field (50–4000000 integer, localized in all seven languages). The workbench serial connect dialog mirrors the expanded presets and validates integer rates within 50–4000000 before connecting.
+
+### 修复
+
+- **串口连接表单线路参数透传与校验（#363）**：移除工作台对 `serial_baud` 的 6 值硬编码白名单；sidecar 对 `protocol = serial` 跳过 TCP `host`/`port` 强校验并在 `connection/test` 与 `connection/connect` 校验波特率区间（越界明确报错而非静默回落 115200），同时暂存串口线路参数经 `connection/protocol` 回传工作台，确保已保存串口连接与重连均按表单参数直启。
+  **End-to-end serial form config passthrough and validation (#363).** Removes the workbench's six-value `serial_baud` allowlist. The sidecar now skips TCP `host`/`port` validation for `protocol = serial`, validates configured baud rates during `connection/test` and `connection/connect` (failing loudly instead of silently falling back to 115200), and stages serial line settings for `connection/protocol` so saved connections and reconnects honor the form values.
+
 ## [0.7.21] — 2026-12-12
 
 正式版，汇总 beta.1～beta.2：修复 sz/ZMODEM 下载失败后的终端刷屏与零反馈、SFTP 粘贴上传导致宿主重启；新增 SFTP 框选与行复选框多选、全选反选、紧凑行高，以及监控分组中同名主机的身份区分。
