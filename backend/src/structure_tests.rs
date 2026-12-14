@@ -85,7 +85,6 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),
     ("sudo_fs.rs", 853),
-    ("metrics_gpu.rs", 836),
     ("agent_terminal.rs", 834),
     ("transfer_compress.rs", 832),
     ("alert_triage.rs", 801),

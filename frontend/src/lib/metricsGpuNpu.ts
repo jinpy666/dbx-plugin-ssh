@@ -17,6 +17,8 @@ export interface GpuInfoView {
   /** 稳定设备标识（MIG 场景下也唯一），进程按它归属到卡。 */
   uuid: string;
   name: string;
+  /** 厂商代码（`nvidia` 或国产厂商）；旧 sidecar 缺省。 */
+  vendor?: string | null;
   driver: string | null;
   /** 摄氏度。 */
   temperature: number | null;
@@ -34,6 +36,9 @@ export interface GpuInfoView {
   fan: number | null;
   /** 性能状态，如 `P0`（满载）/ `P8`（空闲）。 */
   pstate: string | null;
+  /** 该厂商的进程列表是否被采集：`false` 时 `processes` 恒为空，空态文案
+   * 必须说「未采集」而不是「暂无进程」；旧 sidecar 缺省（undefined）按已采集处理。 */
+  processesTracked?: boolean;
   processes: GpuProcessView[];
 }
 
@@ -79,10 +84,34 @@ export interface NpuOverviewView {
   devices: NpuDeviceView[];
 }
 
-/** used/total 的百分比（0-100 夹紧）；total 缺失或非正时为 null（不画条）。 */
+/** used/total 的百分比（0-100 夹紧）；used 或 total 缺失（或 total 非正）时返回 null（不画 0% 误导条）。 */
 export function memoryPercent(used?: number | null, total?: number | null): number | null {
-  if (!total || total <= 0) return null;
-  return Math.min(100, Math.max(0, ((used ?? 0) / total) * 100));
+  if (used == null || !total || total <= 0) return null;
+  return Math.min(100, Math.max(0, (used / total) * 100));
+}
+
+/** 国产 GPU 厂商代码 → i18n 键；NVIDIA 与未知代码返回 null（不显示徽章）。 */
+export function vendorKey(vendor?: string | null): string | null {
+  switch ((vendor ?? "").toLowerCase()) {
+    case "mthreads":
+    case "hygon":
+    case "cambricon":
+    case "metax":
+    case "iluvatar":
+    case "biren":
+    case "enflame":
+    case "jingjia":
+    case "glenfly":
+      return `metricsGpu.vendor${(vendor ?? "").toLowerCase().replace(/^./, (c) => c.toUpperCase())}`;
+    default:
+      return null;
+  }
+}
+
+/** 进程区空态文案判定：只有显式 `processesTracked === false` 才算「未采集」；
+ * 旧 sidecar 缺省或 `true` 一律维持「暂无进程」（optional 降级）。 */
+export function processesUncollected(card: Pick<GpuInfoView, "processesTracked">): boolean {
+  return card.processesTracked === false;
 }
 
 /** 监控区可见性：任一 accelerator section 键存在才渲染（旧 sidecar 整区隐藏）。 */

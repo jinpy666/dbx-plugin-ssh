@@ -6,6 +6,8 @@ import { Progress } from "./ui/progress";
 import {
   acceleratorSectionsPresent,
   memoryPercent,
+  processesUncollected,
+  vendorKey,
   type GpuInfoView,
   type GpuOverviewView,
   type NpuDeviceView,
@@ -38,6 +40,12 @@ function memShare(used: number | null | undefined, total: number | null | undefi
 
 function gpuTitle(card: GpuInfoView) {
   return card.name || `GPU ${card.index}`;
+}
+
+/** 国产厂商徽章文案；NVIDIA/旧 sidecar 无 vendor 时不显示。 */
+function vendorLabel(card: GpuInfoView) {
+  const key = vendorKey(card.vendor);
+  return key ? t(key) : null;
 }
 
 /** 数值占位：null 显示 "–"（N/A / [Not Supported] 字段的弱网降级形态）。 */
@@ -80,6 +88,7 @@ function deviceKeyTitle(device: NpuDeviceView) {
         <article v-for="card in gpuCards" :key="card.uuid || card.index" class="gpu-npu-card">
           <header class="gpu-npu-card-head">
             <strong class="gpu-npu-card-name" :title="gpuTitle(card)">{{ gpuTitle(card) }}</strong>
+            <span v-if="vendorLabel(card)" class="mono gpu-npu-vendor">{{ vendorLabel(card) }}</span>
             <span v-if="card.pstate" class="mono gpu-npu-badge">{{ card.pstate }}</span>
           </header>
           <div class="gpu-npu-stats">
@@ -90,8 +99,9 @@ function deviceKeyTitle(device: NpuDeviceView) {
           </div>
           <div v-if="card.totalMem" class="disk-row">
             <span class="mono">{{ t("metricsGpu.memory") }}</span>
-            <Progress :value="memShare(card.usedMem, card.totalMem)" :tone="memShare(card.usedMem, card.totalMem) >= 85 ? 'danger' : 'info'" />
-            <span class="numeric" :title="`${formatBytes(card.usedMem ?? 0)} / ${formatBytes(card.totalMem)} · ${Math.round(memShare(card.usedMem, card.totalMem))}%`">{{ formatBytes(card.usedMem ?? 0) }} / {{ formatBytes(card.totalMem) }} · {{ Math.round(memShare(card.usedMem, card.totalMem)) }}%</span>
+            <Progress v-if="card.usedMem != null" :value="memShare(card.usedMem, card.totalMem)" :tone="memShare(card.usedMem, card.totalMem) >= 85 ? 'danger' : 'info'" />
+            <span v-if="card.usedMem != null" class="numeric" :title="`${formatBytes(card.usedMem)} / ${formatBytes(card.totalMem)} · ${Math.round(memShare(card.usedMem, card.totalMem))}%`">{{ formatBytes(card.usedMem) }} / {{ formatBytes(card.totalMem) }} · {{ Math.round(memShare(card.usedMem, card.totalMem)) }}%</span>
+            <span v-else class="numeric" :title="`– / ${formatBytes(card.totalMem)}`">– / {{ formatBytes(card.totalMem) }}</span>
           </div>
           <div v-if="card.processes.length" class="gpu-npu-processes">
             <div v-for="proc in card.processes" :key="`${card.uuid}-${proc.pid}-${proc.mem ?? 0}`" class="gpu-npu-process-row">
@@ -100,7 +110,7 @@ function deviceKeyTitle(device: NpuDeviceView) {
               <span class="numeric">{{ proc.mem != null ? formatBytes(proc.mem) : "–" }}</span>
             </div>
           </div>
-          <p v-else class="metrics-hint muted">{{ t("metricsGpu.noProcesses") }}</p>
+          <p v-else class="metrics-hint muted">{{ t(processesUncollected(card) ? "metricsGpu.processesNotCollected" : "metricsGpu.noProcesses") }}</p>
           <small v-if="card.driver" class="muted gpu-npu-driver" :title="`${t('metricsGpu.driver')} ${card.driver}`">{{ card.driver }}</small>
         </article>
       </div>
@@ -147,6 +157,7 @@ function deviceKeyTitle(device: NpuDeviceView) {
 .gpu-npu-card-head { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; }
 .gpu-npu-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .gpu-npu-badge { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; color: var(--muted-foreground); font-size: 10px; }
+.gpu-npu-vendor { flex: 0 0 auto; border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent); border-radius: 6px; padding: 1px 6px; color: var(--primary); font-size: 10px; }
 .gpu-npu-badge-warn { color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 50%, transparent); }
 .gpu-npu-stats { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted-foreground); font-size: 10px; }
 .gpu-npu-stat b { margin-right: 4px; color: var(--foreground); font-size: 11px; font-variant-numeric: tabular-nums; }

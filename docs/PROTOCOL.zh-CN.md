@@ -662,7 +662,7 @@ ls -laH [--time-style=+%s] -- '<dir>' && { [timeout 10] sh -c '<常量探测脚�
 
 ## 服务器指标
 
-`ssh/metrics` 以单条 POSIX 只读命令采集：`/proc` 读取器、两次 `/proc/stat` 采样算 CPU 利用率，并按核心序号返回可选 `cpu.corePercents` 数组（Linux；无逐核数据时字段缺省）、`df -kP` 采集挂载、`df -iP` 采集 inode 使用率，另附网络与进程扩展——Linux 的 CPU 与网络计数共用同一段 1s 采样窗口（网络读 `/proc/net/dev`，macOS/BSD 回退 `netstat -ibn`），差分出每接口速率；`ps` 分别按 CPU 与内存排序取前 8 进程。GPU/NPU 只读探测与基础统计并行执行，各自上限 3s，失败按不可用降级，不阻塞或拖垮基础指标。
+`ssh/metrics` 以单条 POSIX 只读命令采集：`/proc` 读取器、两次 `/proc/stat` 采样算 CPU 利用率，并按核心序号返回可选 `cpu.corePercents` 数组（Linux；无逐核数据时字段缺省）、`df -kP` 采集挂载、`df -iP` 采集 inode 使用率，另附网络与进程扩展——Linux 的 CPU 与网络计数共用同一段 1s 采样窗口（网络读 `/proc/net/dev`，macOS/BSD 回退 `netstat -ibn`），差分出每接口速率；`ps` 分别按 CPU 与内存排序取前 8 进程。GPU/NPU 只读探测与基础统计并行执行；GPU 段先探测 `nvidia-smi`，再按 `command -v` 依次探测国产加速卡 CLI（`mthreads-gmi`、`hy-smi`、`cnmon`、`mx-smi`、`ixsmi`、`brsmi`、`efsmi`，单工具 2s 限时并带 `timeout -k 1` 兜底，表格/CSV/KV/JSON/XML 多版式解析），对未被 CLI 覆盖的厂商回退 Linux DRM sysfs（按 PCI vendor `0x1ed5`/`0x1d94`/`0xcabc`/`0x9999`/`0x1e3e`/`0x1e36`/`0x0731`/`0x6766` 识别厂商，`lspci` 补型号）；脚本内置 6s 软截止以保留已采集的 GPU 段（外层 exec 硬顶 10s、NPU 3s），失败按不可用降级，不会拖垮基础指标。`gpu.gpus[]` 每项新增 `vendor` 字段（`nvidia` / `mthreads` / `hygon` / `cambricon` / `metax` / `iluvatar` / `biren` / `enflame` / `jingjia` / `glenfly`），旧 sidecar 缺省。`gpu.gpus[]` 每项另带 `processesTracked`（布尔；`false` 表示该厂商的进程列表未采集、`processes` 恒为空，前端据此显示「未采集」而非「暂无进程」；旧 sidecar 缺省按 `true` 处理）。
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
