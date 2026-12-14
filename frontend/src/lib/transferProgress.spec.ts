@@ -11,6 +11,9 @@ describe("mergeTransferProgress", () => {
     expect(merged).toEqual({ transferred: 0, staged: 300, size: 1000, phase: "staging" });
     // 无 phase 事件（下载/旧 sidecar）不会被误判成 staging。
     expect(mergeTransferProgress(state(), { transferred: 300, size: 1000 }).phase).toBeUndefined();
+    // #352：占位卡预置的 staging 也不许靠 existing 续命——旧 sidecar 不报相位，
+    // 首个无 phase 进度事件必须把相位清掉，否则整段上传都停在不定态条上。
+    expect(mergeTransferProgress(state({ phase: "staging" }), { transferred: 300, size: 1000 }).phase).toBeUndefined();
   });
 
   it("allows the counter reset at the staging→uploading boundary", () => {
@@ -67,11 +70,15 @@ describe("mergeTransferProgress", () => {
     expect(merged).toEqual({ transferred: 100, staged: 0, size: 400, phase: "fetching" });
     merged = mergeTransferProgress(merged, { transferred: 60, size: 400, phase: "fetching" });
     expect(merged.transferred).toBe(100);
-    // decompressing 换计数器（分母=原始体积）；ready 保持计数不清零。
+    // decompressing 换计数器（分母=原始体积）；ready 清零前置计数，避免压缩回退
+    // 普通下载后的无 phase 事件被残留 transferred 钳在非零位置。
     merged = mergeTransferProgress(merged, { transferred: 10, size: 1000, phase: "decompressing" });
     expect(merged.transferred).toBe(10);
     merged = mergeTransferProgress(merged, { transferred: 0, size: 1000, phase: "ready" });
     expect(merged.phase).toBe("ready");
+    expect(merged.transferred).toBe(0);
+    // 压缩回退普通下载（无 phase）从 0 计起而非沿用 decompressing 的 10。
+    expect(mergeTransferProgress(merged, { transferred: 4, size: 1000 }).transferred).toBe(4);
     // transferring 从 0 重新计（本地 staging 分块供给，分母=原始体积）。
     merged = mergeTransferProgress(merged, { transferred: 0, size: 1000, phase: "transferring" });
     expect(merged.transferred).toBe(0);

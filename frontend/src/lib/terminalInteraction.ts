@@ -189,19 +189,55 @@ export function dragLeftPane(event: { relatedTarget: EventTarget | null }, pane:
   return !(related instanceof Node && pane.contains(related));
 }
 
-/**
- * Target directory typed into the terminal drop prompt: whitespace is
- * trimmed, trailing slashes collapse (the bare root "/" stays intact), and
- * an empty result means the input is unusable so the caller can keep the
- * confirm button disabled. The sidecar's normalize_remote_path is the final
- * authority — this only shapes the input before joinRemote().
- */
-export function normalizeDropTargetDir(raw: string): string | null {
+function collapsePosixAbsolute(path: string): string {
+  const parts: string[] = [];
+  for (const segment of path.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return `/${parts.join("/")}`;
+}
+
+/** C0 控制字符与 DEL（U+0080..U+009F 不算：latin-1 下是合法文件名字节）。 */
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+function validPosixAbsoluteDir(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (!trimmed.startsWith("/")) return trimmed;
-  const collapsed = trimmed.replace(/\/+$/, "");
-  return collapsed || "/";
+  if (!trimmed.startsWith("/") || CONTROL_CHARS.test(trimmed)) return undefined;
+  return collapsePosixAbsolute(trimmed);
+}
+
+/**
+ * Target directory typed into the terminal drop prompt: whitespace is trimmed,
+ * C0 control characters and Windows drive/UNC paths are rejected (the remote is
+ * always POSIX), `~` / `~/...` expands against `options.home` (when known),
+ * relative paths resolve against `options.cwd` (when known), and trailing
+ * slashes / `.` / `..` segments collapse while keeping `"/"` intact. Without
+ * `options`, it still validates non-emptiness for button gating.
+ */
+export function normalizeDropTargetDir(raw: string, options?: { home?: string; cwd?: string }): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHARS.test(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")) return null;
+  if (trimmed === "~" || trimmed.startsWith("~/")) {
+    const home = validPosixAbsoluteDir(options?.home);
+    if (home) {
+      return trimmed === "~" ? home : collapsePosixAbsolute(`${home}/${trimmed.slice(2)}`);
+    }
+    return trimmed.replace(/\/+$/, "") || "~";
+  }
+  if (trimmed.startsWith("/")) {
+    return collapsePosixAbsolute(trimmed);
+  }
+  const cwd = validPosixAbsoluteDir(options?.cwd);
+  if (cwd) {
+    return collapsePosixAbsolute(`${cwd}/${trimmed}`);
+  }
+  return trimmed.replace(/\/+$/, "") || trimmed;
 }
 
 /**
@@ -244,7 +280,14 @@ export function bracketedPasteWirePayload(payload: string, options: { negotiated
  * 落点会在确认弹窗里完整展示，上传前看得到真实目标。
  */
 export function resolveDropTargetDir(options: { terminalCwd?: string; sftpHome?: string; fallback: string }): string {
-  if (options.terminalCwd) return options.terminalCwd;
-  if (options.sftpHome && options.sftpHome !== "/") return options.sftpHome;
+  const home = validPosixAbsoluteDir(options.sftpHome);
+  const rawCwd = options.terminalCwd?.trim();
+  if (rawCwd && !CONTROL_CHARS.test(rawCwd)) {
+    if (rawCwd.startsWith("/")) return collapsePosixAbsolute(rawCwd);
+    if (home && (rawCwd === "~" || rawCwd.startsWith("~/"))) {
+      return rawCwd === "~" ? home : collapsePosixAbsolute(`${home}/${rawCwd.slice(2)}`);
+    }
+  }
+  if (home && home !== "/") return home;
   return options.fallback;
 }

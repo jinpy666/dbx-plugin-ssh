@@ -1,5 +1,5 @@
 import { computed, nextTick, ref, watch, type Ref } from "vue";
-import { displayPathToWire } from "../lib/sftpName";
+import { displayPathToWire, hasWireEscapes } from "../lib/sftpName";
 import { normalizeDropTargetDir, resolveDropTargetDir } from "../lib/terminalInteraction";
 
 /** 拖入上传落点询问（自 useUploadChain 纯搬移）：终端 cwd（OSC 7/633）优先，
@@ -70,7 +70,14 @@ export function useDropUploadTargetPrompt(options: {
   function confirmDropUpload() {
     if (!dropUploadPrompt.value) return;
     if (dropUploadTarget.value === "custom") {
-      const dir = normalizeDropTargetDir(dropUploadPathInput.value);
+      // 相对路径的解析基准必须是显示文本：cwd 回退到面板 `currentPath`（列表链
+      // 的 wire 形式）且 latin-1 下带 `%XX` 转义时不能拼接——拼完再经 wireDropDir
+      // 会把 `%E9` 二次转义成 `%25E9`；此时相对路径按原样下发，由后端归一并前置报错。
+      const wireFallback = sftpNameEncodingState.value === "latin-1" && dropCwdTarget.value === currentPath.value && hasWireEscapes(currentPath.value);
+      const dir = normalizeDropTargetDir(dropUploadPathInput.value, {
+        home: sftpHomePath.value || undefined,
+        cwd: wireFallback ? undefined : dropCwdTarget.value,
+      });
       if (!dir) return;
       resolveDropUpload({ dir });
       return;

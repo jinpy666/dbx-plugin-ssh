@@ -157,6 +157,38 @@ describe("terminal drop prompt target directory", () => {
     expect(normalizeDropTargetDir("/var/log")).toBe("/var/log");
     expect(normalizeDropTargetDir("  /home/user/uploads  ")).toBe("/home/user/uploads");
   });
+
+  it("collapses . and .. segments so a typed path cannot leave the remote root", () => {
+    expect(normalizeDropTargetDir("/data/./uploads")).toBe("/data/uploads");
+    expect(normalizeDropTargetDir("/data/sub/../uploads")).toBe("/data/uploads");
+    expect(normalizeDropTargetDir("/../../etc")).toBe("/etc");
+    expect(normalizeDropTargetDir("/..")).toBe("/");
+  });
+
+  it("expands ~ against the known remote home instead of uploading to a literal ~ dir", () => {
+    // issue #352：`~/upload` 原样下发会被 sidecar 规范化成 `/~/upload`，目录根本
+    // 不存在——终端界面上传白跑两轮进度后才报 No such file。
+    expect(normalizeDropTargetDir("~", { home: "/home/u" })).toBe("/home/u");
+    expect(normalizeDropTargetDir("~/upload", { home: "/home/u" })).toBe("/home/u/upload");
+    expect(normalizeDropTargetDir("~/upload/", { home: "/home/u" })).toBe("/home/u/upload");
+  });
+
+  it("resolves a relative path against the terminal cwd when it is known", () => {
+    expect(normalizeDropTargetDir("upload", { cwd: "/home/u/work" })).toBe("/home/u/work/upload");
+    expect(normalizeDropTargetDir("./upload/", { cwd: "/home/u/work" })).toBe("/home/u/work/upload");
+    expect(normalizeDropTargetDir("../shared", { cwd: "/home/u/work" })).toBe("/home/u/shared");
+    expect(normalizeDropTargetDir("upload", { cwd: "relative-cwd" })).toBe("upload");
+  });
+
+  it("rejects control characters and Windows paths instead of handing them to the wire path", () => {
+    expect(normalizeDropTargetDir("/data/a\nb")).toBeNull();
+    expect(normalizeDropTargetDir("/data/a\rb")).toBeNull();
+    expect(normalizeDropTargetDir("/data/a\0b")).toBeNull();
+    expect(normalizeDropTargetDir("/data/a\x1bb")).toBeNull();
+    expect(normalizeDropTargetDir("/data/a\tb")).toBeNull();
+    expect(normalizeDropTargetDir("C:\\tmp")).toBeNull();
+    expect(normalizeDropTargetDir("\\\\server\\share")).toBeNull();
+  });
 });
 
 describe("bracketed paste wire wrap (DECSET 2004, vi normal-mode paste truncation)", () => {
@@ -209,6 +241,15 @@ describe("terminal drop default target resolution", () => {
     expect(resolveDropTargetDir({ terminalCwd: undefined, sftpHome: undefined, fallback: "/var/data" })).toBe("/var/data");
     expect(resolveDropTargetDir({ terminalCwd: undefined, sftpHome: undefined, fallback: "/" })).toBe("/");
     expect(resolveDropTargetDir({ terminalCwd: "", sftpHome: "/", fallback: "/" })).toBe("/");
+  });
+
+  it("normalizes the tracked cwd and never hands over a non-absolute drop target", () => {
+    // issue #352：OSC 7 报上来的 cwd 若带控制字符或不是绝对路径，joinRemote 会
+    // 拼出一个远端不存在的落点；宁可退回主目录，也不把坏路径发上线。
+    expect(resolveDropTargetDir({ terminalCwd: "/data//uploads/", sftpHome: "/home/u", fallback: "/" })).toBe("/data/uploads");
+    expect(resolveDropTargetDir({ terminalCwd: "data/uploads", sftpHome: "/home/u", fallback: "/" })).toBe("/home/u");
+    expect(resolveDropTargetDir({ terminalCwd: "/data/a\nb", sftpHome: "/home/u", fallback: "/" })).toBe("/home/u");
+    expect(resolveDropTargetDir({ terminalCwd: "~/work", sftpHome: "/home/u", fallback: "/" })).toBe("/home/u/work");
   });
 });
 });

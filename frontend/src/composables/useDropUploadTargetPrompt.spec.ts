@@ -56,6 +56,24 @@ describe("useDropUploadTargetPrompt confirm", () => {
     await expect(pending).resolves.toEqual({ dir: "/srv/app" });
   });
 
+  it("expands ~ and relative input instead of shipping a dead literal path (#352)", async () => {
+    const home = mount();
+    const homePending = home.askDropUploadTarget([{ name: "a.bin" }]);
+    await flush();
+    home.dropUploadTarget.value = "custom";
+    home.dropUploadPathInput.value = "~/upload/";
+    home.confirmDropUpload();
+    await expect(homePending).resolves.toEqual({ dir: "/home/sshuser/upload" });
+
+    const relative = mount();
+    const relativePending = relative.askDropUploadTarget([{ name: "b.bin" }]);
+    await flush();
+    relative.dropUploadTarget.value = "custom";
+    relative.dropUploadPathInput.value = "sub/dir";
+    relative.confirmDropUpload();
+    await expect(relativePending).resolves.toEqual({ dir: "/var/www/sub/dir" });
+  });
+
   it("confirms the cwd target when no custom input is set", async () => {
     const prompt = mount();
     const pending = prompt.askDropUploadTarget([{ name: "a.bin" }]);
@@ -94,5 +112,22 @@ describe("useDropUploadTargetPrompt resolution fallbacks", () => {
     expect(prompt.wireDropDir("/café")).toBe("/caf%E9");
     expect(mount("auto").wireDropDir("/café")).toBe("/café");
     expect(prompt.wireDropDir(undefined)).toBeUndefined();
+  });
+
+  it("does not double-escape latin-1 wire fallback currentPath for relative custom input", async () => {
+    const prompt = useDropUploadTargetPrompt({
+      currentPath: ref("/home/caf%E9"),
+      sftpHomePath: ref(""),
+      terminalCwd: ref(""),
+      sftpNameEncodingState: ref("latin-1"),
+    });
+    const pending = prompt.askDropUploadTarget([{ name: "a.bin" }]);
+    await flush();
+    prompt.dropUploadTarget.value = "custom";
+    prompt.dropUploadPathInput.value = "sub";
+    prompt.confirmDropUpload();
+    const choice = await pending;
+    expect(choice).toEqual({ dir: "sub" });
+    expect(prompt.wireDropDir((choice as { dir: string }).dir)).not.toContain("%25E9");
   });
 });

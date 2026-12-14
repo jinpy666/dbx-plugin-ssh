@@ -49,13 +49,16 @@ function count(value: unknown, fallback = 0): number {
 export function mergeTransferProgress(existing: TransferProgressState | undefined, event: TransferProgressEvent): TransferProgressState {
   const size = count(event.size, existing?.size ?? 0);
   const incoming = count(event.transferred);
-  const phase = normalizeTransferPhase(event.phase) ?? existing?.phase;
+  // 事件自描述:phase 只看本次载荷。无 phase(普通下载/旧 sidecar)不能被
+  // existing 的相位粘住——前端占位卡预置的 staging 若在这里续命，旧 sidecar
+  // 的整段上传会一直停在不显示百分比的「缓冲中」。
+  const phase = normalizeTransferPhase(event.phase);
   if (phase !== undefined && LOCAL_COUNTER_PHASES.includes(phase)) {
     return { transferred: existing?.transferred ?? 0, staged: incoming, size, phase };
   }
   if (phase === "ready") {
-    // prep 完成标记:计数保持(下载分块即将从 0 重新计),size 回原始体积。
-    return { transferred: existing?.transferred ?? 0, staged: existing?.staged ?? 0, size, phase };
+    // prep 完成或压缩下载回退普通下载：清零前置阶段临时计数，待分块从 0 计起。
+    return { transferred: 0, staged: existing?.staged ?? 0, size, phase };
   }
   if (phase !== undefined) {
     // uploading / fetching / decompressing / transferring:换阶段即换计数
