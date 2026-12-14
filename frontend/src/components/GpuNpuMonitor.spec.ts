@@ -68,6 +68,30 @@ const NPU_FIXTURE: NpuOverviewView = {
   ],
 };
 
+const DOMESTIC_FIXTURE: GpuOverviewView = {
+  available: true,
+  gpus: [
+    {
+      index: 0,
+      uuid: "mthreads:0",
+      name: "MTT S5000",
+      vendor: "mthreads",
+      driver: "5.1.0-server",
+      temperature: 48,
+      utilization: 0,
+      memUtil: null,
+      totalMem: null,
+      usedMem: null,
+      freeMem: null,
+      powerDraw: null,
+      powerLimit: null,
+      fan: null,
+      pstate: null,
+      processes: [],
+    },
+  ],
+};
+
 describe("GpuNpuMonitor", () => {
   it("hides the whole section when the sidecar reports neither key", () => {
     const wrapper = mount(GpuNpuMonitor, { props: { locale: "en" } });
@@ -102,7 +126,7 @@ describe("GpuNpuMonitor", () => {
       props: { locale: "en", gpu: { available: false, gpus: [] } },
     });
     expect(wrapper.findAll(".gpu-npu-card")).toHaveLength(0);
-    expect(wrapper.find(".gpu-npu-unavailable").text()).toBe("No NVIDIA GPU detected");
+    expect(wrapper.find(".gpu-npu-unavailable").text()).toBe("No GPU detected");
   });
 
   it("labels NPU memory as HBM and shows the CANN version plus health badges", () => {
@@ -120,10 +144,46 @@ describe("GpuNpuMonitor", () => {
     expect(npuSection.find(".gpu-npu-badge-warn").text()).toBe("Warning");
   });
 
+  it("labels domestic cards with a vendor badge and degrades missing metrics to dashes", () => {
+    const wrapper = mount(GpuNpuMonitor, { props: { locale: "en", gpu: DOMESTIC_FIXTURE } });
+    expect(wrapper.find(".gpu-npu-card-name").text()).toBe("MTT S5000");
+    expect(wrapper.find(".gpu-npu-vendor").text()).toBe("Moore Threads");
+    // 没有 pstate 的国产卡不渲染性能状态徽章。
+    expect(wrapper.find(".gpu-npu-badge").exists()).toBe(false);
+    // 缺功耗/风扇字段落 "–" 占位，无显存总量时不画进度条。
+    expect(wrapper.find(".gpu-npu-stats").text()).toContain("–");
+    expect(wrapper.findAll(".dbx-progress")).toHaveLength(0);
+
+    // 仅有 totalMem 但 usedMem 为 null（例如 Biren CSV 缺 used）：不画 0% 误导进度条，只显示 "– / total"。
+    const partialMem = {
+      available: true,
+      gpus: [{ ...DOMESTIC_FIXTURE.gpus[0], totalMem: 16 * 1024 ** 3, usedMem: null }],
+    };
+    const partialWrapper = mount(GpuNpuMonitor, { props: { locale: "en", gpu: partialMem } });
+    expect(partialWrapper.findAll(".dbx-progress")).toHaveLength(0);
+    expect(partialWrapper.find(".disk-row .numeric").text()).toContain("– /");
+    expect(partialWrapper.find(".disk-row .numeric").text()).not.toContain("0%");
+  });
+
+  it("says the vendor process list is not collected instead of none running", () => {
+    const notTracked: GpuOverviewView = {
+      available: true,
+      gpus: [{ ...DOMESTIC_FIXTURE.gpus[0], processesTracked: false, processes: [] }],
+    };
+    const wrapper = mount(GpuNpuMonitor, { props: { locale: "en", gpu: notTracked } });
+    expect(wrapper.text()).toContain("Process list not collected for this vendor");
+    expect(wrapper.text()).not.toContain("No compute processes");
+
+    // 旧 sidecar 没有 processesTracked：维持原有「暂无进程」文案。
+    const legacy = mount(GpuNpuMonitor, { props: { locale: "en", gpu: DOMESTIC_FIXTURE } });
+    expect(legacy.text()).toContain("No compute processes");
+    expect(legacy.text()).not.toContain("Process list not collected");
+  });
+
   it("localizes the muted copy in zh-CN", () => {
     const wrapper = mount(GpuNpuMonitor, {
       props: { locale: "zh-CN", gpu: { available: false, gpus: [] } },
     });
-    expect(wrapper.find(".gpu-npu-unavailable").text()).toBe("未检测到 NVIDIA GPU");
+    expect(wrapper.find(".gpu-npu-unavailable").text()).toBe("未检测到 GPU");
   });
 });

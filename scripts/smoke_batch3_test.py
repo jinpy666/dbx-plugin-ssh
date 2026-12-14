@@ -226,6 +226,21 @@ def main() -> None:
                 raise AssertionError("cached snapshot is not the previous sample")
             print(f"    cachedAt={cached_at}")
 
+        def case_metrics_gpu_vendor():
+            metrics = req("ssh/metrics", {"sessionId": session_id}, timeout=90)
+            gpu = metrics.get("gpu")
+            if not isinstance(gpu, dict):
+                raise AssertionError(f"gpu section missing: {json.dumps(metrics)[:160]}")
+            gpus = gpu.get("gpus")
+            if not isinstance(gpus, list):
+                raise AssertionError(f"gpu.gpus must be a list: {json.dumps(gpu)[:160]}")
+            for card in gpus:
+                vendor = card.get("vendor")
+                if not isinstance(vendor, str) or not vendor:
+                    raise AssertionError(f"gpu card missing vendor: {json.dumps(card)[:160]}")
+            print(f"    gpu available={gpu.get('available')} cards={len(gpus)} "
+                  f"vendors={sorted({card.get('vendor') for card in gpus})}")
+
         report.run("ssh/metrics reports network interfaces", "ssh/metrics", case_metrics_network)
         report.run("ssh/metrics reports top processes", "ssh/metrics", case_metrics_processes,
                    needs="ssh/metrics reports network interfaces")
@@ -233,6 +248,9 @@ def main() -> None:
                    case_metrics_disk_inode_and_top_memory,
                    needs="ssh/metrics reports top processes")
         report.run("ssh/metrics serves the cached snapshot", "ssh/metrics", case_metrics_cached,
+                   needs="ssh/metrics reports network interfaces")
+        report.run("ssh/metrics exposes a vendor for every GPU card", "ssh/metrics",
+                   case_metrics_gpu_vendor,
                    needs="ssh/metrics reports network interfaces")
 
         # -- sftp/read offset paging -------------------------------------------
