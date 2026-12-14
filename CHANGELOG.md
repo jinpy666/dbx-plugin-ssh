@@ -4,6 +4,28 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.22-beta.2] — 2026-12-15
+
+预发布：SFTP 万级大目录列举从永久「加载中」降到亚秒级并修复终端单个 `*` 通配符不回显；GPU 监控新增国产加速卡探测；修复 sz 大文件栈溢出与上传缓冲阶段进度跑两遍。
+
+Pre-release: large SFTP directories (tens of thousands of entries) now list in under a second instead of hanging, a lone `*` typed in the terminal echoes immediately, GPU monitoring detects domestic accelerators, and fixes land for the sz stack overflow on large files and doubled upload progress.
+
+### 新功能与增强
+
+- **国产加速卡监控（#364）**：GPU 监控在 `nvidia-smi` 之外新增国产加速卡探测——`mthreads-gmi`、`hy-smi`、`cnmon`、`mx-smi`、`ixsmi`、`brsmi`、`efsmi`（表格 / CSV / KV / JSON / XML 多版式解析），未被 CLI 覆盖的厂商回退 Linux DRM sysfs + `lspci`；设备带厂商徽标，厂商工具未上报的指标降级为「–」而不是 0。单工具 2 s 限时、6 s 软截止、外层 10 s 硬顶，任一工具挂起都不会拖垮基础指标。国产卡的进程列表暂不采集，界面如实标注「未采集」
+  **Domestic accelerator monitoring (#364).** GPU monitoring now probes domestic accelerator CLIs (`mthreads-gmi`, `hy-smi`, `cnmon`, `mx-smi`, `ixsmi`, `brsmi`, `efsmi`; table, CSV, key-value, JSON and XML layouts) on top of `nvidia-smi`, falling back to Linux DRM sysfs plus `lspci` for vendors no CLI covers. Cards carry a vendor badge, missing counters degrade to a dash instead of a misleading 0, each tool is capped at 2 s under a 6 s soft deadline (10 s hard cap), and the process list is honestly reported as not collected for domestic cards.
+- **SFTP 万级大目录列举提速（#365）**：`sftp/list` / `sudo/listDir` / `filesystem/list` 改走会话级裸包慢启动流水线 `READDIR`（窗口 2→4→8→16，替代逐个往返），超过 4 MiB 的响应自动按快照分页（`listingId` + `offset`）续取，绕开 8 MiB JSON 帧上限；5 万条目的目录从永久「加载中」降到约 0.9 s，小目录响应形状不变。老旧服务器兼容模式退回严格串行，通道不可用时自动回退原客户端
+  **Large-directory SFTP listing (#365).** Directory listings now use a session-level slow-start pipelined `READDIR` (window 2→4→8→16) instead of one round trip per batch, and responses over 4 MiB are paginated through an in-memory snapshot (`listingId` + `offset`) so they never hit the 8 MiB JSON frame limit. A 50,000-entry directory that used to stay on “loading” forever now lists in about 0.9 s; small directories keep the exact same response shape, compatibility mode stays strictly serial, and any channel failure falls back to the previous client.
+
+### 修复
+
+- **终端单个 `*` 通配符不显示（#365）**：ZMODEM 空闲检测器此前扣留行尾的 `*` 等待下一帧，输入 `ls test*` 时 `*` 要到回车或再敲字符才出现。现在 `*` / `**` 零延迟回显，仅在控制字节 `**\x18` 到达后短暂缓冲（150 ms 兜底放行），放行后晚到的续帧仍可检测
+  **A lone `*` not echoing in the terminal (#365).** The idle ZMODEM detector held trailing `*` characters for the next frame, so typing `ls test*` showed no `*` until Enter or the next keystroke. Asterisks now echo immediately; only the control-byte prefix `**\x18` is briefly buffered (released after 150 ms), and a header that completes after that release is still detected.
+- **sz 大文件栈溢出（#361）**：合并大帧触发 `zmodem.js` 调用栈溢出，约 11 MB 的文件接收中途崩溃；改为 16 KiB 分块喂入并支持 sidecar 分块落盘
+  **Stack overflow on large sz transfers (#361).** Merged large frames overflow the call stack inside `zmodem.js`, crashing receptions of roughly 11 MB files; input is now consumed in 16 KiB chunks and large saves stream to disk through the sidecar.
+- **上传进度跑两遍与 `No such file`（#352）**：缓冲阶段的重复 0→100 进度消除；远端父目录在上传前校验。sudo 车道此前漏掉这道校验（暂存落在登录用户家目录，两轮进度跑完后 `sudo mv` 才失败），拖拽上传的 `~` / 相对路径目标此前会变成死路径，均已修复
+  **Doubled upload progress and `No such file` (#352).** The duplicated 0→100 progress during the staging phase is gone and the remote parent directory is validated before upload. The sudo lane previously skipped that check (staging landed in the login user's home and `sudo mv` failed only after both progress runs), and drop targets given as `~` or relative paths became dead paths; both are fixed.
+
 ## [0.7.22-beta.1] — 2026-12-14
 
 预发布：串口协议新增常见嵌入式高速波特率预设（含 1500000）与任意自定义波特率输入，并打通连接表单串口线路参数到工作台的端到端透传。
