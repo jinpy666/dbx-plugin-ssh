@@ -54,11 +54,13 @@ describe("uploadSource 占位卡 (#272)", () => {
     const key = pendingKeyOf(queue);
     expect(key).toBeDefined();
     const joinedAt = queue.transferTasks[key!].joinedAt;
-    expect(queue.transferTasks[key!]).toMatchObject({ direction: "upload", fileName: "a.bin", status: "queued" });
+    // #352：占位卡从一开始就声明 staging 相位，面板走不定态进度条（不显示
+    // 0%），本地缓冲被误读成第一轮 0→100 的入口就此消失。
+    expect(queue.transferTasks[key!]).toMatchObject({ direction: "upload", fileName: "a.bin", status: "queued", phase: "staging", transferred: 0, staged: 0 });
     settleStart({ taskId: "t1", chunkSize: 512 });
     await flush();
     expect(pendingKeyOf(queue)).toBeUndefined();
-    expect(queue.transferTasks.t1).toMatchObject({ fileName: "a.bin", status: "queued" });
+    expect(queue.transferTasks.t1).toMatchObject({ fileName: "a.bin", status: "queued", phase: "staging" });
     expect(queue.transferTasks.t1.joinedAt).toBe(joinedAt);
     queue.updateTransfer({ taskId: "t1", status: "completed", transferred: 0 });
     await expect(pending).resolves.toBe(true);
@@ -289,6 +291,43 @@ describe("上传在途窗口", () => {
       await tick(0);
       await outcome;
       expect(sends).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("续传重用同 taskId 时不继承残留 failed 终态，避免 completionWatch 误杀新任务（#352 P1）", async () => {
+    vi.useFakeTimers();
+    try {
+      let cancelled = 0;
+      const queue = mountQueue({
+        "sftp/upload/start": async () => ({ taskId: "resumed-1", chunkSize: 512, resumeOffset: 8 }),
+        "sftp/upload/finish": async () => undefined,
+        "sftp/transfer/cancel": async () => { cancelled += 1; return undefined; },
+        "sftp/transfer/status": async () => ({ transferred: 8, status: "completed" }),
+      });
+      // 模拟 sidecar 重启后 reconcileActiveTransfers 留下的同 taskId failed 行。
+      queue.transferTasks["resumed-1"] = {
+        taskId: "resumed-1",
+        direction: "upload",
+        fileName: "a.bin",
+        size: 8,
+        transferred: 0,
+        status: "failed",
+        error: "stale failure",
+      };
+      const pending = queue.uploadSource(
+        "a.bin",
+        8,
+        async () => new Uint8Array(0),
+        { taskId: "resumed-1", remotePath: "/tmp/a.bin" },
+      );
+      await tick(0);
+      expect(queue.transferTasks["resumed-1"]?.status).toBe("running");
+      expect(queue.transferTasks["resumed-1"]?.phase).toBe("staging");
+      await tick(1_000);
+      await expect(pending).resolves.toBe(true);
+      expect(cancelled).toBe(0);
     } finally {
       vi.useRealTimers();
     }

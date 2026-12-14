@@ -380,7 +380,7 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   // （issue #18）；重复目标放弃与 start 抛错两条未转正路径在下方显式清除。
   const pendingKey = `pending-upload-${++pendingUploadCardSeq}`;
   const pendingJoinedAt = Date.now();
-  transferTasks[pendingKey] = { taskId: pendingKey, direction: "upload", fileName: name, size, transferred: 0, status: "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
+  transferTasks[pendingKey] = { taskId: pendingKey, direction: "upload", fileName: name, size, transferred: 0, staged: 0, phase: "staging", status: "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
   if (!resume && !options?.duplicatePreCheckedAbsent) {
     const resolved = await resolveUploadDuplicateName(name, dir);
     if (!resolved.proceed) {
@@ -413,7 +413,9 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   // ST10：显式 lzpack 由调用方 options 声明（响应 compression 恒 none，
   // 交付 <目标名>.dbxz 由后端保证）。
   delete transferTasks[pendingKey];
-  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: uploadName, size, transferred: startOffset, compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : undefined, status: startOffset > 0 ? "running" : "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
+  // 只继承仍在途行：reconcile 标出的 failed 等终态旧行会让 completionWatch 立刻判死新任务。
+  const prev = transferTasks[info.taskId], live = prev && isLiveTransferStatus(prev.status) ? prev : undefined;
+  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: uploadName, size, transferred: live?.transferred ?? 0, staged: live?.staged ?? startOffset, phase: live?.phase ?? "staging", compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : live?.compression, status: live?.status ?? (startOffset > 0 ? "running" : "queued"), joinedAt: pendingJoinedAt, batchId: options?.batchId };
   uploadAckWait.begin(info.taskId, startOffset);
   try {
     let offset = startOffset;

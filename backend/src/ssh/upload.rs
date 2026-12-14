@@ -28,27 +28,47 @@ impl SshRuntime {
             ));
         }
         let remote_path = normalize_remote_path(&remote_path)?;
-        // 前置校验远端目标父目录存在性（issue #352）：普通 SFTP 车道在建 spool
-        // 之前先 STAT 父目录，若目录不存在（如终端拖拽落点 OSC 7 cwd 已失效）
-        // 或目标父路径不是目录，立即失败，避免本地白跑完整个 staging/压缩后才在
-        // finish 报 `No such file`。sudo 车道暂存落在登录用户 home，latin-1 车道
-        // 走裸字节路径，均不在此拦截。
-        if !sudo_lane && encoding != NameEncoding::Latin1 {
+        // 前置校验远端目标父目录存在性（issue #352）：在建 spool 之前先探测父目录，
+        // 若目录不存在（如终端拖拽落点 OSC 7 cwd 已失效）或目标父路径不是目录，立即
+        // 失败，避免本地白跑完 staging/压缩（或 sudo 车道推完整个 home 暂存件）后才
+        // 在 finish/commit 报 `No such file`。latin-1 车道走裸字节路径，不在此拦截。
+        if encoding != NameEncoding::Latin1 {
             if let Some(parent) = upload_parent_dir(&remote_path) {
-                let sftp = self.sftp(&session_id).await?;
-                let metadata = sftp.lock().await.metadata(parent.to_string()).await;
-                match metadata {
-                    Ok(attrs) if !attrs.is_dir() => {
-                        return Err(format!(
-                            "Remote upload directory is not a directory: {parent}"
-                        ));
+                if sudo_lane {
+                    let cache_key = (session_id.clone(), parent.to_string());
+                    if !sudo_dir_cache_lookup(&cache_key, false) {
+                        if let Ok(output) = crate::sudo_fs::sudo_exec(
+                            self,
+                            &session_id,
+                            &sudo_upload_dir_probe_command(parent),
+                            SUDO_UPLOAD_QUICK_SECS,
+                        )
+                        .await
+                        {
+                            if interpret_sudo_upload_dir_probe(parent, &output)? {
+                                sudo_dir_cache_lookup(&cache_key, true);
+                            }
+                        }
                     }
-                    Err(russh_sftp::client::error::Error::Status(status))
-                        if status.status_code == russh_sftp::protocol::StatusCode::NoSuchFile =>
-                    {
-                        return Err(format!("Remote upload directory does not exist: {parent}"));
+                } else {
+                    let sftp = self.sftp(&session_id).await?;
+                    let metadata = sftp.lock().await.metadata(parent.to_string()).await;
+                    match metadata {
+                        Ok(attrs) if !attrs.is_dir() => {
+                            return Err(format!(
+                                "Remote upload directory is not a directory: {parent}"
+                            ));
+                        }
+                        Err(russh_sftp::client::error::Error::Status(status))
+                            if status.status_code
+                                == russh_sftp::protocol::StatusCode::NoSuchFile =>
+                        {
+                            return Err(format!(
+                                "Remote upload directory does not exist: {parent}"
+                            ));
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
@@ -491,14 +511,85 @@ pub(super) fn upload_parent_dir(remote_path: &str) -> Option<&str> {
     }
 }
 
+/// sudo 车道父目录存在性探测命令（跟随符号链接，POSIX 通用）：输出 `dir` / `file` / `missing`。
+pub(super) fn sudo_upload_dir_probe_command(parent: &str) -> String {
+    let quoted = crate::exec::shell_quote(parent);
+    format!(
+        "if [ -d {quoted} ]; then echo dir; elif [ -e {quoted} ]; then echo file; else echo missing; fi"
+    )
+}
+
+/// 解释 sudo 父目录探测输出：明确 `dir` 返回 `Ok(true)`（可短缓存）、`missing`/`file`
+/// 返回错误、其余异常输出 fail-open 返回 `Ok(false)`（不缓存）。
+pub(super) fn interpret_sudo_upload_dir_probe(parent: &str, output: &str) -> Result<bool, String> {
+    match output.lines().last().map(str::trim) {
+        Some("dir") => Ok(true),
+        Some("missing") => Err(format!("Remote upload directory does not exist: {parent}")),
+        Some("file") => Err(format!(
+            "Remote upload directory is not a directory: {parent}"
+        )),
+        _ => Ok(false),
+    }
+}
+
+/// 10s TTL 缓存已确认为目录的 `(session_id, parent)`，避免文件夹批量 sudo 上传重复探测。
+fn sudo_dir_cache_lookup(key: &(String, String), record: bool) -> bool {
+    const TTL: Duration = Duration::from_secs(10);
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<(String, String), Instant>>> =
+        std::sync::OnceLock::new();
+    let Ok(mut map) = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock() else {
+        return false;
+    };
+    if record {
+        if map.len() >= 256 {
+            map.retain(|_, ts| ts.elapsed() < TTL);
+            if map.len() >= 256 {
+                map.clear();
+            }
+        }
+        map.insert(key.clone(), Instant::now());
+        return true;
+    }
+    match map.get(key) {
+        Some(&ts) if ts.elapsed() < TTL => true,
+        Some(_) => {
+            map.remove(key);
+            false
+        }
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::upload_parent_dir;
+    use super::*;
 
     #[test]
-    fn upload_parent_dir_extracts_parent_or_root() {
+    fn upload_parent_dir_and_sudo_probe() {
         assert_eq!(upload_parent_dir("/var/log/app.log"), Some("/var/log"));
         assert_eq!(upload_parent_dir("/app.log"), Some("/"));
         assert_eq!(upload_parent_dir("app.log"), None);
+        assert!(sudo_upload_dir_probe_command("/var/it's/dir").contains("'/var/it'\\''s/dir'"));
+        assert_eq!(
+            interpret_sudo_upload_dir_probe("/var/log", "dir\n"),
+            Ok(true)
+        );
+        assert_eq!(
+            interpret_sudo_upload_dir_probe("/var/log", "warn\ndir\n"),
+            Ok(true)
+        );
+        assert_eq!(interpret_sudo_upload_dir_probe("/var/log", ""), Ok(false));
+        assert_eq!(
+            interpret_sudo_upload_dir_probe("/missing", "missing\n").unwrap_err(),
+            "Remote upload directory does not exist: /missing"
+        );
+        assert_eq!(
+            interpret_sudo_upload_dir_probe("/etc/hosts", "file\n").unwrap_err(),
+            "Remote upload directory is not a directory: /etc/hosts"
+        );
+        let key = ("sess-cache-test".to_string(), "/var/log".to_string());
+        assert!(!sudo_dir_cache_lookup(&key, false));
+        assert!(sudo_dir_cache_lookup(&key, true));
+        assert!(sudo_dir_cache_lookup(&key, false));
     }
 }
