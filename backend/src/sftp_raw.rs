@@ -21,11 +21,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-/// 单个 SFTP 包上限（readdir 批量 NAME 包可能较大；OpenSSH 上限 256 KiB，
-/// 这里放宽到 4 MiB 防御非标准服务器）。
+/// 单个 SFTP 包上限（OpenSSH 上限 256 KiB，放宽到 4 MiB 防御非标准服务器）。
 const MAX_PACKET_LEN: usize = 4 * 1024 * 1024;
-/// READDIR 批次条目上限（防御恶意/异常服务器撑爆内存）。
-const MAX_READDIR_ENTRIES: usize = 100_000;
+/// READDIR 条目上限（放宽到 50w 避免大目录报错，同时仍防内存耗尽，#365）。
+const MAX_READDIR_ENTRIES: usize = 500_000;
 /// 每个请求的等待上限，与高层会话的 10s 语义一致。
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -95,6 +94,8 @@ const READ_CHUNK: usize = 32 * 1024;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RawAttrs {
     pub size: Option<u64>,
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
     pub permissions: Option<u32>,
     pub atime: Option<u32>,
     pub mtime: Option<u32>,
@@ -241,9 +242,8 @@ pub fn parse_attrs(buf: &[u8]) -> Result<(RawAttrs, usize), String> {
         attrs.size = Some(read_u64(buf, &mut cursor)?);
     }
     if flags & ATTR_UIDGID != 0 {
-        // uid/gid 对列表与下载无用，跳过。
-        read_u32(buf, &mut cursor)?;
-        read_u32(buf, &mut cursor)?;
+        attrs.uid = Some(read_u32(buf, &mut cursor)?);
+        attrs.gid = Some(read_u32(buf, &mut cursor)?);
     }
     if flags & ATTR_PERMISSIONS != 0 {
         attrs.permissions = Some(read_u32(buf, &mut cursor)?);
@@ -491,8 +491,8 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> RawSftp<S> {
     /// 批量 STAT：N 个请求一次发出，回包按 request id 对号收齐（不依赖
     /// 服务器应答保序）。列表的符号链接目标探测（issue #330）逐个 stat 时
     /// 每个链接多付一整个 RTT——100 ms 链路上 150 个链接就是十几秒。目标
-    /// 不存在或无权访问（STATUS）返回 None；失步（回包 id 不在本批、重复
-    /// 回包）与超时一样 poisoned 上抛，与 [`Self::request`] 同语义。
+    /// 不存在、无权访问（STATUS）或 ATTRS 载荷损坏（帧已读全，流仍同步）返回
+    /// None；失步（回包 id 不在本批、重复回包）与超时一样 poisoned，同 [`Self::request`]。
     pub async fn stat_many(&mut self, paths: &[Vec<u8>]) -> Result<Vec<Option<RawAttrs>>, String> {
         if paths.is_empty() {
             return Ok(Vec::new());
@@ -539,7 +539,8 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> RawSftp<S> {
             }
             answered[index] = true;
             results[index] = match kind {
-                FXP_ATTRS => Some(parse_attrs_packet(body)?),
+                // ATTRS 载荷损坏不得提前返回：同批其余回包仍压在通道里，留着就是失步。
+                FXP_ATTRS => parse_attrs_packet(body).ok(),
                 FXP_STATUS => None,
                 _ => {
                     self.poisoned = true;
@@ -971,13 +972,16 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> RawSftp<S> {
         }
     }
 
-    /// 发一收一：发送帧后读取响应帧，校验回包 id 匹配。超时/IO 失败/错位
-    /// 回包都会置 poisoned——顺序流一旦失步无法自愈，后续请求直接报错。
+    /// 发一收一：发送帧后读取响应帧，校验回包 id 匹配。发送失败（可能只写出
+    /// 半帧）、超时/IO 失败/错位回包都会置 poisoned——顺序流一旦失步无法自愈，
+    /// 后续请求直接报错。
     async fn request(&mut self, frame: Vec<u8>, id: u32) -> Result<Vec<u8>, String> {
         if self.poisoned {
             return Err("SFTP raw client is out of sync after an earlier failure".to_string());
         }
-        self.send(&frame).await?;
+        self.send(&frame)
+            .await
+            .inspect_err(|_| self.poisoned = true)?;
         let payload = match tokio::time::timeout(REQUEST_TIMEOUT, self.recv()).await {
             Ok(Ok(payload)) => payload,
             Ok(Err(error)) => {
@@ -1314,26 +1318,7 @@ mod tests {
         test_support::scripted_server(stream, replies, None).await
     }
 
-    fn status_body(code: u32) -> Vec<u8> {
-        test_support::status_body(code)
-    }
-
-    fn attrs_body(size: u64, permissions: u32) -> Vec<u8> {
-        test_support::attrs_body(size, permissions)
-    }
-
-    fn handle_body(value: &[u8]) -> Vec<u8> {
-        test_support::handle_body(value)
-    }
-
-    fn data_body(data: &[u8]) -> Vec<u8> {
-        test_support::data_body(data)
-    }
-
-    /// NAME 单条目回包（READLINK 用）：name + 空 longname + 空 attrs。
-    fn name_body_one(name: &[u8]) -> Vec<u8> {
-        test_support::name_body_one(name)
-    }
+    use test_support::{attrs_body, data_body, handle_body, name_body_one, status_body};
 
     /// 桩服务器：INIT 回 VERSION，收齐 3 个 STAT 后**逆序**回包（第二个是
     /// 断链的 STATUS no-such-file），验证 stat_many 按 id 对号而不靠保序。
@@ -1642,7 +1627,9 @@ mod tests {
     }
 }
 
-/// 内存桩的跨模块复用（`#[cfg(test)]`）：mcp.rs 的 M18 工具级闭环测试用
-/// 同一套桩服务器与回包构造器做 latin-1 往返验证，不连真实 SSH。
+mod readdir_pipe;
+pub use readdir_pipe::RAW_READDIR_PIPELINE_DEPTH;
+#[cfg(test)]
+mod stat_probe_tests;
 #[cfg(test)]
 pub(crate) mod test_support;

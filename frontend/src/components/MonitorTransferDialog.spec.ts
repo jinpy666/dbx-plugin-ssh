@@ -144,4 +144,40 @@ describe("MonitorTransferDialog", () => {
     await submit.trigger("click");
     expect((wrapper.emitted("submit")?.[0]?.[0] as { sourcePath: string }).sourcePath).toBe("/home/user/big.iso");
   });
+
+  // issue #365：大目录分页把一次列表拉成多页 await，快速连续切目录时迟到的旧列表
+  // 不得覆盖新视图。
+  it("discards a stale source listing that resolves after a newer navigation (issue #365)", async () => {
+    let releaseSlow: (value: unknown) => void = () => {};
+    const racingApi = {
+      invoke: async (method: string, params?: unknown) => {
+        if (method === "sftp/home") return { path: "/home/user" };
+        if (method === "sftp/list") {
+          const path = (params as { path: string }).path;
+          if (path === "/home/user/logs") return new Promise((resolve) => { releaseSlow = resolve; });
+          if (path === "/home/user") {
+            return { entries: [{ name: "logs", kind: "directory" }, { name: "docs", kind: "directory" }] };
+          }
+          return { entries: [{ name: `${path.split("/").pop()}-readme.txt`, kind: "file", size: 1 }] };
+        }
+        return {};
+      },
+    };
+    const wrapper = mount(MonitorTransferDialog, { props: { hosts, initialSourceId: "a", api: racingApi, busy: false, t } });
+    await flushPromises();
+    const sourceList = () => wrapper.get('[data-testid="monitor-transfer-source-list"]').text();
+    const click = async (name: string) => {
+      await wrapper.findAll('[data-testid="monitor-transfer-source-list"] button').find((button) => button.text().includes(name))!.trigger("click");
+      await flushPromises();
+    };
+
+    await click("logs");
+    await click("docs");
+    expect(sourceList()).toContain("docs-readme.txt");
+
+    releaseSlow({ entries: [{ name: "stale-logs-entry.txt", kind: "file", size: 1 }] });
+    await flushPromises();
+    expect(sourceList()).not.toContain("stale-logs-entry");
+    expect(sourceList()).toContain("docs-readme.txt");
+  });
 });

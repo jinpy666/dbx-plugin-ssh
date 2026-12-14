@@ -163,84 +163,251 @@ function classifyHexHeader(buf: Uint8Array, at: number): number {
   return lfIndex + 1;
 }
 
-/** buf 尾部若挂着哨兵前缀（`*` / `**` / `**\x18` / `**\x18B`），返回其长度。 */
-function tailSentinelPrefixLength(buf: Uint8Array): number {
-  for (let keep = ZMODEM_HEX_SENTINEL.length - 1; keep >= 1; keep -= 1) {
-    let matches = true;
-    for (let i = 0; i < keep; i += 1) {
-      if (buf[buf.length - keep + i] !== ZMODEM_HEX_SENTINEL[i]) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) return keep;
-  }
+/** buf 尾部若挂着已含控制字节 0x18 (CAN) 的哨兵前缀（仅 `**\x18`），返回 3；
+ *  普通可打印字符 `*` / `**` 绝不扣留（issue #365：交互输入 `ls test*` 后
+ *  没有下一帧到达，扣留 `*` 会导致命令行通配符不显示），改由首帧影子在下一帧
+ *  做跨帧续判。 */
+function tailControlSentinelLength(buf: Uint8Array): number {
+  const n = buf.length;
+  if (n >= 3 && buf[n - 3] === 0x2a && buf[n - 2] === 0x2a && buf[n - 1] === 0x18) return 3;
   return 0;
 }
 
+function concatBytes(head: Uint8Array, tail: Uint8Array): Uint8Array {
+  const joined = new Uint8Array(head.length + tail.length);
+  joined.set(head, 0);
+  joined.set(tail, head.length);
+  return joined;
+}
+
+/** hex 首帧的最长字节数（哨兵 4 + 14 hex + CR/LF，可紧随 XON），也是影子上限。 */
+const ZMODEM_MAX_HEADER_PREFIX = 21;
+const NO_BYTES = new Uint8Array(0);
+
+/**
+ * `stream` 末尾仍可能是 hex 首帧前缀的最长后缀：`*`、`**`、`**\x18`，或含哨兵
+ * 的未完首帧（形状未破、仅字节不足）；没有则返回空。
+ */
+function headerTail(stream: Uint8Array): Uint8Array {
+  for (let len = Math.min(stream.length, ZMODEM_MAX_HEADER_PREFIX); len >= 1; len -= 1) {
+    const candidate = stream.subarray(stream.length - len);
+    if (len < ZMODEM_HEX_SENTINEL.length) {
+      if (candidate.every((byte, i) => byte === ZMODEM_HEX_SENTINEL[i])) return candidate;
+    } else if (
+      bytesEqualAt(candidate, 0, ZMODEM_HEX_SENTINEL) &&
+      classifyHexHeader(candidate, 0) === -2
+    ) {
+      return candidate;
+    }
+  }
+  return NO_BYTES;
+}
+
+/** 含控制字符 `0x18` 的暂扣半帧兜底释放时限（ms）：真 ZMODEM 首帧一次 write
+ *  发出、毫秒级续齐；若远端只是打印了 `**\x18` 后静默，到时按普通显示放行。 */
+export const ZMODEM_HOLD_FLUSH_MS = 150;
+
 export interface ZmodemDetectionFeeder {
   feed(data: Uint8Array): void;
+  /** 立即释放暂扣中的未完半帧（按普通显示字节放行）。 */
+  flush(): void;
+  /** 清空暂扣缓存、首帧影子与兜底定时器（重连/重建 sentry/卸载时调用）。 */
+  reset(): void;
+}
+
+export interface ZmodemDetectionFeederOptions {
+  /** 暂扣释放时限（ms）；0 表示一直扣到下一帧。 */
+  holdTimeoutMs?: number;
+  /**
+   * 暂扣释放时的显示出口。提供后，释放的字节只上屏、不喂 sentry：它们可能是
+   * 未完 hex 首帧的前缀，进了 sentry 缓存会挡住晚到续帧的检测；续帧真正到达时
+   * 由定界器连同前缀整帧喂入（恰好一次）。
+   */
+  onFlush?: (data: Uint8Array) => void;
 }
 
 /**
- * 把下行帧按检测边界切分后喂给 sentry 的 consume。字节保证逐个恰好喂入
- * 一次、顺序不变（显示流只是重新分块，不增不减）；空闲时（无活动会话）
- * 使用。会话进行中不必喂入：会话内解析是真正的流式解析，与 burst 边界
- * 无关。
+ * 把下行帧按检测边界切分后喂给 sentry 的 consume。显示流只是重新分块，不增
+ * 不减：除经 `onFlush` 放行的暂扣字节外，每个字节恰好喂入一次、顺序不变（放行
+ * 的字节仅在之后真有续帧补齐首帧时才随整帧喂入）。空闲时（无活动会话）使用。
+ * 会话进行中不必喂入：会话内解析是真正的流式解析，与 burst 边界无关。
  *
  * `isHexFrame` 只对「完整 hex 首帧」为 true：zmodem.js 对无会话字节一律
  * 回送 to_terminal，连检测用的 ZRQINIT 和失会话后的 ZFIN（`**B08…`）都
  * 照打上屏（issue #361 截图 1）；调用方据此在 consume 期间抑制该段回显。
+ *
+ * 零延迟原则（issue #365）：普通可打印 `*`/`**` 立即透传显示，仅记入「影子」
+ * （已放行字节流末尾仍可能是首帧前缀的最长后缀）；仅当出现控制字节
+ * `0x18 (CAN)` 构成未完协议前缀时才短暂扣留，并挂 `holdTimeoutMs` 兜底释放，
+ * 杜绝交互命令行的通配符被吞。放行不等于放弃：放行字节若仍是首帧前缀同样留作
+ * 影子，晚到的续帧照样能被检测。
  */
-export function createZmodemDetectionFeeder(consume: (data: Uint8Array, isHexFrame: boolean) => void): ZmodemDetectionFeeder {
-  // 帧尾未完的哨兵/首帧残留（≤21 字节），与下一帧拼合后再判定。这是显示
-  // 字节的极小延迟（一个 drain 帧），不是滞留：下一帧必然续完或判破放行。
-  let held: Uint8Array = new Uint8Array(0);
+export function createZmodemDetectionFeeder(
+  consume: (data: Uint8Array, isHexFrame: boolean) => void,
+  options: ZmodemDetectionFeederOptions = {},
+): ZmodemDetectionFeeder {
+  const holdTimeoutMs = options.holdTimeoutMs ?? ZMODEM_HOLD_FLUSH_MS;
+  // 帧尾未完的含 0x18 协议前缀/首帧残留（≤21 字节），与下一帧拼合后再判定。
+  let held: Uint8Array = NO_BYTES;
+  // 与 held 配套：held 之前已透传/已放行、可与 held 拼成首帧的前缀字节。
+  let heldShadow: Uint8Array = NO_BYTES;
+  // 已放行字节流的末尾里仍可能是首帧前缀的最长后缀（`*`/`**`/`**\x18`/未完首帧）。
+  let shadow: Uint8Array = NO_BYTES;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearFlushTimer() {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+  }
+
+  function armHold(slice: Uint8Array, prefixShadow: Uint8Array) {
+    held = slice;
+    heldShadow = prefixShadow;
+    shadow = NO_BYTES;
+    clearFlushTimer();
+    if (holdTimeoutMs > 0) {
+      flushTimer = setTimeout(() => flush(), holdTimeoutMs);
+    }
+  }
+
+  function emitDisplay(slice: Uint8Array) {
+    if (!slice.length) return;
+    shadow = headerTail(
+      slice.length >= ZMODEM_MAX_HEADER_PREFIX ? slice : concatBytes(shadow, slice),
+    );
+    consume(slice, false);
+  }
+
+  /**
+   * 判定「影子 + buf」是否构成跨帧拆分的 `**\x18B...` hex 首帧：
+   * - 返回 >0：完整首帧在 `buf` 中的结束偏移（对应段已按 isHexFrame=true 消费）；
+   * - 返回 -2：仍未收齐，已将 `buf` 暂扣进 `held`；
+   * - 返回 0：不是跨帧首帧（或形状已破），调用方应按普通流从 offset 0 扫描 `buf`。
+   */
+  function tryConsumeSplitHeader(buf: Uint8Array, prefixShadow: Uint8Array): number {
+    // 影子 3 字节以上即已含完整哨兵（`**\x18` 或放行后的更长残帧），buf 是纯续帧；
+    // 影子为 `*`/`**` 时：buf 以 `*\x18` 开头则取影子最后一个 `*` 与之成对，
+    // 以 `\x18` 开头则需影子恰为 `**`。
+    let effective: Uint8Array;
+    if (prefixShadow.length >= 3) {
+      effective = prefixShadow;
+    } else if (buf.length >= 2 && buf[0] === 0x2a && buf[1] === 0x18) {
+      effective = prefixShadow.subarray(prefixShadow.length - 1);
+    } else if (prefixShadow.length === 2 && buf.length >= 1 && buf[0] === 0x18) {
+      effective = prefixShadow;
+    } else {
+      return 0;
+    }
+    const virtual = concatBytes(effective, buf);
+    if (virtual.length < ZMODEM_HEX_SENTINEL.length) {
+      armHold(buf.slice(), effective);
+      return -2;
+    }
+    if (virtual[3] !== 0x42) return 0;
+    const end = classifyHexHeader(virtual, 0);
+    if (end === -2) {
+      armHold(buf.slice(), effective);
+      return -2;
+    }
+    if (end === -1) return 0;
+    // 完整跨帧 hex 首帧：连同影子前缀喂成完整 `virtual[0..end]`，独占一个 burst
+    // （issue #307），绕开 zmodem.js `cache.splice(21)` 丢弃超 21 字节尾部字符的
+    // 上游缺陷。影子若是零延迟透传的 `*`/`**`，sentry 缓存里的那几个旧字节排在
+    // 完整哨兵之前，会被其 find_subarray 当杂字节剔除，不会挡住解析；调用方见到
+    // `isHexFrame=true` 会抑制本 burst 回显。
+    consume(virtual.subarray(0, end), true);
+    return end - effective.length;
+  }
+
+  function flush(): void {
+    clearFlushTimer();
+    if (!held.length) return;
+    const pending = held;
+    const flushedShadow = heldShadow;
+    held = NO_BYTES;
+    heldShadow = NO_BYTES;
+    // 放行不等于放弃：放行字节若仍是首帧前缀，留作影子，晚到的续帧照样可检测。
+    shadow = headerTail(concatBytes(flushedShadow, pending));
+    if (options.onFlush) {
+      options.onFlush(pending);
+    } else {
+      consume(pending, false);
+    }
+  }
+
+  function reset(): void {
+    clearFlushTimer();
+    held = NO_BYTES;
+    heldShadow = NO_BYTES;
+    shadow = NO_BYTES;
+  }
 
   function feed(data: Uint8Array): void {
+    if (!data.length) return;
+    clearFlushTimer();
     let buf = data;
+    // 本帧起点处已放行字节流末尾的首帧影子：跨帧首帧判定与显示流续算都以它为基。
+    let baseShadow = shadow;
     if (held.length) {
       // held ≤ 21 字节：拼合而非展开（合帧批次可达 MiB 级，避免中间大数组）。
-      buf = new Uint8Array(held.length + data.length);
-      buf.set(held);
-      buf.set(data, held.length);
-      held = new Uint8Array(0);
+      buf = concatBytes(held, data);
+      baseShadow = heldShadow;
+      held = NO_BYTES;
+      heldShadow = NO_BYTES;
     }
+    shadow = NO_BYTES;
+
     let cursor = 0;
+    if (baseShadow.length) {
+      const splitOutcome = tryConsumeSplitHeader(buf, baseShadow);
+      if (splitOutcome === -2) return;
+      if (splitOutcome > 0) {
+        cursor = splitOutcome;
+      } else {
+        // 不是跨帧首帧：影子交还给显示流，随后的 emitDisplay 接着它续算
+        // （逐字节到达的 `*` 仍能累积成 `**` 影子）。
+        shadow = baseShadow;
+      }
+    }
+
     while (cursor < buf.length) {
       const at = findHexSentinel(buf, cursor);
       if (at < 0) {
-        // 快路径：无哨兵。帧尾挂哨兵前缀则留少量字节到下一帧续判。
-        const keep = tailSentinelPrefixLength(buf.subarray(cursor));
+        // 快路径：无完整 4 字节哨兵。仅当帧尾已挂 `**\x18`（含 CAN 控制符）才暂扣；
+        // 普通 `*`/`**` 立即透传显示，绝不滞留交互输入（issue #365）。
+        const keep = tailControlSentinelLength(buf.subarray(cursor));
         const cut = buf.length - keep;
         if (keep > 0) {
-          if (cut > cursor) consume(buf.subarray(cursor, cut), false);
-          held = buf.slice(cut);
+          if (cut > cursor) emitDisplay(buf.subarray(cursor, cut));
+          armHold(buf.slice(cut), NO_BYTES);
         } else {
-          consume(buf.subarray(cursor), false);
+          emitDisplay(buf.subarray(cursor));
         }
         return;
       }
-      if (at > cursor) consume(buf.subarray(cursor, at), false);
+      if (at > cursor) emitDisplay(buf.subarray(cursor, at));
       const end = classifyHexHeader(buf, at);
       if (end === -2) {
-        // 哨兵起的首帧未完：留到下一帧拼成完整独立 burst。
-        held = buf.slice(at);
+        // 哨兵起的首帧未完：留到下一帧拼成完整独立 burst（带兜底释放）。
+        armHold(buf.slice(at), NO_BYTES);
         return;
       }
       if (end === -1) {
         // 形状破坏：哨兵不是首帧开头，按显示字节放行并从其后继续扫。
-        consume(buf.subarray(at, at + ZMODEM_HEX_SENTINEL.length), false);
+        emitDisplay(buf.subarray(at, at + ZMODEM_HEX_SENTINEL.length));
         cursor = at + ZMODEM_HEX_SENTINEL.length;
         continue;
       }
       // 完整 hex 首帧：独占一个 consume burst，检测确定性恢复（issue #307）。
+      shadow = NO_BYTES;
       consume(buf.subarray(at, end), true);
       cursor = end;
     }
   }
 
-  return { feed };
+  return { feed, flush, reset };
 }
 
 export async function sendZmodemFiles(session: Session, files: readonly File[], onProgress?: (progress: ZmodemUploadProgress) => void): Promise<void> {

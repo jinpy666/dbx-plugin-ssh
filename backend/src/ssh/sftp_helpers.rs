@@ -140,6 +140,20 @@ pub(crate) fn format_permissions(value: u32) -> String {
     format!("{:04o}", value & 0o7777)
 }
 
+/// 零堆分配 ASCII 大小写无关比较；含非 ASCII 字节时回退到 `to_lowercase()`。
+pub(super) fn cmp_name_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    if left.is_ascii() && right.is_ascii() {
+        for (a, b) in left.bytes().zip(right.bytes()) {
+            let ord = a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        return left.len().cmp(&right.len());
+    }
+    left.to_lowercase().cmp(&right.to_lowercase())
+}
+
 /// Budget for the one `ls -l` round trip that upgrades numeric owner ids to
 /// names. Generous enough for slow links, still bounded so a wedged shell
 /// cannot stall directory listings.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { ImageAddon } from "@xterm/addon-image";
@@ -817,7 +817,7 @@ const noticeOpen = ref(false);
 const noticeKey = ref(0);
 const session = ref<SessionInfo>();
 const currentPath = ref("/");
-const entries = ref<SftpEntry[]>([]);
+const entries = shallowRef<SftpEntry[]>([]);
 const selectedPath = ref("");
 const loadingFiles = ref(false);
 const hostKeyPrompt = ref<HostKeyPrompt>();

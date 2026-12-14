@@ -9,6 +9,8 @@ export function friendlySftpError(
 ): string | undefined {
   if (isPermissionDeniedError(message)) return t("errors.permissionDenied");
   if (/no such file|does not exist|doesn't exist/i.test(message)) return t("errors.remoteNotFound");
+  // 大目录分页（#365）续页失效或不完整：快照过期、换会话/路径续页、条目未取齐。
+  if (/^Directory listing /i.test(message)) return t("errors.sftpListExpired");
   return undefined;
 }
 

@@ -15,6 +15,12 @@ describe("friendlySftpError", () => {
     expect(friendlySftpError("stat /tmp/x: The file does not exist", t)).toBe("<errors.remoteNotFound>");
   });
 
+  it("maps paginated listing failures to the localized refresh hint (issue #365)", () => {
+    expect(friendlySftpError("Directory listing page expired; please refresh", t)).toBe("<errors.sftpListExpired>");
+    expect(friendlySftpError("Directory listing belongs to another session", t)).toBe("<errors.sftpListExpired>");
+    expect(friendlySftpError("Directory listing incomplete: received 4 of 10 entries; please refresh", t)).toBe("<errors.sftpListExpired>");
+  });
+
   it("leaves unrecognized errors untouched", () => {
     expect(friendlySftpError("Connection reset by peer", t)).toBeUndefined();
     expect(friendlySftpError("", t)).toBeUndefined();

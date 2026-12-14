@@ -5,23 +5,67 @@ import { ref } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { useSftpSidebar } from "./useSftpSidebar";
 
-function setup() {
+function setup(session = ref<{ sessionId?: string }>({ sessionId: "s1" })) {
   const invoke = vi.fn<(cmd: string, args: Record<string, unknown>) => Promise<unknown>>();
   (window as unknown as { dbxPlugin: { invoke: typeof invoke } }).dbxPlugin = { invoke };
   const showError = vi.fn();
   const sidebar = useSftpSidebar({
     t: (key) => key,
     showError,
-    session: ref({ sessionId: "s1" }),
+    session,
     sudoMode: ref(false),
     sftpHomePath: ref(""),
     sftpShowHidden: ref(false),
     pathFromUri: (uri) => uri.replace(/^[a-z]+:\/\//, ""),
   });
-  return { invoke, showError, sidebar };
+  return { invoke, showError, sidebar, session };
 }
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("useSftpSidebar stale listing guards (issue #365)", () => {
+  it("会话切换后迟到的旧目录列表不挂回新会话的树", async () => {
+    const { invoke, sidebar, session } = setup();
+    let release: (value: unknown) => void = () => {};
+    invoke.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+
+    const expanding = sidebar.expandSideTreeNode(sidebar.sftpTree.value);
+    // 多页续取在途时重连/换会话。
+    session.value = { sessionId: "s2" };
+    release({ entries: [{ uri: "file:///stale", name: "stale", kind: "directory" }] });
+    await expanding;
+    await flush();
+
+    expect(sidebar.sftpTree.value.loaded).toBe(false);
+    expect(sidebar.sftpTree.value.children).toHaveLength(0);
+    expect(sidebar.sftpTree.value.loading).toBe(false);
+  });
+
+  it("刷新顶替在途请求后：旧请求不清掉新请求的 loading，也不报过时错误", async () => {
+    const { invoke, showError, sidebar } = setup();
+    const pending: Array<(value: unknown) => void> = [];
+    const defer = () => new Promise((resolve) => { pending.push(resolve); });
+    invoke.mockImplementationOnce(defer).mockImplementationOnce(defer);
+
+    const first = sidebar.expandSideTreeNode(sidebar.sftpTree.value);
+    sidebar.refreshSideTree();
+    expect(sidebar.sftpTree.value.loading).toBe(true);
+
+    // 旧请求先返回：必须被丢弃，且 loading 留给仍在途的新请求。
+    pending[0]({ entries: [{ uri: "file:///stale", name: "stale", kind: "directory" }] });
+    await first;
+    await flush();
+    expect(sidebar.sftpTree.value.loading).toBe(true);
+    expect(sidebar.sftpTree.value.loaded).toBe(false);
+
+    pending[1]({ entries: [{ uri: "file:///fresh", name: "fresh", kind: "directory" }] });
+    await flush();
+    expect(sidebar.sftpTree.value.loaded).toBe(true);
+    expect(sidebar.sftpTree.value.loading).toBe(false);
+    expect(sidebar.sftpTree.value.children.map((child) => child.name)).toEqual(["fresh"]);
+    expect(showError).not.toHaveBeenCalled();
+  });
+});
 
 describe("useSftpSidebar error feedback (issue #209)", () => {
   it("自动根展开失败静默：不弹横幅，根保持未加载以便重试", async () => {

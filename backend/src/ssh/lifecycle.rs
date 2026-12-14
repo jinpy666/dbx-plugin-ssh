@@ -30,6 +30,7 @@ impl SshRuntime {
             auto_trust: false,
             compat_hinted: Mutex::new(HashSet::new()),
             compress_tool_probe: Mutex::new(HashMap::new()),
+            raw_list_clients: Mutex::new(HashMap::new()),
             prompts: PromptBroker::default(),
             data_dir,
             known_hosts_path,

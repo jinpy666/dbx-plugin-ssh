@@ -47,6 +47,7 @@ impl SshRuntime {
     /// 通道级 SFTP 错误后使缓存失效：缓存槽若原样保留死通道，该会话所有
     /// SFTP 操作会永久报错、只能重开会话。对已不存在的会话是空操作。
     pub(crate) async fn invalidate_sftp_cache(&self, session_id: &str) {
+        self.drop_raw_list_client(session_id).await;
         let Ok(session) = self.session(session_id).await else {
             return;
         };

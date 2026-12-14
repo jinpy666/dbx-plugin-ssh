@@ -413,18 +413,27 @@ describe("createZmodemDetectionFeeder (merged-burst detection guard, issue #307)
     return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
   }
 
-  /** 真实接收路径：检测即确认（useZmodem 的 receive 分支同款）。 */
-  function makeFeeder() {
+  /** 真实接收路径：检测即确认（useZmodem 的 receive 分支同款）。
+   *  `onFlush` 缺省时走「放行字节照喂 sentry」的兼容路径。 */
+  function makeFeeder(options: { onFlush?: (data: Uint8Array) => void } = {}) {
     const onDetect = vi.fn((detection: { confirm(): unknown }) => detection.confirm());
     const toTerminal: string[] = [];
+    // 按 isHexFrame=true 喂入的 burst（生产代码在此时段抑制回显，夹具照实记录）。
+    const hexBursts: string[] = [];
     const sentry = createZmodemSentry({
       send: vi.fn(),
       toTerminal: (data) => toTerminal.push(latin1(data)),
       onDetect: onDetect as never,
       onRetract: vi.fn(),
     });
-    const feeder = createZmodemDetectionFeeder((chunk) => sentry.consume(chunk.slice().buffer));
-    return { onDetect, toTerminal, feeder };
+    const feeder = createZmodemDetectionFeeder(
+      (chunk, isHexFrame) => {
+        if (isHexFrame) hexBursts.push(latin1(chunk));
+        sentry.consume(chunk.slice().buffer);
+      },
+      { onFlush: options.onFlush },
+    );
+    return { onDetect, toTerminal, hexBursts, feeder };
   }
 
   it("isolates a complete ZRQINIT header so detection survives merged trailing output", () => {
@@ -494,6 +503,148 @@ describe("createZmodemDetectionFeeder (merged-burst detection guard, issue #307)
     const feeder = createZmodemDetectionFeeder((_chunk, isHexFrame) => bursts.push(isHexFrame));
     feeder.feed(new Uint8Array([...new TextEncoder().encode("cat **\x18Bzz.. not a header\r\n")]));
     expect(bursts.every((flag) => !flag)).toBe(true);
+  });
+
+  // issue #365：交互命令行输入单个 `*`（或连续 `*`）时，远端回显的 `*` 末尾
+  // 不得被哨兵前缀缓冲扣留等待下一帧——否则输入 `ls test*` 屏幕只看到 `ls test`，
+  // 必须按回车或再敲更多字符才会把 `*` 吐出来。
+  it("echoes a trailing single or double asterisk immediately without waiting for the next frame (issue #365)", () => {
+    const { onDetect, toTerminal, feeder } = makeFeeder();
+    feeder.feed(new Uint8Array([...new TextEncoder().encode("ls test")]));
+    feeder.feed(new Uint8Array([...new TextEncoder().encode("*")]));
+    expect(toTerminal.join("")).toBe("ls test*");
+    expect(onDetect).not.toHaveBeenCalled();
+
+    // 连续敲第二个、第三个 `*` 同样零延迟逐个上屏。
+    feeder.feed(new Uint8Array([...new TextEncoder().encode("*")]));
+    expect(toTerminal.join("")).toBe("ls test**");
+    feeder.feed(new Uint8Array([...new TextEncoder().encode("*")]));
+    expect(toTerminal.join("")).toBe("ls test***");
+  });
+
+  it("still detects ZRQINIT when split right after '*' or '**' with merged trailing output (issue #365 + #307)", () => {
+    const header = hexFirstFrame(0x00);
+    // 场景 1：在第一个 `*` 之后拆帧
+    {
+      const { onDetect, toTerminal, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...BANNER, 0x2a]));
+      expect(onDetect).not.toHaveBeenCalled();
+      feeder.feed(new Uint8Array([...header.slice(1), ...TRAILING]));
+      expect(onDetect).toHaveBeenCalledTimes(1);
+      expect(toTerminal.join("")).toContain("sz waiting to send.");
+    }
+    // 场景 2：在 `**` 之后拆帧（包括逐字节到达两个 `*`）
+    {
+      const { onDetect, toTerminal, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...BANNER, 0x2a]));
+      feeder.feed(new Uint8Array([0x2a]));
+      expect(onDetect).not.toHaveBeenCalled();
+      feeder.feed(new Uint8Array([...header.slice(2), ...TRAILING]));
+      expect(onDetect).toHaveBeenCalledTimes(1);
+      expect(toTerminal.join("")).toContain("sz waiting to send.");
+    }
+    // 场景 3：`**` 后拆帧且下一帧只含 `\x18`，第三帧才送完剩余 header + TRAILING
+    {
+      const { onDetect, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...BANNER, 0x2a, 0x2a]));
+      feeder.feed(new Uint8Array([0x18]));
+      expect(onDetect).not.toHaveBeenCalled();
+      feeder.feed(new Uint8Array([...header.slice(3), ...TRAILING]));
+      expect(onDetect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("flushes a dangling '**\\x18' control prefix after the hold timeout instead of stalling forever (issue #365)", () => {
+    vi.useFakeTimers();
+    try {
+      const { onDetect, toTerminal, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...new TextEncoder().encode("raw **\x18")]));
+      expect(toTerminal.join("")).toBe("raw ");
+      vi.advanceTimersByTime(200);
+      expect(toTerminal.join("")).toBe("raw **\x18");
+      expect(onDetect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // issue #365 评审：150ms 兜底放行 `**\x18` 之后首帧余部才到（慢链路/分帧抖动）。
+  // 放行不等于放弃——否则 sz 的整个传输静默丢失，终端只剩乱码。
+  it("still detects ZRQINIT when its remainder arrives after the hold timeout flushed '**\\x18'", () => {
+    vi.useFakeTimers();
+    try {
+      const header = hexFirstFrame(0x00);
+      const { onDetect, toTerminal, hexBursts, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...BANNER, ...header.slice(0, 3)]));
+      expect(toTerminal.join("")).toBe(latin1(BANNER));
+      vi.advanceTimersByTime(200);
+      expect(toTerminal.join("")).toBe(latin1([...BANNER, ...header.slice(0, 3)]));
+      expect(onDetect).not.toHaveBeenCalled();
+      feeder.feed(new Uint8Array([...header.slice(3), ...TRAILING]));
+      expect(onDetect).toHaveBeenCalledTimes(1);
+      // 放行过的前缀连同余部整帧恰好喂入一次（独占一个 hex burst）。
+      expect(hexBursts).toEqual([latin1(header)]);
+      expect(toTerminal.join("").startsWith(latin1([...BANNER, ...header.slice(0, 3)]))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("detects a header completed after a longer partial frame was flushed, kept out of the sentry cache", () => {
+    vi.useFakeTimers();
+    try {
+      const header = hexFirstFrame(0x00);
+      const flushed: string[] = [];
+      const { onDetect, hexBursts, feeder } = makeFeeder({ onFlush: (data) => flushed.push(latin1(data)) });
+      feeder.feed(new Uint8Array([...BANNER, ...header.slice(0, header.length - 1)]));
+      expect(flushed).toEqual([]);
+      vi.advanceTimersByTime(200);
+      expect(flushed).toEqual([latin1(header.slice(0, header.length - 1))]);
+      expect(onDetect).not.toHaveBeenCalled();
+      feeder.feed(new Uint8Array([header[header.length - 1], ...TRAILING]));
+      expect(onDetect).toHaveBeenCalledTimes(1);
+      expect(flushed).toHaveLength(1);
+      expect(hexBursts).toEqual([latin1(header)]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats a flushed control prefix as plain text when later output is not a header", () => {
+    vi.useFakeTimers();
+    try {
+      const { onDetect, toTerminal, feeder } = makeFeeder();
+      feeder.feed(new Uint8Array([...new TextEncoder().encode("raw **\x18")]));
+      vi.advanceTimersByTime(200);
+      feeder.feed(new Uint8Array([...new TextEncoder().encode("Bzz.. not a header\r\n")]));
+      expect(onDetect).not.toHaveBeenCalled();
+      expect(toTerminal.join("")).toBe("raw **\x18Bzz.. not a header\r\n");
+
+      // 放行后只到「B0」这种仍可能续成首帧的两字节：照旧短暂扣留、到时放行，不吞显示。
+      const partial = makeFeeder();
+      partial.feeder.feed(new Uint8Array([...new TextEncoder().encode("raw **\x18")]));
+      vi.advanceTimersByTime(200);
+      partial.feeder.feed(new Uint8Array([...new TextEncoder().encode("B0")]));
+      expect(partial.toTerminal.join("")).toBe("raw **\x18");
+      vi.advanceTimersByTime(200);
+      expect(partial.toTerminal.join("")).toBe("raw **\x18B0");
+      partial.feeder.feed(new Uint8Array([...new TextEncoder().encode("hello")]));
+      expect(partial.onDetect).not.toHaveBeenCalled();
+      expect(partial.toTerminal.join("")).toBe("raw **\x18B0hello");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 零延迟显示的已知取舍：拆帧点之前已上屏的 `**` 不会回擦（横幅出现前多一两个
+  // 星号），其后的协议字节照常抑制回显。交互通配符不显示（#365）比这点残留重要。
+  it("leaves the already-echoed asterisks on screen when a split header is detected afterwards", () => {
+    const header = hexFirstFrame(0x00);
+    const { onDetect, toTerminal, feeder } = makeFeeder();
+    feeder.feed(new Uint8Array([...BANNER, 0x2a, 0x2a]));
+    feeder.feed(new Uint8Array([...header.slice(2), ...TRAILING]));
+    expect(onDetect).toHaveBeenCalledTimes(1);
+    expect(toTerminal.join("").startsWith(latin1([...BANNER, 0x2a, 0x2a]))).toBe(true);
   });
 });
 

@@ -55,7 +55,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +19：ssh/exec 只读确认参数与 ssh/auto-sudo/decide 决策入口。
     // +64：#363 串口连接表单配置校验与暂存接入 connection/test、connect、protocol 与 disconnect。
     // +16：#361 分块本机落盘 local/save/{start,chunk,finish,cancel} 分派臂与注册表字段。
-    ("main.rs", 3514),
+    // +12：#365 超大目录分页缓存 sftp_list_pages 接入 sftp/list、sudo/listDir 与 filesystem/list。
+    // +1：#365 filesystem/list 续页入口（续页先于会话解析，按 connectionId 分页不跨会话）。
+    ("main.rs", 3527),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),

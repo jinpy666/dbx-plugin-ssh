@@ -2,6 +2,7 @@ import { computed, nextTick, ref, type Ref } from "vue";
 import type { SftpEntryKind, SftpColumn } from "../lib/sftpEntries";
 import { createRequestEpoch } from "../lib/requestEpoch";
 import { sanitizeSftpEntries } from "../lib/sftpEntries";
+import { fetchAllSftpListEntries, type SftpListPageResponse } from "../lib/sftpListPages";
 import { shouldOfferSudoRetryAfterFollowFailure } from "../lib/sftpErrors";
 import { resolveRemotePath, splitRemotePathSegments } from "../lib/remotePathInput";
 
@@ -105,16 +106,24 @@ async function loadDirectoryStatus(path = currentPath.value, fromTerminal = fals
   if (!fromTerminal) { sftpError.value = ""; sftpErrorOpen.value = false; }
   if (fromTerminal || quiet) sftpSoftError.value = null;
   try {
-    const result = await window.dbxPlugin.invoke<{ entries: ListingEntry[] }>(sudoMode.value ? "sudo/listDir" : "sftp/list", {
-      sessionId: session.value.sessionId,
-      path: normalized,
-      // 属主/属组列开启时才要 owner/group 数据（sudo/listDir 恒定附带）。
-      includeOwner: visibleColumns.value.includes("owner") || visibleColumns.value.includes("group"),
-    });
-    if (!listEpoch.isCurrent(epochId)) return;
+    const method = sudoMode.value ? "sudo/listDir" : "sftp/list";
+    const sessionId = session.value.sessionId;
+    // 属主/属组列开启时才要 owner/group 数据（sudo/listDir 恒定附带）。
+    const includeOwner = visibleColumns.value.includes("owner") || visibleColumns.value.includes("group");
+    const fetched = await fetchAllSftpListEntries<ListingEntry>(
+      (cursor) =>
+        window.dbxPlugin.invoke<SftpListPageResponse<ListingEntry>>(
+          method,
+          cursor
+            ? { sessionId, path: normalized, listingId: cursor.listingId, offset: cursor.offset }
+            : { sessionId, path: normalized, includeOwner },
+        ),
+      { isCurrent: () => listEpoch.isCurrent(epochId) },
+    );
+    if (fetched.stale || !listEpoch.isCurrent(epochId)) return;
     // R3-P2-3：响应容错——非数组/畸形行走 sanitize（null entries → 空数组、
     // 缺 kind 的行降级为 file），单行坏数据不再让列表僵死或抛 pageerror。
-    entries.value = sanitizeSftpEntries(result.entries);
+    entries.value = sanitizeSftpEntries(fetched.entries);
     onListingLoaded?.();
     resetLinkTargets();
     void hydrateLinkTargets(entries.value, () => listEpoch.isCurrent(epochId));

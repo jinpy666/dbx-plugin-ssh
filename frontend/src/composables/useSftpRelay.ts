@@ -1,4 +1,5 @@
 import { ref, type Ref } from "vue";
+import { fetchAllSftpListEntries, type SftpListPageResponse } from "../lib/sftpListPages";
 import { runTransfers } from "../lib/transferQueue";
 import { orderRelayTree, relayTargetDirPrefixes, relayTargetOptions, triageRelaySelection, type RelayWalkFile, type RelayTargetOption } from "../lib/sftpRelay";
 import type { BatchSendTarget } from "../lib/batchSend";
@@ -191,12 +192,17 @@ export function useSftpRelay(options: {
       }
       let entries: Array<{ name: string; kind: string; uri: string }> = [];
       try {
-        const result = await window.dbxPlugin.invoke<{ entries?: Array<{ name: string; kind: string; uri: string }> }>("sftp/list", {
-          sessionId: sourceSessionId,
-          // M27-A：sftp/list 吃 wire 路径（列表回传 uri）。
-          path: pathFromUri(current.uri),
-        });
-        entries = result.entries ?? [];
+        const remotePath = pathFromUri(current.uri);
+        const fetched = await fetchAllSftpListEntries<{ name: string; kind: string; uri: string }>((cursor) =>
+          window.dbxPlugin.invoke<SftpListPageResponse<{ name: string; kind: string; uri: string }>>(
+            "sftp/list",
+            cursor
+              ? { sessionId: sourceSessionId, path: remotePath, listingId: cursor.listingId, offset: cursor.offset }
+              // M27-A：sftp/list 吃 wire 路径（列表回传 uri）。
+              : { sessionId: sourceSessionId, path: remotePath },
+          ),
+        );
+        entries = fetched.entries;
       } catch {
         // 目录不可读：计入跳过，不让整棵树失败（与文件夹下载的逐目录容错一致）。
         acc.skipped += 1;
