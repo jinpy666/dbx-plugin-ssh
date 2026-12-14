@@ -609,9 +609,28 @@ impl<H: PluginHandler> PluginServer<H> {
                     format!("plugin handler panicked: {}", panic_message(panic.as_ref())),
                 )),
             };
+            // 失败形态的紧凑替身：回写失败时用原 code/message（去掉可能过大的 `data`）应答。
+            let failure = result.as_ref().err().map(|error| (error.code, error.message.clone()));
             if let Some(id) = request.id {
                 if let Err(error) = emitter.respond(id, result) {
                     eprintln!("[dbx-plugin-sdk] failed to write response: {}", error.message);
+                    // An oversized response — a successful payload, or an error whose `data`
+                    // is too large — used to be dropped silently, leaving the caller hanging
+                    // forever with no reply (dbx-plugin-ssh#365). Answer with a compact
+                    // error so the failure surfaces immediately.
+                    let fallback = match failure {
+                        Some((code, message)) => PluginError::new(
+                            code,
+                            format!("{message} (response data could not be written: {})", error.message),
+                        ),
+                        None => PluginError::new(
+                            -32000,
+                            format!("failed to write plugin response: {}", error.message),
+                        ),
+                    };
+                    if let Err(fallback_error) = emitter.respond(id, Err(fallback)) {
+                        eprintln!("[dbx-plugin-sdk] failed to write fallback error response: {}", fallback_error.message);
+                    }
                 }
             }
         })
@@ -942,6 +961,64 @@ mod tests {
             assert!(Instant::now() < deadline, "no response for a panicking handler");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    struct OversizedHandler;
+
+    impl PluginHandler for OversizedHandler {
+        fn handle(
+            &self,
+            _context: RequestContext,
+            method: &str,
+            _params: Value,
+            _emitter: &PluginEmitter,
+        ) -> Result<Value, PluginError> {
+            let blob = serde_json::json!({ "blob": "a".repeat(super::MAX_JSON_BYTES + 64) });
+            if method == "sample/huge-error" {
+                Err(PluginError { code: -32603, message: "directory listing failed".to_string(), data: Some(blob) })
+            } else {
+                Ok(blob)
+            }
+        }
+    }
+
+    fn dispatch_oversized(method: &str, id: u64, output: &RecordingOutput) -> serde_json::Value {
+        let sink: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(output.clone())));
+        let emitter = PluginEmitter::for_tests(sink, PluginTransport::JsonLines);
+        let server = PluginServer::new(PluginMetadata::new("sample", "1.0.0"), OversizedHandler);
+        let workers = WorkerPool::new(1, 4).unwrap();
+        let request = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{}}}}"#);
+        server.dispatch_json(request.as_bytes(), emitter, &workers).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(response) = output.lines().first() {
+                return response.clone();
+            }
+            assert!(Instant::now() < deadline, "no fallback error response for oversized payload");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn dispatch_json_answers_oversized_response_with_fallback_error() {
+        let response = dispatch_oversized("sample/huge", 9, &RecordingOutput::default());
+        assert_eq!(response["id"].as_u64(), Some(9));
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("JSON message is too large"), "unexpected error response: {response}");
+    }
+
+    #[test]
+    fn dispatch_json_answers_oversized_error_with_its_original_code_and_message() {
+        // `data` 过大的错误同样写不出去：兜底必须保留原 code/message，而不是只对
+        // 超大 Ok 生效、让调用方等到超时。
+        let response = dispatch_oversized("sample/huge-error", 11, &RecordingOutput::default());
+        assert_eq!(response["id"].as_u64(), Some(11));
+        assert_eq!(response["error"]["code"].as_i64(), Some(-32603));
+        let message = response["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("directory listing failed"), "unexpected error response: {response}");
+        assert!(message.contains("could not be written"), "unexpected error response: {response}");
+        assert!(response["error"].get("data").is_none(), "oversized data must be dropped");
     }
 
     struct PanicOnFirstBinary {

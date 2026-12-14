@@ -117,18 +117,9 @@ function dispatchZmodemTerminalOutput(data: Uint8Array) {
   dispatchTerminalOutput(data);
 }
 
-function resetZmodemSentry() {
-  zmodemSentry = createZmodemSentry({
-    send: sendTerminalBytes,
-    toTerminal: dispatchZmodemTerminalOutput,
-    onDetect: handleZmodemDetection,
-    onRetract() {},
-  });
-}
-
-// 空闲帧的检测定界器（issue #307）：consume 闭包晚绑定 zmodemSentry，
-// sentry 重建后自动跟随新实例；held 残留是显示字节，跨重建只需继续放行。
-// isHexFrame burst 的 consume 是同步的：期间挂起的回显正好是该协议帧本身。
+// 空闲帧的检测定界器（issue #307）：consume 闭包晚绑定 zmodemSentry，sentry 重建后
+// 自动跟随新实例；isHexFrame burst 的 consume 是同步的，挂起的回显正是该协议帧。
+// 暂扣释放的字节只上屏、不喂 sentry（会挡住晚到续帧的检测），续帧到达时整帧喂入。
 const zmodemDetectionFeeder = createZmodemDetectionFeeder((chunk, isHexFrame) => {
   zmodemHexEchoHold = isHexFrame;
   try {
@@ -138,7 +129,17 @@ const zmodemDetectionFeeder = createZmodemDetectionFeeder((chunk, isHexFrame) =>
   } finally {
     zmodemHexEchoHold = false;
   }
-});
+}, { onFlush: (data) => dispatchZmodemTerminalOutput(data) });
+
+function resetZmodemSentry() {
+  zmodemDetectionFeeder.reset();
+  zmodemSentry = createZmodemSentry({
+    send: sendTerminalBytes,
+    toTerminal: dispatchZmodemTerminalOutput,
+    onDetect: handleZmodemDetection,
+    onRetract() {},
+  });
+}
 
 function handleZmodemDetection(detection: ZmodemDetection) {
   // 提示挂起期间 rz 会重发 ZRINIT（keep-alive）：静默忽略重复检测，
@@ -573,6 +574,7 @@ function noteReceiveProgress(length: number, fileName: string, details: ZmodemFi
 
 onBeforeUnmount(() => {
   window.clearTimeout(zmodemDetectionTimer);
+  zmodemDetectionFeeder.reset();
 });
 
 

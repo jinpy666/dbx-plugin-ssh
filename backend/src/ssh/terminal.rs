@@ -60,6 +60,7 @@ impl SshRuntime {
         if let Ok(mut cache) = self.metrics_cache.lock() {
             cache.remove(session_id);
         }
+        self.drop_raw_list_client(session_id).await;
         // X11 gate lifecycle: the armed gate is the sidecar-wide slot (see
         // x11::ACTIVE_GATE) serving the most recently armed session. With
         // the last session gone no admission can be legitimate, so release

@@ -249,6 +249,9 @@ pub struct SshRuntime {
     /// N 次 exec。工具存在性在一条连接的生命周期内不变，会话级缓存
     /// 一次即可；连接重建产生新 session id，天然失效。
     compress_tool_probe: Mutex<HashMap<String, bool>>,
+    /// 每会话复用的裸包目录列举通道（issue #365）：免除切目录重复开通道 RTT，
+    /// 会话关闭或通道出错时摘除。
+    raw_list_clients: Mutex<HashMap<String, Arc<AsyncMutex<Option<sftp_helpers::RawSftpClient>>>>>,
     pub prompts: PromptBroker,
     data_dir: PathBuf,
     known_hosts_path: PathBuf,

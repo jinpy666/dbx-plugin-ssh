@@ -331,4 +331,68 @@ describe("sudo 车道目录软链 (#330)", () => {
     h.nav.goParent();
     expect(h.invoke).toHaveBeenLastCalledWith("sudo/listDir", expect.objectContaining({ path: "/srv" }));
   });
+
+  it("大目录分页续取拼接全部条目，并支持翻页途中被新导航打断（issue #365）", async () => {
+    const h = setupHarness();
+    h.invoke
+      .mockResolvedValueOnce({
+        entries: [{ uri: "sftp:/big/a.txt", name: "a.txt", kind: "file" }],
+        listingId: "list-1",
+        nextOffset: 1,
+        totalCount: 2,
+      })
+      .mockResolvedValueOnce({
+        entries: [{ uri: "sftp:/big/b.txt", name: "b.txt", kind: "file" }],
+        listingId: "list-1",
+        totalCount: 2,
+      });
+
+    await h.nav.loadDirectory("/big");
+    expect(h.invoke).toHaveBeenNthCalledWith(1, "sftp/list", {
+      sessionId: "s1",
+      path: "/big",
+      includeOwner: false,
+    });
+    expect(h.invoke).toHaveBeenNthCalledWith(2, "sftp/list", {
+      sessionId: "s1",
+      path: "/big",
+      listingId: "list-1",
+      offset: 1,
+    });
+    expect(h.entries.value.map((entry) => entry.name)).toEqual(["a.txt", "b.txt"]);
+    expect(h.currentPath.value).toBe("/big");
+
+    // 模拟翻页中途切换到 /fast：旧分页在第二页响应回来后被 epoch 丢弃，不再续取第三页。
+    let resolveSlowPage2!: (value: unknown) => void;
+    const slowPage2 = new Promise((resolve) => { resolveSlowPage2 = resolve; });
+    h.invoke.mockReset();
+    h.invoke
+      .mockResolvedValueOnce({
+        entries: [{ uri: "sftp:/slow/1", name: "1", kind: "file" }],
+        listingId: "list-slow",
+        nextOffset: 1,
+        totalCount: 3,
+      })
+      .mockReturnValueOnce(slowPage2)
+      .mockResolvedValueOnce({
+        entries: [{ uri: "sftp:/fast/ok.txt", name: "ok.txt", kind: "file" }],
+      });
+
+    const slowPromise = h.nav.loadDirectory("/slow");
+    await Promise.resolve();
+    await Promise.resolve();
+    const fastPromise = h.nav.loadDirectory("/fast");
+    await fastPromise;
+    resolveSlowPage2({
+      entries: [{ uri: "sftp:/slow/2", name: "2", kind: "file" }],
+      listingId: "list-slow",
+      nextOffset: 2,
+      totalCount: 3,
+    });
+    await slowPromise;
+
+    expect(h.currentPath.value).toBe("/fast");
+    expect(h.entries.value.map((entry) => entry.name)).toEqual(["ok.txt"]);
+    expect(h.invoke).toHaveBeenCalledTimes(3);
+  });
 });

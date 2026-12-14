@@ -1,15 +1,16 @@
 use super::sftp_helpers::{
-    content_type_for_path, enrich_owner_names, join_all_local, SYMLINK_PROBE_BATCH,
+    cmp_name_case_insensitive, content_type_for_path, enrich_owner_names, join_all_local,
+    SYMLINK_PROBE_BATCH,
 };
 use super::transfer_paths::{commit_remote_file, remote_transfer_paths};
 use super::*;
 
 impl SshRuntime {
-    /// `sftp/list`：目录列表。编码偏好为 latin-1（M14-B）时改走裸包客户端
-    /// 拿原始文件名字节（russh-sftp 的反序列化层对文件名做 lossy UTF-8 解码，
-    /// 原始字节只能由 raw 路径取得），显示名按 latin-1 解码、传输路径用
-    /// `%XX` 转义形式；raw 不可用时回退高层客户端。auto 模式保持原路径
-    /// （字节往返无损），仅按 wire 名是否含 U+FFFD 标记 `lossy`。
+    /// `sftp/list`：目录列表。优先走会话复用的 `RawSftp::readdir_pipelined` 慢启动
+    /// 流水线（非兼容模式最高 16 路并发、兼容模式 1 路串行，绕开 `russh-sftp`
+    /// 3.0.1 `read_dir` 的串行 RTT 与 O(N²) 拷贝，issue #365）；裸包通道不可用
+    /// （如 SFTPv4+ 服务器）时回退高层客户端。`auto` 与 `latin-1` 保持既有编码、
+    /// 符号链接探测与属主名增强语义不变。
     pub async fn sftp_list_path(
         &self,
         session_id: &str,
@@ -18,22 +19,18 @@ impl SshRuntime {
         encoding: NameEncoding,
     ) -> Result<Vec<SftpEntry>, String> {
         let path = normalize_remote_path(path)?;
-        let mut result = if encoding == NameEncoding::Latin1 {
-            match self.raw_list_entries(session_id, &path, encoding).await {
-                Ok(entries) => entries,
-                Err(error) => {
-                    eprintln!(
-                        "[ssh-sftp-plugin] raw byte listing unavailable, falling back: {error}"
-                    );
-                    self.crate_list_entries(session_id, &path, include_owner)
-                        .await?
-                }
+        let mut result = match self
+            .raw_list_entries(session_id, &path, include_owner, encoding)
+            .await
+        {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("[ssh-sftp-plugin] pipelined listing unavailable, falling back: {error}");
+                self.crate_list_entries(session_id, &path, include_owner)
+                    .await?
             }
-        } else {
-            self.crate_list_entries(session_id, &path, include_owner)
-                .await?
         };
-        if include_owner {
+        if include_owner && encoding != NameEncoding::Latin1 {
             // One extra read-only round trip upgrades numeric ids to names on
             // SFTPv3 servers (OpenSSH): `ls -l` puts owner/group in fields 3/4.
             // Any failure (no shell, no `ls`, timeout) keeps the numeric or
@@ -45,9 +42,20 @@ impl SshRuntime {
             let right_dir = right.kind == "directory";
             right_dir
                 .cmp(&left_dir)
-                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                .then_with(|| cmp_name_case_insensitive(&left.name, &right.name))
         });
         Ok(result)
+    }
+
+    pub(crate) async fn drop_raw_list_client(&self, session_id: &str) {
+        let slot = self
+            .raw_list_clients
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id));
+        if let Some(slot) = slot {
+            *slot.lock().await = None;
+        }
     }
 
     /// 高层客户端（russh-sftp）路径：合法 UTF-8 服务器下字节往返无损。
@@ -126,53 +134,108 @@ impl SshRuntime {
         Ok(result)
     }
 
-    /// latin-1 路径：裸包客户端取原始字节。显示名 = latin-1 解码（忠实）；
-    /// 传输名 = `%XX` 转义的 wire 形式（合法 UTF-8 字节按字符透传，与高层
-    /// 路径完全一致）。属主增强不做（exec 通道对转义名不可靠），保持空值。
+    /// 流水线裸包路径（`auto` 与 `latin-1` 共用，issue #365）：会话级复用通道
+    /// 免除切目录握手 RTT；非 compat 模式慢启动至 16 路并发 `READDIR`，兼容模式
+    /// 严格 1 路串行；通道出错时立即清槽并在未拿到文件级错误时由上层回退。
     async fn raw_list_entries(
         &self,
         session_id: &str,
         path: &str,
+        include_owner: bool,
         encoding: NameEncoding,
     ) -> Result<Vec<SftpEntry>, String> {
-        let mut client = self.raw_sftp_client(session_id).await?;
-        let raw_entries = client.readdir(path.as_bytes()).await?;
-        let mut result: Vec<SftpEntry> = Vec::with_capacity(raw_entries.len());
-        let mut probes: Vec<(usize, Vec<u8>)> = Vec::new();
-        for entry in raw_entries
-            .into_iter()
-            .filter(|entry| entry.name.as_slice() != b"." && entry.name.as_slice() != b"..")
-        {
-            let display = sftp_name::decode_display_name(&entry.name, encoding);
-            let wire_name = sftp_name::escape_wire(&entry.name);
-            let wire_path = sftp_name::join_wire_name(path, &wire_name);
-            let kind = classify_raw_kind(entry.attrs.permissions);
-            if kind == "symlink" {
-                // 探测路径与 READDIR 同一字节口径（父路径 + 原始名字），
-                // 不经过 wire 转义，否则含非 ASCII 字节的链接名探测不到。
-                probes.push((
-                    result.len(),
-                    sftp_name::join_raw_path(path.as_bytes(), &entry.name),
-                ));
-            }
-            result.push(SftpEntry {
-                lossy: display.lossy,
-                name: display.text,
-                uri: sftp_uri(&wire_path),
-                kind,
-                size: entry.attrs.size,
-                modified_at: entry.attrs.mtime.map(u64::from),
-                permissions: entry.attrs.permissions.map(format_permissions),
-                content_type: content_type_for_path(&wire_path),
-                owner: None,
-                group: None,
-                target_kind: None,
-            });
+        let slot = {
+            let mut map = self
+                .raw_list_clients
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            map.entry(session_id.to_string())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(None)))
+                .clone()
+        };
+        let mut guard = slot.lock().await;
+        if guard.as_ref().is_some_and(sftp_raw::RawSftp::is_poisoned) {
+            *guard = None;
         }
-        // issue #330：仅 symlink 条目各付一次 STAT（服务器跟随链接），
-        // 普通文件/目录零额外往返。
-        // 成批发出、按 id 收齐（每批 64 个）：逐个等待让每个链接多付一个 RTT。
-        for batch in probes.chunks(SYMLINK_PROBE_BATCH) {
+        if guard.is_none() {
+            *guard = Some(self.raw_sftp_client(session_id).await?);
+        }
+        let client = guard.as_mut().expect("raw list client just ensured");
+        let compat = crate::preferences::sftp_compat_mode(&self.data_dir);
+        let pipeline_depth = if compat {
+            1
+        } else {
+            sftp_raw::RAW_READDIR_PIPELINE_DEPTH
+        };
+        let mut result: Vec<SftpEntry> = Vec::new();
+        let mut probes: Vec<(usize, Vec<u8>)> = Vec::new();
+        let pipe = client
+            .readdir_pipelined(path.as_bytes(), pipeline_depth, |batch| {
+                result.reserve(batch.len());
+                for entry in batch {
+                    if entry.name.as_slice() == b"." || entry.name.as_slice() == b".." {
+                        continue;
+                    }
+                    let kind = classify_raw_kind(entry.attrs.permissions);
+                    if kind == "symlink" {
+                        probes.push((
+                            result.len(),
+                            sftp_name::join_raw_path(path.as_bytes(), &entry.name),
+                        ));
+                    }
+                    let (name, uri, lossy, content_path) = match encoding {
+                        NameEncoding::Latin1 => {
+                            let display = sftp_name::decode_display_name(&entry.name, encoding);
+                            let wire_name = sftp_name::escape_wire(&entry.name);
+                            let wire_path = sftp_name::join_wire_name(path, &wire_name);
+                            (display.text, sftp_uri(&wire_path), display.lossy, wire_path)
+                        }
+                        NameEncoding::Auto => {
+                            let name = String::from_utf8_lossy(&entry.name).into_owned();
+                            let lossy = sftp_name::is_lossy_wire(&name);
+                            let full = if path == "/" {
+                                format!("/{name}")
+                            } else {
+                                format!("{}/{name}", path.trim_end_matches('/'))
+                            };
+                            (name, sftp_uri(&full), lossy, full)
+                        }
+                    };
+                    let (owner, group) = if include_owner && encoding != NameEncoding::Latin1 {
+                        (
+                            entry.attrs.uid.map(|uid| uid.to_string()),
+                            entry.attrs.gid.map(|gid| gid.to_string()),
+                        )
+                    } else {
+                        (None, None)
+                    };
+                    result.push(SftpEntry {
+                        lossy,
+                        name,
+                        uri,
+                        kind,
+                        size: entry.attrs.size,
+                        modified_at: entry.attrs.mtime.map(u64::from),
+                        permissions: entry.attrs.permissions.map(format_permissions),
+                        content_type: content_type_for_path(&content_path),
+                        owner,
+                        group,
+                        target_kind: None,
+                    });
+                }
+                Ok(true)
+            })
+            .await;
+        if let Err(error) = pipe {
+            if client.is_poisoned() || is_channel_level_sftp_error(&error) {
+                *guard = None;
+            }
+            return Err(error);
+        }
+        // issue #330：仅 symlink 条目各付一次 STAT（服务器跟随链接），每批 64 个；
+        // 兼容模式连同探测一起退回严格串行（旧服务器未必吃得下并发 STAT）。
+        let probe_batch = if compat { 1 } else { SYMLINK_PROBE_BATCH };
+        for batch in probes.chunks(probe_batch) {
             let paths: Vec<Vec<u8>> = batch.iter().map(|(_, path)| path.clone()).collect();
             match client.stat_many(&paths).await {
                 Ok(attrs) => {
@@ -183,10 +246,11 @@ impl SshRuntime {
                         }
                     }
                 }
-                // 探测只是增强信息：整批失败（超时/失步）不留不带目标的
-                // 列表照样返回，与单探测失败时的行为一致。
                 Err(error) => {
                     eprintln!("[ssh-sftp-plugin] symlink target probe batch failed: {error}");
+                    if client.is_poisoned() {
+                        *guard = None;
+                    }
                     break;
                 }
             }

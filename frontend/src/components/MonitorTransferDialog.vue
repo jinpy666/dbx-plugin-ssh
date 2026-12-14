@@ -8,6 +8,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { Folder, Loader2, X } from "@lucide/vue";
 import type { MonitorConnectionRow } from "../lib/monitorProtocol";
 import { formatRelayBytes, relayPlanError, type RelayStartInput } from "../lib/hostTransfer";
+import { fetchAllSftpListEntries, type SftpListPageResponse } from "../lib/sftpListPages";
 
 /** 大文件二次确认阈值（DESIGN_MONITOR_PANEL §13.4）。 */
 const LARGE_SOURCE_BYTES = 1024 ** 3;
@@ -102,8 +103,13 @@ function joinPath(dir: string, name: string): string {
 }
 
 async function list(connectionId: string, path: string): Promise<RemoteEntry[]> {
-  const result = (await props.api.invoke("sftp/list", { connectionId, path })) as { entries?: RemoteEntry[] } | null;
-  return result?.entries ?? [];
+  const { entries } = await fetchAllSftpListEntries<RemoteEntry>(async (cursor) =>
+    (await props.api.invoke(
+      "sftp/list",
+      cursor ? { connectionId, path, listingId: cursor.listingId, offset: cursor.offset } : { connectionId, path },
+    )) as SftpListPageResponse<RemoteEntry> | null,
+  );
+  return entries;
 }
 
 async function loadHome(connectionId: string): Promise<string> {
@@ -111,17 +117,27 @@ async function loadHome(connectionId: string): Promise<string> {
   return result?.path ?? "/";
 }
 
+// 两栏各自的列表请求序号：多页续取的 await 拉长了竞态窗口，快速切目录/换主机时
+// 迟到的旧列表不得覆盖新视图，也不得清掉新请求的 loading 或报出过时错误。
+let sourceListSeq = 0;
+let targetListSeq = 0;
+
 async function loadSource(path: string): Promise<void> {
-  if (!sourceId.value) return;
+  const source = sourceId.value;
+  if (!source) return;
+  const seq = ++sourceListSeq;
   sourceLoading.value = true;
   try {
     sourceDir.value = path;
     sourcePath.value = path;
-    sourceEntries.value = await list(sourceId.value, path);
+    const entries = await list(source, path);
+    if (seq !== sourceListSeq) return;
+    sourceEntries.value = entries;
   } catch (error) {
+    if (seq !== sourceListSeq) return;
     localError.value = String((error as Error)?.message ?? error);
   } finally {
-    sourceLoading.value = false;
+    if (seq === sourceListSeq) sourceLoading.value = false;
   }
 }
 
@@ -130,56 +146,78 @@ async function loadSource(path: string): Promise<void> {
  * 不把 “not a directory” 当成用户错误弹出来。
  */
 async function onSourcePathChange(): Promise<void> {
-  if (!sourceId.value) return;
+  const source = sourceId.value;
+  if (!source) return;
   const path = sourcePath.value.trim();
   if (!path.startsWith("/")) return;
+  const seq = ++sourceListSeq;
   sourceLoading.value = true;
   localError.value = "";
   try {
     sourceDir.value = path;
-    sourceEntries.value = await list(sourceId.value, path);
+    const entries = await list(source, path);
+    if (seq !== sourceListSeq) return;
+    sourceEntries.value = entries;
   } catch {
+    if (seq !== sourceListSeq) return;
     const parent = parentPath(path);
     sourceDir.value = parent;
     sourcePath.value = path;
     try {
-      sourceEntries.value = await list(sourceId.value, parent);
+      const entries = await list(source, parent);
+      if (seq !== sourceListSeq) return;
+      sourceEntries.value = entries;
     } catch (error) {
+      if (seq !== sourceListSeq) return;
       sourceEntries.value = [];
       localError.value = String((error as Error)?.message ?? error);
     }
   } finally {
-    sourceLoading.value = false;
+    if (seq === sourceListSeq) sourceLoading.value = false;
   }
 }
 
 async function loadTarget(path: string): Promise<void> {
-  if (!targetId.value) return;
+  const target = targetId.value;
+  if (!target) return;
+  const seq = ++targetListSeq;
   targetLoading.value = true;
   try {
     targetDir.value = path;
-    targetEntries.value = await list(targetId.value, path);
+    const entries = await list(target, path);
+    if (seq !== targetListSeq) return;
+    targetEntries.value = entries;
   } catch (error) {
+    if (seq !== targetListSeq) return;
     localError.value = String((error as Error)?.message ?? error);
   } finally {
-    targetLoading.value = false;
+    if (seq === targetListSeq) targetLoading.value = false;
   }
 }
 
 async function onSourceHostChange(): Promise<void> {
   localError.value = "";
-  if (targetId.value === sourceId.value || !targetId.value) {
+  const source = sourceId.value;
+  if (targetId.value === source || !targetId.value) {
     targetId.value = targetHosts.value[0]?.id ?? "";
   }
-  const home = await loadHome(sourceId.value);
+  const home = await loadHome(source);
+  // 取 home 期间主机又切走了：本次作废，交给后一次切换收尾。
+  if (source !== sourceId.value) return;
   await loadSource(home);
   // 目标可能因源切换而改选（原本是同一台），始终按当前目标重载。
-  if (targetId.value) await loadTarget(await loadHome(targetId.value));
+  const target = targetId.value;
+  if (target) {
+    const targetHome = await loadHome(target);
+    if (target === targetId.value) await loadTarget(targetHome);
+  }
 }
 
 async function onTargetHostChange(): Promise<void> {
   localError.value = "";
-  await loadTarget(await loadHome(targetId.value));
+  const target = targetId.value;
+  const home = await loadHome(target);
+  if (target === targetId.value) await loadTarget(home);
 }
 
 function onSourceEntry(entry: RemoteEntry): void {

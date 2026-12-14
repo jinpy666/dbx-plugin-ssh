@@ -414,7 +414,11 @@ fn parse_ls_output(directory: &str, ls_output: &str, kinds: &LinkKinds) -> Vec<S
 }
 
 /// Lists a directory via sudo `ls -laH` (tiny-rdm ListDirSudo) + #330 link probe.
-pub async fn list_dir(runtime: &SshRuntime, session_id: &str, path: &str) -> Result<Value, String> {
+pub async fn list_dir(
+    runtime: &SshRuntime,
+    session_id: &str,
+    path: &str,
+) -> Result<Vec<SftpEntry>, String> {
     link_probe::list_dir(runtime, session_id, path).await
 }
 
@@ -422,13 +426,7 @@ pub async fn list_dir(runtime: &SshRuntime, session_id: &str, path: &str) -> Res
 // read_file / write_file
 // ---------------------------------------------------------------------------
 
-/// Per-call ceiling for `sudo/readFile`: the read rides `exec` output, so a
-/// read-to-end over a huge root file buffers the whole thing through the
-/// output String + base64 decode + re-encode (≈4× file size in RSS) before
-/// anyone can react. Callers page with offset/length (the workbench always
-/// passes an explicit length); a 0 length — the legacy "read to end" shape —
-/// is clamped to this ceiling and reported through `truncated`, matching the
-/// chunked contract of every other transfer lane.
+/// `sudo/readFile` per-call ceiling (exec buffers ≈4× RSS); length=0 clamps here and sets `truncated`.
 pub const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Reads a byte range via sudo `tail -c`/`head -c` and returns it base64

@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from "vue";
 import { pluginStore } from "../lib/pluginStore";
 import type { SftpSideQuickPath } from "../components/SideNavPanel.vue";
 import type { SftpEntryKind } from "../lib/sftpEntries";
+import { fetchAllSftpListEntries, type SftpListPageResponse } from "../lib/sftpListPages";
 import { applyTreeChildren, createTreeRoot, markTreeStale, type DirTreeNode } from "../lib/sftpDirTree";
 
 /** SFTP 侧栏（tree/quick 双 tab）：形态偏好持久化、目录树懒加载与刷新、
@@ -36,6 +37,16 @@ watch(sftpShowHidden, () => {
   markTreeStale(sftpTree.value);
 });
 
+// 树请求纪元：会话切换与整树刷新都会让在途列表作废。多页续取的 await 明显拉长了
+// 竞态窗口，迟到的旧目录子节点不得挂回新会话/新树的同名路径上。
+let treeEpoch = 0;
+watch(() => session.value?.sessionId, () => {
+  treeEpoch += 1;
+});
+// 节点最近一次在途请求的序号：同一节点被再次展开（刷新后重拉）时，旧请求既不
+// 能挂子节点，也不能抢在新请求之前清掉 loading。
+const nodeRequests = new WeakMap<DirTreeNode, number>();
+
 // ---- SFTP 侧栏（tree/quick 双 tab）--------------------------------------------
 
 /** quick tab 条目：home 探测结果置顶 + SFTP_QUICK_PATHS 静态列表（去重）。 */
@@ -57,19 +68,33 @@ async function expandSideTreeNode(node: DirTreeNode, quiet = false) {
   if (!node.loaded) {
     if (!session.value) return;
     node.loading = true;
+    const epoch = treeEpoch;
+    const requestId = (nodeRequests.get(node) ?? 0) + 1;
+    nodeRequests.set(node, requestId);
+    // 结果仍然有效：纪元未变（未换会话/未整树刷新）且该节点没有更新的请求顶上来。
+    const stillValid = () => epoch === treeEpoch && nodeRequests.get(node) === requestId;
+    const isLatest = () => nodeRequests.get(node) === requestId;
     try {
-      const result = await window.dbxPlugin.invoke<{ entries: SideDirEntry[] }>(sudoMode.value ? "sudo/listDir" : "sftp/list", {
-        sessionId: session.value.sessionId,
-        path: node.path,
-      });
-      applyTreeChildren(sftpTree.value, node.path, result.entries.map((entry) => ({ path: pathFromUri(entry.uri), name: entry.name, kind: entry.kind })), sftpShowHidden.value);
+      const method = sudoMode.value ? "sudo/listDir" : "sftp/list";
+      const sessionId = session.value.sessionId;
+      const fetched = await fetchAllSftpListEntries<SideDirEntry>((cursor) =>
+        window.dbxPlugin.invoke<SftpListPageResponse<SideDirEntry>>(
+          method,
+          cursor
+            ? { sessionId, path: node.path, listingId: cursor.listingId, offset: cursor.offset }
+            : { sessionId, path: node.path },
+        ),
+      );
+      if (!stillValid()) return;
+      applyTreeChildren(sftpTree.value, node.path, fetched.entries.map((entry) => ({ path: pathFromUri(entry.uri), name: entry.name, kind: entry.kind })), sftpShowHidden.value);
     } catch (cause) {
       // 用户点击展开失败要有反馈，不能静默（对标 files 插件 P-FILES 反馈）；连接后的
       // 自动根展开（quiet）失败不弹全局横幅（#209：MFA 刚通过/堡垒机列表上必败），
       // 节点保持未加载，下次手动展开或再次 ensure 时重试。
-      if (!quiet) showError(cause);
+      if (!quiet && stillValid()) showError(cause);
     } finally {
-      node.loading = false;
+      // 被同节点新请求顶替的旧请求不清 loading，留给仍在途的新请求收尾。
+      if (isLatest()) node.loading = false;
     }
     return;
   }
@@ -83,8 +108,9 @@ function ensureSideTreeRoot() {
   if (!root.loaded && !root.loading) void expandSideTreeNode(root, true);
 }
 
-/** 侧栏刷新按钮：整树标记重拉后重展开根。 */
+/** 侧栏刷新按钮：整树标记重拉后重展开根（在途的旧列表随之作废）。 */
 function refreshSideTree() {
+  treeEpoch += 1;
   const root = sftpTree.value;
   markTreeStale(root);
   root.expanded = false;

@@ -2926,6 +2926,69 @@ def main() -> None:
                 raise AssertionError(f"removed dir still listed per MCP tool: {remaining[:10]}…")
             print("    mcp list/stat + shell-mutation round-trip ok")
 
+        def case_sftp_list_pagination():
+            """issue #365: 数万条目的目录经 sftp/list 快照分页全量返回——
+            首页带 listingId/nextOffset/totalCount，续页以 offset 拉取，
+            每页 JSON < 8 MiB 帧上限；条目经 ssh_exec 在 /tmp 下批量创建。"""
+            stamp = int(time.time())
+            base = f"/tmp/.dbx-smoke-biglist-{stamp}"
+            count = 24000
+            # ~140 字符长名：单条 JSON ≈220B，24k 条 ≈5.2 MiB > 4 MiB 页阈值，
+            # 必然触发分页（且总响应超 8 MiB 帧上限——旧行为会静默卡死）。
+            pad = "x" * 110
+            call_tool_embedded(
+                "ssh_exec",
+                {"command": (
+                    f"mkdir -p '{base}' && cd '{base}' && "
+                    f"awk -v pad='{pad}' 'BEGIN{{for(i=0;i<{count};i++) "
+                    f"printf \"%06d-%s\\n\", i, pad}}' | xargs -n 400 touch"
+                )},
+                connection_id=connection_id, timeout=180.0)
+            try:
+                start = time.monotonic()
+                first = client.request("sftp/list", {"sessionId": session_id, "path": base},
+                                       timeout=120.0)
+                pages = 1
+                collected = len(first.get("entries") or [])
+                listing_id = first.get("listingId")
+                offset = first.get("nextOffset")
+                total = first.get("totalCount")
+                print(f"    page1: {collected}/{total} entries, "
+                      f"listingId={listing_id!r} nextOffset={offset}")
+                if not listing_id or not isinstance(offset, int) or total != count:
+                    raise AssertionError(f"page1 shape: listingId={listing_id!r} "
+                                          f"nextOffset={offset!r} totalCount={total!r}")
+                while isinstance(offset, int):
+                    page = client.request(
+                        "sftp/list",
+                        {"sessionId": session_id, "path": base,
+                         "listingId": listing_id, "offset": offset},
+                        timeout=120.0)
+                    rows = page.get("entries") or []
+                    if not rows:
+                        raise AssertionError(f"page at offset={offset} returned 0 entries")
+                    if page.get("totalCount") != total:
+                        raise AssertionError(f"totalCount drifted: {page.get('totalCount')!r}")
+                    collected += len(rows)
+                    pages += 1
+                    offset = page.get("nextOffset")
+                elapsed = time.monotonic() - start
+                print(f"    {pages} pages, {collected} entries in {elapsed:.2f}s")
+                if collected != count:
+                    raise AssertionError(f"collected {collected} != {count} across {pages} pages")
+                # 快取末页后即释放：再拉首页不应复用旧 listingId（新快照）。
+                replay = client.request("sftp/list", {"sessionId": session_id, "path": base},
+                                        timeout=120.0)
+                if replay.get("listingId") == listing_id and replay.get("nextOffset"):
+                    raise AssertionError("drained listing snapshot was reused")
+            finally:
+                call_tool_embedded(
+                    "ssh_exec",
+                    {"command": f"rm -rf '{base}'"},
+                    connection_id=connection_id, timeout=120.0)
+        report.run("sftp/list paginated big directory (#365)", "sftp/list",
+                   case_sftp_list_pagination)
+
         print("\n--- alert triage + audit group ---")
         report.run("ssh/alert/triage normalize+classify+playbook", "ssh/alert/triage",
                    case_alert_triage)

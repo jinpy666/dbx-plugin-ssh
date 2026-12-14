@@ -8,8 +8,6 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
-
 use super::{
     is_unsupported_option_error, parse_ls_output, shell_quote, sudo_exec, TIMEOUT_LIST_SECS,
 };
@@ -145,7 +143,7 @@ pub(super) async fn list_dir(
     runtime: &SshRuntime,
     session_id: &str,
     path: &str,
-) -> Result<Value, String> {
+) -> Result<Vec<SftpEntry>, String> {
     let path = normalize_remote_path(path)?;
     let nonce = new_probe_nonce();
     let gnu = list_command(&path, true, &nonce);
@@ -159,8 +157,7 @@ pub(super) async fn list_dir(
         }
         Err(error) => return Err(error),
     };
-    let entries = parse_listing_output(&path, &output, &nonce);
-    Ok(json!({ "entries": entries }))
+    Ok(parse_listing_output(&path, &output, &nonce))
 }
 
 #[cfg(test)]

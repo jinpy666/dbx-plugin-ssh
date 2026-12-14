@@ -321,6 +321,7 @@ describe("workbench localization", () => {
       "errors.probeOutput",
       "errors.remoteNotFound",
       "errors.sessionChanged",
+      "errors.sftpListExpired",
       "errors.workbenchDetached",
     ]);
     for (const locale of locales) {

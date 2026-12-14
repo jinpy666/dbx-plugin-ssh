@@ -47,6 +47,7 @@ mod sftp_ext;
 mod sftp_extract;
 #[cfg(test)]
 mod sftp_extract_tests;
+mod sftp_list_pages;
 mod sftp_name;
 mod sftp_raw;
 mod sftp_tar_job;
@@ -119,6 +120,8 @@ struct Plugin {
     docker_streams: docker::StreamRegistry,
     /// 分块本机落盘会话表（local/save/*，issue #361），绕开 8MiB JSON 帧上限。
     local_saves: local_save_stream::LocalSaveRegistry,
+    /// 超大目录分页快照缓存（sftp/list 与 sudo/listDir，issue #365）。
+    list_pages: sftp_list_pages::ListingPageCache,
 }
 
 impl Plugin {
@@ -154,6 +157,7 @@ impl Plugin {
             monitors: monitor::MonitorRegistry::new(),
             docker_streams: docker::StreamRegistry::new(),
             local_saves: local_save_stream::LocalSaveRegistry::new(),
+            list_pages: sftp_list_pages::ListingPageCache::new(),
         })
     }
 
@@ -1193,7 +1197,10 @@ impl Plugin {
                 Ok(json!({ "path": path }))
             }
             "sftp/list" => {
-                let session_id = self.filesystem_session(&params)?;
+                let session_id = match self.list_pages.try_page_request("sftp/list", &params) {
+                    Some(page) => return page,
+                    None => self.filesystem_session(&params)?,
+                };
                 let path = required_string(&params, "path")?;
                 let include_owner = params
                     .get("includeOwner")
@@ -1207,7 +1214,7 @@ impl Plugin {
                     include_owner,
                     encoding,
                 ))?;
-                Ok(json!({ "entries": entries }))
+                Ok(self.list_pages.sftp_list(&session_id, &params, entries))
             }
             "sftp/read" => {
                 let session_id = required_string(&params, "sessionId")?;
@@ -1764,10 +1771,15 @@ impl Plugin {
                 Ok(json!({ "success": true }))
             }
             "sudo/listDir" => {
-                let session_id = required_string(&params, "sessionId")?;
+                let session_id = match self.list_pages.try_page_request("sudo/listDir", &params) {
+                    Some(page) => return page,
+                    None => required_string(&params, "sessionId")?,
+                };
                 let path = required_string(&params, "path")?;
-                self.runtime
-                    .block_on(sudo_fs::list_dir(&self.ssh, session_id, path))
+                let entries = self
+                    .runtime
+                    .block_on(sudo_fs::list_dir(&self.ssh, session_id, path))?;
+                Ok(self.list_pages.sudo_list(session_id, &params, entries))
             }
             "sudo/readFile" => {
                 let session_id = required_string(&params, "sessionId")?;
@@ -2285,18 +2297,19 @@ impl Plugin {
     }
 
     fn filesystem_list(&self, params: Value) -> Result<Value, String> {
-        let session_id = self.filesystem_session(&params)?;
+        let session_id = match self.list_pages.try_page_request("filesystem/list", &params) {
+            Some(page) => return page,
+            None => self.filesystem_session(&params)?,
+        };
         let path = filesystem_path(&params)?;
-        // Host filesystem-provider listings stay on the zero-round-trip path;
-        // owner names are opt-in via `sftp/list` only.
-        // 宿主 filesystem-provider 列表固定 auto：编码容错只面向 SFTP 面板。
+        // 宿主 filesystem-provider 列表保持零往返、固定 auto（编码容错只面向 SFTP 面板）；owner 仅经 `sftp/list` 按需取。
         let entries = self.runtime.block_on(self.ssh.sftp_list_path(
             &session_id,
             &path,
             false,
             sftp_name::NameEncoding::Auto,
         ))?;
-        Ok(json!({ "entries": entries }))
+        Ok(self.list_pages.fs_list(&session_id, &params, entries))
     }
 
     fn filesystem_read(&self, params: Value) -> Result<Value, String> {
