@@ -6,6 +6,9 @@ import type { Terminal } from "@xterm/xterm";
  * See xterm.js #5887, #6045 and #6144. This adapter owns only single-byte
  * printable text outside a real composition; every other input stays on
  * xterm's normal path.
+ *
+ * 部分逻辑参考 apolloqi123/dbx-plugin-remotex（MIT）：组合后的 80 ms 抑制窗口
+ * （post-composition suppress window）。
  */
 
 export type WebkitKeydownDecision = "pass" | "suppress";
@@ -32,10 +35,23 @@ export interface WebkitInputController {
   input(sample: WebkitInputSample): string | undefined;
   compositionStart(): void;
   compositionEnd(at: number): void;
+  /**
+   * Returns true when the adapter should suppress xterm's own input
+   * processing (even if it doesn't emit data itself) to prevent
+   * double-emission after a CJK IME commit.
+   */
+  shouldSuppressXtermInput(at: number): boolean;
 }
 
 const NORMAL_KEYDOWN_WINDOW_MS = 150;
 const COMPOSITION_SETTLE_MS = 5;
+/**
+ * After compositionEnd, xterm.js emits the committed text through onData.
+ * On macOS WKWebView the IME can also fire insertText input events for the
+ * same characters within ~80 ms of the commit.  Suppressing those prevents
+ * double-typing when switching from a CJK IME back to English mid-word.
+ */
+const POST_COMPOSITION_SUPPRESS_MS = 80;
 
 function directText(value: string | null): string | undefined {
   if (!value) return undefined;
@@ -54,6 +70,14 @@ export function createWebkitInputController(): WebkitInputController {
   let imeKeydownBeforeInput = false;
   let imeKeydownAfterInputExpected = false;
   let normalKeydown: { key: string; at: number } | undefined;
+  /**
+   * Track keyCode=229 keydowns that arrive DURING composition.  When
+   * compositionEnd fires, xterm emits the committed text through onData,
+   * but the IME may also fire insertText input events for the same ASCII
+   * characters.  This flag lets us suppress those duplicates without
+   * blocking legitimate fast typing after the switch.
+   */
+  let imeKeydownDuringComposition = false;
 
   function clearPendingKeys() {
     imeKeydownBeforeInput = false;
@@ -64,7 +88,12 @@ export function createWebkitInputController(): WebkitInputController {
   return {
     keydown(sample) {
       const key = directKey(sample);
-      if (!key || composing) return "pass";
+      if (!key || composing) {
+        // Even while composing, remember keyCode=229 so we can tell apart
+        // post-commit IME inserts from genuine keystrokes after the switch.
+        if (composing && sample.keyCode === 229) imeKeydownDuringComposition = true;
+        return "pass";
+      }
 
       if (sample.keyCode === 229) {
         // Do not let xterm arm _keyDownSeen or start its deferred textarea
@@ -85,7 +114,25 @@ export function createWebkitInputController(): WebkitInputController {
 
     input(sample) {
       const data = sample.inputType === "insertText" && !sample.isComposing ? directText(sample.data) : undefined;
-      if (!data || composing || sample.at - compositionEndedAt <= COMPOSITION_SETTLE_MS) return undefined;
+      if (!data || composing) return undefined;
+
+      // Short settle window right after compositionEnd: xterm may still be
+      // flushing the textarea diff from the commit.
+      if (sample.at - compositionEndedAt <= COMPOSITION_SETTLE_MS) return undefined;
+
+      // Extended post-composition suppression, but ONLY when the input is
+      // preceded by a keyCode=229 keydown that arrived during composition.
+      // That pattern signals an IME commit whose text xterm already emitted
+      // through onData — suppressing avoids double-typing when switching
+      // from a CJK IME back to English mid-word.
+      if (
+        sample.at - compositionEndedAt <= POST_COMPOSITION_SUPPRESS_MS &&
+        imeKeydownDuringComposition
+      ) {
+        imeKeydownBeforeInput = false;
+        normalKeydown = undefined;
+        return undefined;
+      }
 
       if (imeKeydownBeforeInput) {
         imeKeydownBeforeInput = false;
@@ -108,12 +155,22 @@ export function createWebkitInputController(): WebkitInputController {
     compositionStart() {
       composing = true;
       clearPendingKeys();
+      imeKeydownDuringComposition = false;
     },
 
     compositionEnd(at) {
       composing = false;
       compositionEndedAt = at;
       clearPendingKeys();
+      // Keep imeKeydownDuringComposition alive so the input() handler can
+      // see it during the POST_COMPOSITION_SUPPRESS_MS window.
+    },
+
+    shouldSuppressXtermInput(at) {
+      return (
+        at - compositionEndedAt <= POST_COMPOSITION_SUPPRESS_MS &&
+        imeKeydownDuringComposition
+      );
     },
   };
 }
@@ -160,12 +217,22 @@ export function installMacWebkitInputFallback(options: {
       isComposing: event.isComposing,
       at: event.timeStamp,
     });
-    if (data === undefined) return;
-    event.stopImmediatePropagation();
-    // Stale direct commits would otherwise be rediscovered by a later
-    // keyCode=229 textarea diff. Screen-reader mode skips this adapter above.
-    textarea.value = "";
-    options.onData(data);
+    if (data !== undefined) {
+      event.stopImmediatePropagation();
+      // Stale direct commits would otherwise be rediscovered by a later
+      // keyCode=229 textarea diff. Screen-reader mode skips this adapter above.
+      textarea.value = "";
+      options.onData(data);
+      return;
+    }
+    // Even when the controller doesn't emit data, suppress xterm's own input
+    // processing within the post-composition window.  xterm's composition
+    // helper already emitted the committed text through onData; letting its
+    // textarea diff fire again would cause double-typing.
+    if (controller.shouldSuppressXtermInput(event.timeStamp)) {
+      event.stopImmediatePropagation();
+      textarea.value = "";
+    }
   };
 
   const onCompositionStart = (event: CompositionEvent) => {
