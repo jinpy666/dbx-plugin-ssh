@@ -787,7 +787,9 @@ fn fail(task: &TaskHandle, error: String) {
 /// the task failed. Every exit path closes the channel explicitly —
 /// dropping a russh Channel never sends SSH_MSG_CHANNEL_CLOSE, so the
 /// remote `while` loop would keep running forever (the invariant
-/// documented at exec.rs's abort_exec_channel).
+/// documented at exec.rs's abort_exec_channel). 停流 / watchdog 重开路径
+/// 先逐级 SSH signal 再关闭（W02）：非 PTY 通道的 EOF+CLOSE 不通知远端
+/// `while` 循环，不升级就每次重开漏一个 MaxSessions 槽。
 async fn run_fast_loop(
     handle: Arc<Handle<SshClient>>,
     task: Arc<TaskHandle>,
@@ -821,15 +823,19 @@ async fn run_fast_loop(
             tokio::select! {
                 biased;
                 _ = wait_cancelled_or_dropped(&mut cancel) => {
-                    close_channel(&mut channel).await;
+                    // 停流是主动取消：远端 `while` 循环还活着，非 PTY 通道
+                    // 的 EOF+CLOSE 不通知它——先逐级 signal 再关闭（W02）。
+                    crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
                     return;
                 }
                 waited = tokio::time::timeout(FAST_WATCHDOG, channel.wait()) => match waited {
                     // Watchdog: the stream stalled without an EOF — close
                     // and reopen (the counters keep their kernel values, so
-                    // the diff chain survives the restart).
+                    // the diff chain survives the restart). The stalled
+                    // script is still looping remotely: signal it too
+                    // (W02), or every reopen leaks one MaxSessions slot.
                     Err(_) => {
-                        close_channel(&mut channel).await;
+                        crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
                         break;
                     }
                     // EOF: the script never exits by itself, so a closed
@@ -879,7 +885,9 @@ async fn run_slow_loop(
         tokio::select! {
             biased;
             _ = wait_cancelled_or_dropped(&mut cancel) => {
-                close_channel(&mut channel).await;
+                // 停流是主动取消：远端 `while` 循环还活着，非 PTY 通道的
+                // EOF+CLOSE 不通知它——先逐级 signal 再关闭（W02）。
+                crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
                 return;
             }
             message = channel.wait() => match message {
@@ -934,10 +942,10 @@ async fn open_monitor_channel(
     Ok(channel)
 }
 
-/// Explicitly closes a monitor channel (EOF + CLOSE) so sshd reaps the
-/// remote script. Dropping the russh Channel is NOT enough — it never
-/// sends SSH_MSG_CHANNEL_CLOSE and the remote `while` loop would leak
-/// (same invariant as exec.rs's abort_exec_channel).
+/// Explicitly closes a monitor channel whose exec never started
+/// (`open_monitor_channel` failure): no remote process exists yet, so
+/// EOF + CLOSE is enough — the signal escalation (W02) is for teardown
+/// paths after a started script, see the cancel arms in the run loops.
 async fn close_channel(channel: &mut russh::Channel<Msg>) {
     let _ = channel.eof().await;
     let _ = channel.close().await;

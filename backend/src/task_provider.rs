@@ -638,7 +638,9 @@ async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
 
 /// Closes the channel so sshd reaps the remote command. Dropping a russh
 /// `Channel` never sends SSH_MSG_CHANNEL_CLOSE — the explicit close is what
-/// makes cancel/timeout a real teardown instead of a status flip.
+/// makes cancel/timeout a real teardown instead of a status flip. 只用于
+/// exec 未启动的取消臂与 PTY 会话（sshd 关闭时已对进程组发信号）；非 PTY
+/// 已启动脚本的取消/超时走 `exec_cancel::signal_and_close`（W02）。
 async fn close_channel(channel: &mut russh::Channel<russh::client::Msg>) {
     let _ = channel.eof().await;
     let _ = channel.close().await;
@@ -654,10 +656,12 @@ pub(crate) enum RunEnd {
 
 /// Opens a session channel, runs `script`, streams stdout/stderr lines
 /// through `on_log`, and honors cancel plus an optional deadline. On cancel
-/// or timeout the channel is closed before returning, so the remote process
-/// is reaped by sshd. Runs with `pty` merge stderr into stdout (protocol
-/// semantics); `on_tick` fires on the heartbeat cadence and is only passed
-/// by resident supervision (its return keeps the loop alive — never cancel).
+/// or timeout the channel is torn down before returning: 非 PTY 先逐级
+/// SSH signal 再 EOF+CLOSE（W02，远端脚本可能比通道活得久），PTY 依赖
+/// sshd 关闭时的进程组信号。Runs with `pty` merge stderr into stdout
+/// (protocol semantics); `on_tick` fires on the heartbeat cadence and is
+/// only passed by resident supervision (its return keeps the loop alive —
+/// never cancel).
 async fn run_streaming(
     handle: &Handle<SshClient>,
     script: &str,
@@ -707,7 +711,14 @@ async fn run_streaming(
             biased;
             _ = wait_cancelled(cancel) => {
                 flush_buffers!();
-                close_channel(&mut channel).await;
+                // W02：非 PTY 任务脚本（跟随/长驻）在通道关闭后仍会运行，
+                // 先逐级 SSH signal 再关闭；PTY 会话 sshd 关闭时已对进程
+                // 组发信号，无需重复。
+                if crate::ssh::exec_cancel::needs_signal_reap(pty, true) {
+                    crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
+                } else {
+                    close_channel(&mut channel).await;
+                }
                 return Ok(RunEnd::Cancelled);
             }
             _ = heartbeat.tick() => {
@@ -727,7 +738,12 @@ async fn run_streaming(
                 Ok(message) => message,
                 Err(()) => {
                     flush_buffers!();
-                    close_channel(&mut channel).await;
+                    // W02：超时同样是主动收尾，signal 语义同取消臂。
+                    if crate::ssh::exec_cancel::needs_signal_reap(pty, true) {
+                        crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
+                    } else {
+                        close_channel(&mut channel).await;
+                    }
                     return Ok(RunEnd::TimedOut);
                 }
             },

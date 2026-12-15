@@ -4,7 +4,11 @@
 //! [`super::logs_batch`]；本文件只做 I/O：
 //!
 //! - 数据源：本机 `Child`（argv 直呼，无 shell，`kill_on_drop`）或远端
-//!   SSH exec 通道（`EOF + CLOSE` 回收远端 `exec` 过的 CLI）。
+//!   SSH exec 通道。远端跟随命令（`docker logs -f`）在非 PTY 通道上
+//!   收不到关闭通知：取消 / TTL / 出错停流时先逐级发 SSH signal
+//!   （HUP → TERM → KILL，`ssh::exec_cancel`）再 EOF + CLOSE，否则远端
+//!   进程残留并长期占住 sshd `MaxSessions` 槽；远端自然退出（exited）
+//!   时进程已被 sshd 回收，EOF + CLOSE 即可。
 //! - 取消后先给 `STOP_GRACE` 自行退出，仍存活则 `kill()`（SIGKILL）并
 //!   `wait()` 回收（附录 C.2）；TTL 独立于取消路径兜底。
 //! - 回压：本地管道泵走有界队列，队列满即阻塞 read，OS 管道填满后 CLI
@@ -430,8 +434,16 @@ async fn run_ssh(
             }
         }
     };
-    let _ = channel.eof().await;
-    let _ = channel.close().await;
+    // 取消（stopped）/ TTL / 出错路径：远端跟随进程（docker logs -f）
+    // 大概率还活着，非 PTY 通道的 EOF+CLOSE 不会通知它——先逐级 SSH
+    // signal 再关闭，否则每次停流泄漏一个 `MaxSessions` 槽（W02）。
+    // 「exited」：对端已关闭通道，进程已被 sshd 回收，不再多发信号。
+    if outcome.reason == "exited" {
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+    } else {
+        crate::ssh::exec_cancel::signal_and_close(&mut channel).await;
+    }
     outcome
 }
 

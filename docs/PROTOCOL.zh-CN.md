@@ -60,7 +60,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `ssh/terminal/replay` | 从指定序号补发终端输出 |
 | `ssh/host-key/resolve` | 处理工作台内的主机密钥确认 |
 | `ssh/exec` | 在会话连接上执行远程命令，可选 Quick Sudo 提权；只读连接仅在连接开启 `allow_read_only_sudo` 且调用方携带 `readOnlySudoConfirmed: true` 时放行 sudo |
-| `ssh/exec/cancel` | 中止进行中的远程命令（按 `execId`） |
+| `ssh/exec/cancel` | 中止进行中的远程命令（按 `execId`）；收尾先逐级 SSH signal（HUP→TERM→KILL）再关闭，远端跟随命令不残留（非 PTY） |
 | `ssh/auto-sudo/decide` | 只读连接 Quick Sudo 二次确认：`{sessionId, requestId, approved}`。`requestId` 来自 `ssh/auto-sudo/approval-required` 事件，单次有效；过期/不匹配的请求返回 `matched: false` 且不注入凭据 |
 | `task/validate`、`task/execute`、`task/start`、`task/stop`、`task/status` | Scheduler Task Provider（`io.dbx.ssh.tasks`，冻结契约固定 RPC 面，调用方是宿主 Scheduler，详见「Scheduler Task Provider（task/\* 固定 RPC）」节） |
 | `completion/execute` | FIG 补全引擎的 generator 命令执行（local / ssh 双 target、超时竞速、输出上限、只读拒绝，见「completion/execute（补全 generator 执行）」节） |
@@ -327,7 +327,7 @@ sidecar 方法提供）。
 
 ## Quick Sudo 远程执行
 
-`ssh/exec` 参数为 `sessionId`、`command`、`sudo`（可选，默认 false）、`timeoutSecs`（可选，5–300 秒）、`execId`（可选，用于取消）、`readOnlySudoConfirmed`（可选，默认 false；仅工作台入口用于只读连接上已由用户确认的 sudo），返回 `output` 与 `exitCode`；`ssh/exec/cancel` 携带 `execId` 中止执行中的命令并返回取消错误。命令通道（sudo 与非 sudo）会先注入连接的 `set_env` 条目（见「会话环境与会话命令」），注入失败即报错。
+`ssh/exec` 参数为 `sessionId`、`command`、`sudo`（可选，默认 false）、`timeoutSecs`（可选，5–300 秒）、`execId`（可选，用于取消）、`readOnlySudoConfirmed`（可选，默认 false；仅工作台入口用于只读连接上已由用户确认的 sudo），返回 `output` 与 `exitCode`；`ssh/exec/cancel` 携带 `execId` 中止执行中的命令并返回取消错误。取消 / 超时的收尾对非 PTY 通道先逐级发 SSH signal（HUP→TERM→KILL，级间最多 100ms 等待对端关闭，总等待上限 200ms，signal 只发给被取消的那个通道）再 EOF+CLOSE——非 PTY 通道的裸关闭不通知远端子进程，跟随命令（如 `tail -f`）会残留并占住 sshd `MaxSessions` 槽；PTY 会话（exec 已启动）由 sshd 关闭时对进程组发信号，不重复发（例外：exec 尚未启动的预启动竞速臂仍发 signal 兜竞态，信号随已关闭通道丢弃、无害）。命令通道（sudo 与非 sudo）会先注入连接的 `set_env` 条目（见「会话环境与会话命令」），注入失败即报错。
 
 Quick Sudo（`sudo: true`）提供 sudo 远程执行服务：
 
@@ -844,7 +844,7 @@ MCP 面同名工具已随 #203 瘦身移出——容器巡检/生命周期走 `s
   - `docker/logs/end {streamId, reason: "exited"|"stopped"|"ttl"|"error", exitCode?}`：唯一终态；`ttl` 表示达到 30 分钟或 20 MiB 上限被 sidecar 主动停；`stopped` 来自 `stop`；`error` 表示运行期失败（另发 `docker/logs/error`）。重复 stop 不再发。
   - `docker/logs/error {streamId, error}`：通道建立后的运行期错误。建立前的参数/权限错误直接作为 RPC 错误返回，不发事件。
   - `docker/logs/chunk {streamId, sequence, text}`：**兼容降级**，仅当宿主/前端不支持二进制订阅（桥接返回 "Binary messages require framed transport"）时使用：16 KiB/条，多字节 UTF-8 跨条由 sidecar 用增量解码保留残字节；主路径恒走二进制，避免 ANSI 丢失与字符断裂。
-- **生命周期边界**：并发上限 8/sidecar（第 9 个返回可读错误，不排队）；TTL 30 分钟或 20 MiB 输出先到者结束；`stop` 幂等，未知 id 也返回成功，并真正关闭通道/回收子进程（取消后宽限 2s，仍存活则 SIGKILL）。关闭后 30s 内同一 `requestedStreamId` 的迟到 start 被墓碑拒绝（返回错误，不复活旧流）。
+- **生命周期边界**：并发上限 8/sidecar（第 9 个返回可读错误，不排队）；TTL 30 分钟或 20 MiB 输出先到者结束；`stop` 幂等，未知 id 也返回成功，并真正收尾——本机子进程宽限 2s 后仍存活则 SIGKILL；SSH 通道先逐级发 SSH signal（HUP→TERM→KILL，级间最多 100ms 等待对端关闭，总等待上限 200ms）再 EOF+CLOSE，远端跟随进程不因停流残留占 `MaxSessions` 槽（远端自然退出的流不再多发信号）。关闭后 30s 内同一 `requestedStreamId` 的迟到 start 被墓碑拒绝（返回错误，不复活旧流）。
 - **回压**：桥接写入阻塞时 sidecar 读循环整体阻塞（本机管道泵走有界队列，OS 管道随即填满），不丢任何日志行；桥接报错（webview 关闭）立即停流并回收，不重试。
 
 ### 容器文件分块下载（docker/files/download）
@@ -1706,7 +1706,7 @@ sudo 模式下向登录用户不可写目录（如 `/root`）上传（对标 sud
 | 方法 | 入参 | 返回 |
 |---|---|---|
 | `monitor/start` | `{connectionId}` | `{state, since}`。幂等：已有任务（任意状态）原样返回现状态，需先 `monitor/stop` 才能重启 |
-| `monitor/stop` | `{connectionId}` | `{state:"stopped"}`。幂等：未知连接同样返回 stopped。stop 会把任务从注册表移除并显式关闭通道（EOF+CLOSE，远端 `while` 循环由 sshd 回收——drop Channel 不发 SSH_MSG_CHANNEL_CLOSE，与 exec 侧同一不变量） |
+| `monitor/stop` | `{connectionId}` | `{state:"stopped"}`。幂等：未知连接同样返回 stopped。stop 会把任务从注册表移除并收尾通道：先逐级发 SSH signal（HUP→TERM→KILL，级间最多 100ms 等待对端关闭）再 EOF+CLOSE——非 PTY 通道的裸 EOF+CLOSE 不通知远端 `while` 循环，会漏占 sshd `MaxSessions` 槽（drop Channel 不发 SSH_MSG_CHANNEL_CLOSE，与 exec 侧同一不变量）；总等待上限 200ms，超时即收尾 |
 | `monitor/status` | `{}` | `{tasks:[{connectionId, state, error?, since, primaryInterface?}]}`；`error`/`primaryInterface` 仅存在时序列化（error 只在 failed 态出现） |
 | `monitor/snapshot` | `{connectionIds?: string[], points?: number=120}` | `{samples:{[connectionId]:{state, live: Sample\|null, history: (Sample\|Gap)[], details: Details\|null}}}`。无任务的连接不出现在 samples 中；`points` clamp 1..720，`history` 取快环环尾 N（旧→新）；`live` 仅 live 态非空（环内最新一条 Sample，跳过尾部 Gap） |
 | `monitor/details` | `{connectionId}` | `Details`（慢通道最近一组 burst；尚无 burst 报错） |

@@ -79,6 +79,9 @@ mod download_start;
 mod download_stripe;
 mod download_sudo;
 mod endpoint;
+// W02：取消时先发 SSH signal 再关闭的回收路径，docker logs 流 / monitor /
+// exec / task 流的取消路径共用，故 pub(crate)。
+pub(crate) mod exec_cancel;
 mod exec_methods;
 mod hook_gate;
 mod host_key_support;
@@ -293,6 +296,8 @@ mod channel_error_tests;
 mod connect_perf_tests;
 #[cfg(test)]
 mod download_compress_tests;
+#[cfg(test)]
+mod exec_cancel_tests;
 #[cfg(test)]
 mod shell_probe_tests;
 #[cfg(test)]
