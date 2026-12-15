@@ -77,7 +77,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("sftp_ext.rs", 1890),
     ("telnet_session.rs", 1839),
     ("preferences.rs", 1651),
-    ("sftp_raw.rs", 1648),
+    ("sftp_raw.rs", 1635),
     ("serial_session.rs", 1574),
     // +8：W02 monitor 停流/watchdog 重开——先逐级 SSH signal 再关闭远端
     // `while` 循环（非 PTY 关闭不通知远端，否则每次重开漏一个通道槽）。
@@ -102,7 +102,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("sudo_profiles.rs", 968),
     ("audit_log.rs", 869),
     ("local_editors.rs", 869),
-    ("sudo_fs.rs", 853),
+    ("sudo_fs.rs", 851),
     ("agent_terminal.rs", 834),
     ("transfer_compress.rs", 832),
     ("alert_triage.rs", 801),
