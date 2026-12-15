@@ -295,6 +295,8 @@ mod connect_perf_tests;
 mod download_compress_tests;
 #[cfg(test)]
 mod shell_probe_tests;
+#[cfg(test)]
+mod transport_tuning;
 
 fn plugin_error(error: PluginError) -> String {
     error.message
