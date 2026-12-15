@@ -512,7 +512,7 @@ const { groupManagerOpen } = useMonitorGroupManager({
 .monitor-filter {
   display: inline-flex;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
 }
 .monitor-filter-btn {

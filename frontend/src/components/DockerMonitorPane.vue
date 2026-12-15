@@ -194,7 +194,7 @@ const trend = computed(() => ({
   gap: 8px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   padding: 12px;
   background: color-mix(in srgb, var(--muted) 30%, transparent);
 }

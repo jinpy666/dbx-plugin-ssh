@@ -358,7 +358,7 @@ function onSelectProcessSort(value: unknown) {
 </template>
 
 <style scoped>
-.metrics-panel { --metrics-card-radius: 12px; display: flex; min-height: 0; flex: 1; flex-direction: column; color: var(--foreground); }
+.metrics-panel { --metrics-card-radius: var(--radius-panel); display: flex; min-height: 0; flex: 1; flex-direction: column; color: var(--foreground); }
 .metrics-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 10px; }
 .metrics-identity { min-width: 0; }
 .metrics-title-row { display: flex; min-width: 0; align-items: center; gap: 8px; }
@@ -421,8 +421,8 @@ function onSelectProcessSort(value: unknown) {
 .metrics-process-title strong { font-size: 12px; }
 .metrics-process-tools { gap: 6px !important; }
 .metrics-process-tools > .icon-button { width: 28px; height: 28px; flex: 0 0 28px; }
-.proc-sort-select { width: 92px; height: 30px; border: 1px solid var(--border); border-radius: 10px; padding: 0 8px; background: var(--background); box-shadow: none; font-size: 10px; }
-.metrics-search { display: flex; width: min(190px, 50%); height: 30px; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 10px; padding: 0 9px; background: var(--background); color: var(--muted-foreground); }
+.proc-sort-select { width: 92px; height: 30px; border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 0 8px; background: var(--background); box-shadow: none; font-size: 10px; }
+.metrics-search { display: flex; width: min(190px, 50%); height: 30px; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 0 9px; background: var(--background); color: var(--muted-foreground); }
 .metrics-search input { width: 100%; min-width: 0; border: 0; padding: 0; background: transparent; color: var(--foreground); font-size: 10px; outline: none; }
 .metrics-proc-table { overflow-x: auto; border: 1px solid color-mix(in srgb, var(--border) 70%, transparent); border-radius: var(--metrics-card-radius); scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 25%, transparent) transparent; }
 .metrics-proc-table::-webkit-scrollbar { display: block; width: 8px; height: 8px; }

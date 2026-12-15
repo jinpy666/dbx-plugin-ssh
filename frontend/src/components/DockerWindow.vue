@@ -493,7 +493,7 @@ onScopeDispose(stopDrag);
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-panel);
   background: var(--popover);
   box-shadow: var(--shadow-popover);
 }

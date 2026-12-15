@@ -181,7 +181,7 @@ function submit(): void {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   padding: 5px 8px;
   color: inherit;
@@ -228,7 +228,7 @@ function submit(): void {
 .docker-secondary-button,
 .docker-primary-button {
   border: 1px solid var(--border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   padding: 4px 12px;
   color: inherit;

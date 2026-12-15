@@ -387,7 +387,7 @@ function removeRow(row: DockerResourceRow): void {
   width: 100%;
   min-width: 0;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   padding: 4px 26px 4px 25px;
   color: inherit;
@@ -548,7 +548,7 @@ function removeRow(row: DockerResourceRow): void {
   max-height: 220px;
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--background, #fff);
   padding: 4px;
   box-shadow: 0 8px 20px color-mix(in srgb, currentColor 12%, transparent);

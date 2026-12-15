@@ -103,7 +103,7 @@ function apply(): void {
 
 .docker-engine-field input {
   border: 1px solid var(--border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
+  border-radius: var(--radius);
   padding: 4px 8px;
   font-size: 12px;
   background: var(--background, transparent);
