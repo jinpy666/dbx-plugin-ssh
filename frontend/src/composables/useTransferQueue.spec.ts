@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useTransferQueue } from "./useTransferQueue";
 
 /** 挂载最小上传队列：invoke 桩按方法分发，未注册方法一律 resolve(undefined)。 */
-function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {}, overrides?: { duplicateProceed?: boolean }) {
+function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {}, overrides?: { duplicateProceed?: boolean; duplicateError?: string }) {
   const invoke = vi.fn((method: string, ...rest: unknown[]) => {
     const handler = handlers[method];
     if (!handler) return Promise.resolve(undefined);
@@ -21,7 +21,10 @@ function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unk
     session: ref({ sessionId: "s1" }),
     currentPath: ref("/root"),
     panelSurface: ref(false),
-    resolveUploadDuplicateName: async () => ({ proceed: overrides?.duplicateProceed ?? true, name: "a.bin" }),
+    resolveUploadDuplicateName: async () => {
+      if (overrides?.duplicateError) throw new Error(overrides.duplicateError);
+      return { proceed: overrides?.duplicateProceed ?? true, name: "a.bin" };
+    },
     joinRemote: (parent: string, name: string) => `${parent}/${name}`,
     writeU64: () => {},
     syncPrefs: () => {},
@@ -80,6 +83,26 @@ describe("uploadSource 占位卡 (#272)", () => {
     });
     await expect(queue.uploadSource("a.bin", 10, async () => new Uint8Array(0))).rejects.toThrow("start boom");
     expect(pendingKeyOf(queue)).toBeUndefined();
+  });
+
+  it("duplicate preflight throw (forceAsk) removes the pending placeholder and rethrows", async () => {
+    const queue = mountQueue({}, { duplicateError: "stat failed" });
+    await expect(queue.uploadSource("a.bin", 10, async () => new Uint8Array(0))).rejects.toThrow("stat failed");
+    expect(pendingKeyOf(queue)).toBeUndefined();
+  });
+
+  it("displayName 替代隐藏归档名展示在任务卡上（文件夹整包，W06）", async () => {
+    const queue = mountQueue({
+      "sftp/upload/start": async () => ({ taskId: "t2", chunkSize: 512 }),
+      "sftp/upload/finish": async () => undefined,
+    });
+    const pending = queue.uploadSource(".sshx-upload-docs-x.tar", 0, async () => new Uint8Array(0), undefined, "/root", { duplicatePreCheckedAbsent: true, displayName: "docs", displayFolder: true });
+    await flush();
+    expect(queue.transferTasks.t2).toMatchObject({ fileName: "docs", displayName: "docs", displayFolder: true });
+    // 终态/进度事件携带隐藏归档文件名时不得覆盖任务卡展示名。
+    queue.updateTransfer({ taskId: "t2", status: "completed", transferred: 0, fileName: ".sshx-upload-docs-x.tar" });
+    expect(queue.transferTasks.t2.fileName).toBe("docs");
+    await expect(pending).resolves.toBe(true);
   });
 });
 

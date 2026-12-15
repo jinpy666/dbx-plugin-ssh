@@ -1,9 +1,12 @@
+// 部分逻辑参考 apolloqi123/dbx-plugin-remotex（MIT）features/sftp/composables/transfer/useUploadChain.ts
 import { computed, onBeforeUnmount, ref, type Ref } from "vue";
 import { filesFromClipboard } from "../lib/clipboardFiles";
 import { collectDropRootEntries, scanDroppedEntries, type DropRootEntry } from "../lib/dropEntries";
 import { planHostFileDrop } from "../lib/hostFileDrop";
 import { canAcceptTerminalDrop, canAcceptFileDrop, dragLeftPane } from "../lib/terminalInteraction";
-import { runTransfers, summarizeBatchUpload } from "../lib/transferQueue";
+import { isTransferCancelledCause, runTransfers, summarizeBatchUpload } from "../lib/transferQueue";
+import { isFatalUploadCause } from "../lib/uploadBatchFaults";
+import type { UploadSourceOptions } from "../lib/uploadSourceName";
 import { createFileBatchCard, type FileBatchCardState } from "../lib/fileBatch";
 import { useUploadDuplicatePolicy } from "./useUploadDuplicatePolicy";
 import { useDropUploadTargetPrompt } from "./useDropUploadTargetPrompt";
@@ -37,7 +40,7 @@ export function useUploadChain(options: {
   terminalDragActive: Ref<boolean>;
   sftpPaneOpen: Ref<boolean>;
   terminalTransferBusy: Ref<boolean>;
-  uploadSource: (name: string, size: number, readChunk: (offset: number, length: number) => Promise<Uint8Array>, resume?: { taskId: string; remotePath: string }, targetDir?: string, options?: { duplicatePreCheckedAbsent?: boolean; batchId?: string; lzpack?: boolean }) => Promise<boolean>;
+  uploadSource: (name: string, size: number, readChunk: (offset: number, length: number) => Promise<Uint8Array>, resume?: { taskId: string; remotePath: string }, targetDir?: string, options?: UploadSourceOptions) => Promise<boolean>;
   /** 传输任务账本（issue #165）：批次字节进度按 batchId 聚合。 */
   transferTasks: Record<string, import("../lib/transferQueue").TransferTask>;
   loadTransferConcurrency: () => number;
@@ -57,13 +60,16 @@ export function useUploadChain(options: {
 
   // 重复目标策略与拖入落点询问下沉子 composable（纯搬移）：本处只接依赖，
   // 返回面（弹窗状态/确认回调/wire 落点解析）保持不变。
-  const { uploadDuplicatePrompt, uploadDuplicateApplyAll, resolveUploadDuplicate, resolveUploadDuplicateName, resetBatchDecision } = useUploadDuplicatePolicy({ session, transferDuplicateState, sudoUpload, joinRemote });
+  const { uploadDuplicatePrompt, uploadDuplicateApplyAll, resolveUploadDuplicate, resolveUploadDuplicateName, askFolderConflict, resetBatchDecision } = useUploadDuplicatePolicy({ session, transferDuplicateState, sudoUpload, joinRemote });
   const { dropUploadPrompt, dropUploadTarget, dropCwdTarget, dropCwdTargetWire, wireDropDir, dropUploadPathInput, dropUploadPathInputEl, askDropUploadTarget, confirmDropUpload, resolveDropUpload } = useDropUploadTargetPrompt({ currentPath, sftpHomePath, terminalCwd, sftpNameEncodingState });
 
   // 批次并发与会话深度取小（评审 L-4）：批次上限（1..10）超过会话深度
   // （1..8，sidecar 权威）时，超出的任务会在 upload/start 被 "already has
   // N active transfers" 拒绝并中止整批——源头钳住而不是事后补救。
   const batchTransferLimit = () => Math.min(loadTransferConcurrency(), loadTransferMaxActive());
+  /** 会话存活：connected=false 时 session 对象可能还在（断连未清空），必须
+   * 同时看 connected（评审 r1 #1）。 */
+  const sessionAlive = () => connected.value !== false && !!session.value?.sessionId;
 
   // 文件夹上传管线（issue #78）下沉 useFolderUpload（纯搬移）：入口/进度/
   // 能力探测与编排随迁，本处只接依赖。
@@ -73,6 +79,7 @@ export function useUploadChain(options: {
     loadTransferDuplicatePolicy,
     uploadSource,
     resolveUploadDuplicateName,
+    askFolderConflict,
     resetBatchDecision,
     loadDirectory, openTransferPanel, joinRemote, sudoUpload,
   });
@@ -130,10 +137,8 @@ async function chooseUpload(lzpack = false) {
   }
   try {
     const selection = await window.dbxPlugin.fileTransfer.pick({ multiple: true });
-    const uploaded = await uploadHandleFiles(selection.files);
+    await uploadHandleFiles(selection.files);
     await loadDirectory();
-    // 计数只含真实上传：重复弹窗里放弃跳过的文件不计入 uploaded N。
-    if (uploaded) showNotice(t("uploaded", { count: uploaded }));
   } catch (cause) {
     // 宿主文件桥失败（pick 或读盘，如 unknown plugin file handle，issue #83/#79）
     // 时不再直接终止：回退到 webview 原生文件选择（File API），上传仍可继续。
@@ -145,12 +150,29 @@ async function chooseUpload(lzpack = false) {
   }
 }
 
+/** 批次结束提示（W06 逐项容错）：失败优先展示首个错误，计数提示「已上传 N 个，
+ * M 个失败」；有跳过（重复放弃/用户取消）追加跳过计数；全成功沿用 uploaded。
+ * suppressSuccessNotice：lzpack 单文件由调用方展示专用成功文案。 */
+function reportBatchOutcome(outcome: { uploaded: number; failed: number; skipped: number; firstError?: unknown; suppressSuccessNotice?: boolean }) {
+  if (outcome.failed) showError(outcome.firstError);
+  const parts: string[] = [];
+  if (outcome.failed) parts.push(t("uploadBatch.partial", { count: outcome.uploaded, failed: outcome.failed }));
+  else if (outcome.uploaded && !outcome.suppressSuccessNotice) parts.push(t("uploaded", { count: outcome.uploaded }));
+  if (outcome.skipped) parts.push(t("uploadBatch.skipped", { count: outcome.skipped }));
+  if (parts.length) showNotice(parts.join(" "));
+}
+
 /** 宿主桥句柄批量上传；返回真实上传数（重复弹窗放弃跳过的不计）。 */
-async function uploadHandleFiles(files: Array<{ handleId: string; name: string; size: number }>, targetDir?: string, options?: { lzpack?: boolean }): Promise<number> {
+async function uploadHandleFiles(files: Array<{ handleId: string; name: string; size: number }>, targetDir?: string, options?: { lzpack?: boolean; forceAskDuplicates?: boolean }): Promise<number> {
   if (!window.dbxPlugin.fileTransfer || !files.length) return 0;
-  resetBatchDecision();
+  const batchToken = resetBatchDecision();
   const batchId = fileBatch.begin(files);
+  const reserved = new Set<string>();
   let uploaded = 0;
+  let failed = 0;
+  let skipped = 0;
+  let bridgeFailed = false;
+  let firstError: unknown;
   try {
     await runTransfers(files, batchTransferLimit(), {
       id: (file) => file.handleId,
@@ -159,16 +181,34 @@ async function uploadHandleFiles(files: Array<{ handleId: string; name: string; 
           const done = await uploadSource(file.name, file.size, async (offset, length) => {
             const result = await window.dbxPlugin.fileTransfer!.read(file.handleId, offset, length);
             return window.dbxPlugin.decodeBase64(result.dataBase64);
-          }, undefined, targetDir, { batchId, lzpack: options?.lzpack });
+          }, undefined, targetDir, { batchId, lzpack: options?.lzpack, forceAskDuplicates: options?.forceAskDuplicates, reserved, batchToken });
+          // uploadSource 的 false = 用户放弃 / 会话丢失：必须按 skipped/failed
+          // 记账，否则计数会把未上传的文件算作已上传。
           if (done) uploaded += 1;
+          else if (sessionAlive()) skipped += 1;
+          // 会话已丢失且 uploadSource 返回 false：按致命停止整批（与
+          // useFolderUpload 的 upload-session-lost 一致），不能只记失败后
+          // 继续把剩余项逐个派发成必然失败。
+          else throw Object.assign(new Error(t("uploadBatch.sessionLost")), { code: "upload-session-lost" });
         } catch (cause) {
-          // 桥接读盘错误转成可理解的提示；uploadSource 已补 upload-read-failed 代码，
-          // 终端拖入路径（同函数）的 showError 也会显示这条友好文案。
-          if (isHostBridgeReadFailure(cause)) {
-            const code = (cause as Error & { code?: unknown }).code;
-            throw Object.assign(new Error(t("uploadBridgeReadFailed", { name: file.name })), { code, cause });
+          // 用户取消保留调度器语义（当前项结算，批次继续）；致命（断连/鉴权）
+          // 放行错误让 runTransfers 停止派发；其余单项失败只计数，已选其余项
+          // 继续上传（W06：旧实现整批中止，用户看到「只传了一部分」）。
+          if (isTransferCancelledCause(cause)) {
+            skipped += 1;
+            throw cause;
           }
-          throw cause;
+          if (isFatalUploadCause(cause, sessionAlive())) throw cause;
+          failed += 1;
+          // 桥接读盘错误转成可理解的提示；整批结算后若一个都没成功再交上层
+          // 回退原生选择器（issue #83/#79），已有成功项则不回退避免重复上传。
+          if (isHostBridgeReadFailure(cause)) {
+            bridgeFailed = true;
+            const code = (cause as Error & { code?: unknown }).code;
+            firstError ??= Object.assign(new Error(t("uploadBridgeReadFailed", { name: file.name })), { code, cause });
+          } else {
+            firstError ??= cause;
+          }
         } finally {
           await window.dbxPlugin.fileTransfer!.cancel(file.handleId).catch(() => undefined);
         }
@@ -179,6 +219,8 @@ async function uploadHandleFiles(files: Array<{ handleId: string; name: string; 
     // 卡片在保留窗口后清掉；批间重叠由 batchId 守卫（end 只收自己这批）。
     fileBatch.end(batchId);
   }
+  if (bridgeFailed && uploaded === 0) throw firstError;
+  reportBatchOutcome({ uploaded, failed, skipped, firstError, suppressSuccessNotice: options?.lzpack === true });
   return uploaded;
 }
 
@@ -216,9 +258,10 @@ async function handleHostFileDrop(files: HostFileDropFile[]) {
   if (plan.kind === "ignore") return;
   openTransferPanel();
   // 带相对路径的条目（宿主遍历目录后的增量契约）走文件夹管线，其余照旧。
+  // 拖入入口要求同名必问（forceAskDuplicates）：混合拖入的裸文件走逐文件
+  // 车道的同名策略，不被归档解包静默覆盖（W06 要求 4，RX 同款）。
   const folderFiles = files.filter((file) => typeof file.relativePath === "string" && file.relativePath);
   const plainFiles = files.filter((file) => !file.relativePath);
-  let plainUploaded = 0;
   try {
     if (plan.kind === "terminal") {
       const choice = await askDropUploadTarget(files);
@@ -226,14 +269,13 @@ async function handleHostFileDrop(files: HostFileDropFile[]) {
       if (choice === "cancel") return;
       // 落点转 wire 形式（M17 增量②，与终端拖拽同款分工）。
       const targetDir = choice === "cwd" ? dropCwdTargetWire.value : wireDropDir(choice.dir);
-      if (folderFiles.length) await uploadHostFolderEntries(folderFiles, targetDir);
-      if (plainFiles.length) plainUploaded = await uploadHandleFiles(plainFiles, targetDir);
+      if (folderFiles.length) await uploadHostFolderEntries(folderFiles, targetDir, { forceAskDuplicates: true });
+      if (plainFiles.length) await uploadHandleFiles(plainFiles, targetDir, { forceAskDuplicates: true });
     } else {
-      if (folderFiles.length) await uploadHostFolderEntries(folderFiles);
-      if (plainFiles.length) plainUploaded = await uploadHandleFiles(plainFiles);
+      if (folderFiles.length) await uploadHostFolderEntries(folderFiles, undefined, { forceAskDuplicates: true });
+      if (plainFiles.length) await uploadHandleFiles(plainFiles, undefined, { forceAskDuplicates: true });
       await loadDirectory();
     }
-    if (plainUploaded) showNotice(t("uploaded", { count: plainUploaded }));
   } catch (cause) {
     if (isHostBridgeReadFailure(cause)) fallbackToNativeUploadPicker();
     else showError(cause);
@@ -242,7 +284,7 @@ async function handleHostFileDrop(files: HostFileDropFile[]) {
 
 /** 宿主桥句柄的文件夹批量上传：readChunk 走 fileTransfer.read，整批结束后
  * 统一回收句柄（readChunk 逐块调用，不能在块级 finally 里提前关闭）。 */
-async function uploadHostFolderEntries(files: HostFileDropFile[], targetDir?: string) {
+async function uploadHostFolderEntries(files: HostFileDropFile[], targetDir?: string, options?: { forceAskDuplicates?: boolean }) {
   try {
     await uploadFolderFiles(files.map((file) => ({
       name: file.name,
@@ -252,7 +294,7 @@ async function uploadHostFolderEntries(files: HostFileDropFile[], targetDir?: st
         const result = await window.dbxPlugin.fileTransfer!.read(file.handleId, offset, length);
         return window.dbxPlugin.decodeBase64(result.dataBase64);
       },
-    })), targetDir);
+    })), targetDir, options);
   } finally {
     for (const file of files) {
       await window.dbxPlugin.fileTransfer!.cancel(file.handleId).catch(() => undefined);
@@ -260,19 +302,40 @@ async function uploadHostFolderEntries(files: HostFileDropFile[], targetDir?: st
   }
 }
 
-async function uploadLocalFiles(files: readonly File[], targetDir?: string) {
+async function uploadLocalFiles(files: readonly File[], targetDir?: string, options?: { forceAskDuplicates?: boolean }) {
   openTransferPanel();
-  resetBatchDecision();
+  const batchToken = resetBatchDecision();
   // File 对象没有稳定 id：包一层带序号的 key 再交给调度器。
   const entries = files.map((file, index) => ({ file, key: `local-${index}` }));
   const batchId = fileBatch.begin(files);
+  const reserved = new Set<string>();
   let uploaded = 0;
+  let failed = 0;
+  let skipped = 0;
+  let firstError: unknown;
   try {
     await runTransfers(entries, batchTransferLimit(), {
       id: (entry) => entry.key,
       run: async (entry) => {
-        const done = await uploadSource(entry.file.name, entry.file.size, async (offset, length) => new Uint8Array(await entry.file.slice(offset, offset + length).arrayBuffer()), undefined, targetDir, { batchId });
-        if (done) uploaded += 1;
+        try {
+          const done = await uploadSource(entry.file.name, entry.file.size, async (offset, length) => new Uint8Array(await entry.file.slice(offset, offset + length).arrayBuffer()), undefined, targetDir, { batchId, forceAskDuplicates: options?.forceAskDuplicates, reserved, batchToken });
+          if (done) uploaded += 1;
+          else if (sessionAlive()) skipped += 1;
+          // 会话已丢失且 uploadSource 返回 false：按致命停止整批（与
+          // useFolderUpload 的 upload-session-lost 一致），不能只记失败后
+          // 继续把剩余项逐个派发成必然失败。
+          else throw Object.assign(new Error(t("uploadBatch.sessionLost")), { code: "upload-session-lost" });
+        } catch (cause) {
+          // 用户取消保留调度器语义（当前项结算，批次继续）；致命（断连/鉴权）
+          // 放行错误让 runTransfers 停止派发；其余单项失败只计数继续（W06）。
+          if (isTransferCancelledCause(cause)) {
+            skipped += 1;
+            throw cause;
+          }
+          if (isFatalUploadCause(cause, sessionAlive())) throw cause;
+          failed += 1;
+          firstError ??= cause;
+        }
       },
     });
   } finally {
@@ -280,7 +343,7 @@ async function uploadLocalFiles(files: readonly File[], targetDir?: string) {
     fileBatch.end(batchId);
   }
   await loadDirectory();
-  if (uploaded) showNotice(t("uploaded", { count: uploaded }));
+  reportBatchOutcome({ uploaded, failed, skipped, firstError });
 }
 
 function onUploadInput(event: Event) {
@@ -372,15 +435,15 @@ function onDrop(event: DragEvent) {
       const scan = await scanDroppedEntries(roots);
       if (scan.directories > 0) {
         // 含目录（空目录也一样）走文件夹管线：零文件由管线给 folderUpload.empty 提示。
-        await uploadFolderFiles(scan.entries.map(folderEntryFromFile));
+        await uploadFolderFiles(scan.entries.map(folderEntryFromFile), undefined, { forceAskDuplicates: true });
       } else if (scan.entries.length) {
-        await uploadLocalFiles(scan.entries.map((entry) => entry.file));
+        await uploadLocalFiles(scan.entries.map((entry) => entry.file), undefined, { forceAskDuplicates: true });
       }
       return;
     }
     // webkitGetAsEntry 不可用（旧内核）时的回退：现状 files 车道。
     const files = Array.from(event.dataTransfer?.files || []);
-    if (files.length) await uploadLocalFiles(files);
+    if (files.length) await uploadLocalFiles(files, undefined, { forceAskDuplicates: true });
   })().catch(showError);
 }
 
@@ -458,11 +521,11 @@ async function runTerminalDropUpload(files: File[], roots: DropRootEntry[] | nul
     if (roots) {
       const scan = await scanDroppedEntries(roots);
       if (scan.directories > 0) {
-        await uploadFolderFiles(scan.entries.map(folderEntryFromFile), targetDir);
+        await uploadFolderFiles(scan.entries.map(folderEntryFromFile), targetDir, { forceAskDuplicates: true });
         return;
       }
     }
-    if (files.length) await uploadLocalFiles(files, targetDir);
+    if (files.length) await uploadLocalFiles(files, targetDir, { forceAskDuplicates: true });
   } catch (cause) {
     showError(cause);
   }

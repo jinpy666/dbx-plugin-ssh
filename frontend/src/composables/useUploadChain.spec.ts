@@ -5,10 +5,24 @@
 // 被吞掉，面板永久停留在上传页。这里用模拟 DragEvent 走真实 DOM 子树验证
 // onSftpDragEnter/onSftpDragLeave/onTerminalDragEnter/onTerminalDragLeave 的
 // 完整生命周期，不需要真实文件。
-import { ref, type Ref } from "vue";
+import { createApp, defineComponent, h, ref, type Ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DropRootEntry } from "../lib/dropEntries";
 import { useUploadChain } from "./useUploadChain";
+
+/** 在有组件实例的 setup 内运行（composable 注册 onBeforeUnmount，裸调用会
+ * 产生 Vue warning）。 */
+function insideComponent<T>(fn: () => T): T {
+  let result!: T;
+  const app = createApp(defineComponent({
+    setup() {
+      result = fn();
+      return () => h("div");
+    },
+  }));
+  app.mount(document.createElement("div"));
+  return result;
+}
 
 /** 最小 DragEvent 替身：处理器只读 dataTransfer.types / relatedTarget / currentTarget。 */
 function fakeDragEvent(init: { types?: string[]; relatedTarget?: EventTarget | null; currentTarget: EventTarget | null }): DragEvent {
@@ -31,19 +45,22 @@ function buildPaneTree() {
 }
 
 /** 挂载上传链，drag 高亮 ref 随返回值透出便于断言；overrides 覆盖门禁输入。 */
-function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?: "rename" | "ask" | "overwrite"; sessionId?: string }) {
+function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?: "rename" | "ask" | "overwrite"; sessionId?: string; limit?: number }) {
   const dragActive = ref(false);
   const terminalDragActive = ref(false);
   const duplicatePolicy: Ref<"rename" | "ask" | "overwrite"> = ref(overrides?.duplicatePolicy ?? "rename");
   const session = ref<{ sessionId?: string } | undefined>(overrides?.sessionId ? { sessionId: overrides.sessionId } : undefined);
-  const uploadSource = vi.fn(async () => true);
+  const connected = ref(true);
+  const uploadSource = vi.fn(async (_name: string, _size: number, _read: unknown, _resume?: unknown, _targetDir?: string, _options?: unknown): Promise<boolean> => true);
   const loadDirectory = vi.fn(async () => undefined);
-  const chain = useUploadChain({
+  const showNotice = vi.fn();
+  const showError = vi.fn();
+  const chain = insideComponent(() => useUploadChain({
     t: (key) => key,
-    showNotice: vi.fn(),
-    showError: vi.fn(),
+    showNotice,
+    showError,
     session,
-    connected: ref(true),
+    connected,
     canWrite: ref(true),
     currentPath: ref("/root"),
     sftpHomePath: ref("/home/demo"),
@@ -54,8 +71,8 @@ function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?
     sftpPaneOpen: ref(overrides?.sftpPaneOpen ?? false),
     terminalTransferBusy: ref(false),
     uploadSource,
-    loadTransferConcurrency: () => 3,
-    loadTransferMaxActive: () => 3,
+    loadTransferConcurrency: () => overrides?.limit ?? 3,
+    loadTransferMaxActive: () => overrides?.limit ?? 3,
     loadTransferDuplicatePolicy: () => duplicatePolicy.value,
     transferDuplicateState: duplicatePolicy,
     transferTasks: {},
@@ -64,8 +81,8 @@ function mountUploadChain(overrides?: { sftpPaneOpen?: boolean; duplicatePolicy?
     openTransferPanel: vi.fn(),
     joinRemote: (parent: string, name: string) => `${parent}/${name}`,
     sudoUpload: () => false,
-  });
-  return { chain, uploadSource, loadDirectory, dragActive, terminalDragActive, duplicatePolicy };
+  }));
+  return { chain, uploadSource, loadDirectory, dragActive, terminalDragActive, duplicatePolicy, session, connected, showNotice, showError };
 }
 
 describe("useUploadChain drag highlight lifecycle (issue #197)", () => {
@@ -148,7 +165,7 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
     const invoke = stubInvoke(() => ({ exists: true }));
     const { chain } = mountUploadChain({ duplicatePolicy: "overwrite", sessionId: "s1" });
 
-    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a.bin", proceed: true });
+    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a.bin", proceed: true, prechecked: true });
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -156,7 +173,7 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
     const invoke = stubInvoke((method) => (method === "sftp/exists" ? { exists: true } : { name: "a(1).bin" }));
     const { chain } = mountUploadChain({ duplicatePolicy: "rename", sessionId: "s1" });
 
-    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a(1).bin", proceed: true });
+    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a(1).bin", proceed: true, prechecked: true });
     expect(invoke.mock.calls.map(([method]) => method)).toEqual(["sftp/exists", "sftp/rename-unique"]);
   });
 
@@ -164,7 +181,7 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
     const invoke = stubInvoke(() => ({ exists: false }));
     const { chain } = mountUploadChain({ duplicatePolicy: "rename", sessionId: "s1" });
 
-    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a.bin", proceed: true });
+    await expect(chain.resolveUploadDuplicateName("a.bin", "/root")).resolves.toEqual({ name: "a.bin", proceed: true, prechecked: true });
     expect(invoke.mock.calls.map(([method]) => method)).toEqual(["sftp/exists"]);
   });
 
@@ -177,11 +194,11 @@ describe("resolveUploadDuplicateName duplicate-target probe (issue #284)", () =>
     await vi.waitFor(() => expect(chain.uploadDuplicatePrompt.value).not.toBeNull());
     chain.uploadDuplicateApplyAll.value = true;
     chain.resolveUploadDuplicate("overwrite");
-    await expect(first).resolves.toEqual({ name: "a.bin", proceed: true });
+    await expect(first).resolves.toEqual({ name: "a.bin", proceed: true, prechecked: true });
     expect(invoke.mock.calls.map(([method]) => method)).toEqual(["sftp/exists"]);
 
     invoke.mockClear();
-    await expect(chain.resolveUploadDuplicateName("b.bin", "/root")).resolves.toEqual({ name: "b.bin", proceed: true });
+    await expect(chain.resolveUploadDuplicateName("b.bin", "/root")).resolves.toEqual({ name: "b.bin", proceed: true, prechecked: true });
     expect(invoke).not.toHaveBeenCalled();
   });
 });
@@ -200,7 +217,7 @@ describe("onSftpClipboardPaste (issue #353, #362)", () => {
     delete (window as { dbxPlugin?: unknown }).dbxPlugin;
   });
 
-  function stubInvoke(result: (method: string) => unknown = () => undefined) {
+  function stubInvoke(result: (method: string) => unknown = (method) => (method === "sftp/exists" ? { exists: false } : undefined)) {
     const invoke = vi.fn(async (method: string, _params?: unknown) => result(method));
     window.dbxPlugin = { invoke } as unknown as DbxPluginApi;
     return invoke;
@@ -339,5 +356,89 @@ describe("onSftpClipboardPaste (issue #353, #362)", () => {
 
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(uploadSource).not.toHaveBeenCalled();
+  });
+});
+
+describe("upload chain per-item tolerance (W06)", () => {
+  afterEach(() => {
+    delete (window as { dbxPlugin?: unknown }).dbxPlugin;
+  });
+
+  function plainPaste(files: File[]): ClipboardEvent {
+    return { clipboardData: { files }, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as ClipboardEvent;
+  }
+
+  it("continues remaining files when one fails and reports the partial count", async () => {
+    window.dbxPlugin = { invoke: vi.fn(async () => undefined) } as unknown as DbxPluginApi;
+    const { chain, uploadSource, session, showNotice, showError } = mountUploadChain({ sessionId: "s1" });
+    uploadSource.mockImplementation(async (name: string) => {
+      if (name === "a.txt") throw new Error("sftp: denied");
+      return true;
+    });
+
+    chain.onSftpClipboardPaste(plainPaste([new File(["a"], "a.txt"), new File(["b"], "b.txt")]));
+
+    await vi.waitFor(() => expect(showNotice).toHaveBeenCalledWith("uploadBatch.partial"));
+    expect(uploadSource).toHaveBeenCalledTimes(2);
+    expect(showError).toHaveBeenCalledTimes(1);
+    expect(session.value?.sessionId).toBe("s1");
+  });
+
+  it("stops dispatching the rest of the batch on a fatal session loss", async () => {
+    window.dbxPlugin = { invoke: vi.fn(async () => undefined) } as unknown as DbxPluginApi;
+    const { chain, uploadSource, session, showNotice, showError } = mountUploadChain({ sessionId: "s1", limit: 1 });
+    uploadSource.mockImplementation(async () => {
+      session.value = undefined;
+      throw new Error("connection lost");
+    });
+
+    chain.onSftpClipboardPaste(plainPaste([new File(["a"], "a.txt"), new File(["b"], "b.txt")]));
+
+    await vi.waitFor(() => expect(showError).toHaveBeenCalled());
+    expect(uploadSource).toHaveBeenCalledTimes(1);
+    expect(showNotice).not.toHaveBeenCalled();
+  });
+
+  it("counts a user-cancelled item as skipped while the rest of the batch continues", async () => {
+    window.dbxPlugin = { invoke: vi.fn(async () => undefined) } as unknown as DbxPluginApi;
+    const { chain, uploadSource, showNotice } = mountUploadChain({ sessionId: "s1" });
+    uploadSource.mockImplementation(async (name: string) => {
+      if (name === "a.txt") throw Object.assign(new Error("cancelled"), { code: "transfer-cancelled" });
+      return true;
+    });
+
+    chain.onSftpClipboardPaste(plainPaste([new File(["a"], "a.txt"), new File(["b"], "b.txt")]));
+
+    await vi.waitFor(() => expect(showNotice).toHaveBeenCalled());
+    expect(uploadSource).toHaveBeenCalledTimes(2);
+    const notice = String(showNotice.mock.calls[0]?.[0] ?? "");
+    expect(notice).toContain("uploaded");
+    expect(notice).toContain("uploadBatch.skipped");
+  });
+
+  it("treats connected=false with a surviving session object as fatal", async () => {
+    window.dbxPlugin = { invoke: vi.fn(async () => undefined) } as unknown as DbxPluginApi;
+    const { chain, uploadSource, connected, session, showNotice, showError } = mountUploadChain({ sessionId: "s1", limit: 1 });
+    uploadSource.mockImplementation(async () => {
+      connected.value = false;
+      throw new Error("sftp: open failed: permission denied");
+    });
+
+    chain.onSftpClipboardPaste(plainPaste([new File(["a"], "a.txt"), new File(["b"], "b.txt")]));
+
+    await vi.waitFor(() => expect(showError).toHaveBeenCalled());
+    expect(uploadSource).toHaveBeenCalledTimes(1);
+    expect(session.value?.sessionId).toBe("s1");
+    expect(showNotice).not.toHaveBeenCalled();
+  });
+
+  it("drop lane passes forceAskDuplicates for bare files", async () => {
+    const { chain, uploadSource } = mountUploadChain({ sessionId: "s1" });
+    const event = { dataTransfer: { types: ["Files"], files: [new File(["x"], "x.txt")] }, preventDefault: vi.fn() } as unknown as DragEvent;
+
+    chain.onDrop(event);
+
+    await vi.waitFor(() => expect(uploadSource).toHaveBeenCalledTimes(1));
+    expect(uploadSource.mock.calls[0]![5]).toMatchObject({ forceAskDuplicates: true, reserved: expect.any(Set) });
   });
 });

@@ -82,8 +82,9 @@ async function drain(source: NonNullable<ReturnType<typeof createTarChunkSource>
 }
 
 describe("folderArchive", () => {
-  it("threshold gates the archive lane", () => {
-    expect(shouldFolderArchive(199)).toBe(false);
+  it("archives every non-empty folder (W06 per-folder task cards)", () => {
+    expect(shouldFolderArchive(0)).toBe(false);
+    expect(shouldFolderArchive(1)).toBe(true);
     expect(shouldFolderArchive(200)).toBe(true);
   });
 

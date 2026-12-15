@@ -1,4 +1,5 @@
 import { mergeTerminalDetail, type TransferTask } from "../lib/transferQueue";
+import { resolveUploadTargetName, type UploadSourceOptions } from "../lib/uploadSourceName";
 import { createUploadPieceReader } from "../lib/uploadPieceReader";
 import { computed, onBeforeUnmount, reactive, ref, watch, type Ref } from "vue";
 import { normalizeTransferStatus } from "../lib/transferHistory";
@@ -21,7 +22,7 @@ export function useTransferQueue(options: {
   session: Ref<{ sessionId?: string } | undefined>;
   currentPath: Ref<string>;
   panelSurface: Ref<boolean>;
-  resolveUploadDuplicateName: (name: string, targetDir: string) => Promise<{ proceed: boolean; name: string }>;
+  resolveUploadDuplicateName: (name: string, targetDir: string, askOptions?: { forceAskDuplicates?: boolean; batchToken?: number }) => Promise<{ proceed: boolean; name: string; prechecked?: boolean }>;
   joinRemote: (parent: string, name: string) => string;
   writeU64: (bytes: Uint8Array, offset: number, value: number) => void;
   syncPrefs: () => void;
@@ -136,7 +137,9 @@ function updateTransfer(params: Record<string, unknown>) {
     taskId,
     sessionId: String(params.sessionId || existing?.sessionId || ""),
     direction: params.direction === "download" ? "download" : existing?.direction || "upload",
-    fileName: String(params.fileName || existing?.fileName || ""),
+    fileName: existing?.displayName ?? String(params.fileName || existing?.fileName || ""),
+    displayName: existing?.displayName,
+    displayFolder: existing?.displayFolder,
     size: progress.size,
     transferred: progress.transferred,
     staged: progress.staged,
@@ -359,7 +362,7 @@ function persistTransferDownloadLimit(value: number) {
 /** 单文件上传入口。返回 boolean 供批次调用方区分成功与放弃：true=已交付
  * sidecar（后台推送中也算），false=重复目标弹窗里放弃跳过（无会话同理）——
  * 抛错仍是失败。成功提示的计数只该包含 true 的那份。 */
-async function uploadSource(name: string, size: number, readChunk: (offset: number, length: number) => Promise<Uint8Array>, resume?: { taskId: string; remotePath: string }, targetDir?: string, options?: { duplicatePreCheckedAbsent?: boolean; batchId?: string; lzpack?: boolean; sessionId?: string; sudoLane?: boolean }): Promise<boolean> {
+async function uploadSource(name: string, size: number, readChunk: (offset: number, length: number) => Promise<Uint8Array>, resume?: { taskId: string; remotePath: string }, targetDir?: string, options?: UploadSourceOptions): Promise<boolean> {
   // sessionId：批量上传（useBatchUpload）按目标会话逐个投递，不能锁定当前
   // 工作台会话——sidecar 的 sftp/upload/* 只认 sessionId，跨 tab 的存活会话
   // 同样可传（与 ssh/terminal/batchInput 同一寻址方式）。
@@ -368,27 +371,16 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   // resume 携带原 taskId/remotePath：后端校验 spool meta 后从已传前缀续接。
   // targetDir 仅新上传生效（终端拖入的自定义目标目录）；缺省仍是 SFTP 当前目录。
   const dir = targetDir ?? currentPath.value;
-  // 重复目标预检（P1-5）：仅新上传生效；rename 可能改写最终远端文件名，
-  // 后续 remotePath 与传输面板展示名都用解析后的名字。duplicatePreChecked-
-  // Absent（评审 M-4）：文件夹批量 ask 模式已逐文件预检过不存在，跳过二次
-  // sftp/exists（千文件目录少一半往返）；批量上传（多目标）由调用方按目标
-  // 逐台解析重名策略，同样带这个标记。
-  let uploadName = name;
+  // 重复目标预检（P1-5）与批次内重名让位（W06）见 lib/uploadSourceName：
+  // duplicatePreCheckedAbsent 省二次探测；reserved 让位含远端解析后同名；
+  // forceAskDuplicates（拖拽入口）同名必问且预检失败失败关闭。
   // issue #272：占位卡。exists/rename-unique/upload-start 多次往返 + 大文件
   // 压缩决策落地前，面板先有一张「排队中」卡——否则 100M+ 文件拖入后是一段
   // 空白等待，让人误以为拖拽没成功。转正时沿用 joinedAt 保持活跃区排序稳定
   // （issue #18）；重复目标放弃与 start 抛错两条未转正路径在下方显式清除。
   const pendingKey = `pending-upload-${++pendingUploadCardSeq}`;
   const pendingJoinedAt = Date.now();
-  transferTasks[pendingKey] = { taskId: pendingKey, direction: "upload", fileName: name, size, transferred: 0, staged: 0, phase: "staging", status: "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
-  if (!resume && !options?.duplicatePreCheckedAbsent) {
-    const resolved = await resolveUploadDuplicateName(name, dir);
-    if (!resolved.proceed) {
-      delete transferTasks[pendingKey];
-      return false;
-    }
-    uploadName = resolved.name;
-  }
+  transferTasks[pendingKey] = { taskId: pendingKey, direction: "upload", fileName: options?.displayName ?? name, displayName: options?.displayName, displayFolder: options?.displayFolder, size, transferred: 0, staged: 0, phase: "staging", status: "queued", joinedAt: pendingJoinedAt, batchId: options?.batchId };
   // UploadSudo：车道在任务启动当刻定死，start 与 finish 必须同道（sidecar
   // 按注册表里的 sudo 标记分派提交方式，finish 方法名只是前端契约一致性）。
   // 显式 sessionId（批量上传）不继承当前工作台的 sudo 状态：目标连接是不是
@@ -396,14 +388,20 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   const sudoLane = options?.sudoLane ?? (options?.sessionId ? false : sudoUpload());
   const startMethod = sudoLane ? "sudo/upload/start" : "sftp/upload/start";
   const finishMethod = sudoLane ? "sudo/upload/finish" : "sftp/upload/finish";
+  let uploadName = name;
   let info: { taskId: string; chunkSize: number; resumeOffset?: number; compression?: string };
   try {
+    const targetName = await resolveUploadTargetName(name, dir, resume, options, resolveUploadDuplicateName);
+    if (!targetName.proceed) {
+      delete transferTasks[pendingKey];
+      return false;
+    }
+    uploadName = targetName.name;
     info = await window.dbxPlugin.invoke<{ taskId: string; chunkSize: number; resumeOffset?: number; compression?: string }>(startMethod, resume
       ? { sessionId: targetSessionId, remotePath: resume.remotePath, size, resumeTaskId: resume.taskId }
       : { sessionId: targetSessionId, remotePath: joinRemote(dir, uploadName), size, mode: options?.lzpack ? "lzpack" : undefined });
   } catch (cause) {
-    // start 未落地（#272）：占位卡没有真任务可交接，移除后原样抛出，批次
-    // 编排照常记失败；已落地任务的失败路径不在本段管辖（progress/finish 事件结算）。
+    // 预检/重命名抛错或 start 未落地（#272）：占位卡没有真任务可交接，移除后原样抛出。
     delete transferTasks[pendingKey];
     throw cause;
   }
@@ -415,7 +413,7 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   delete transferTasks[pendingKey];
   // 只继承仍在途行：reconcile 标出的 failed 等终态旧行会让 completionWatch 立刻判死新任务。
   const prev = transferTasks[info.taskId], live = prev && isLiveTransferStatus(prev.status) ? prev : undefined;
-  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: uploadName, size, transferred: live?.transferred ?? 0, staged: live?.staged ?? startOffset, phase: live?.phase ?? "staging", compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : live?.compression, status: live?.status ?? (startOffset > 0 ? "running" : "queued"), joinedAt: pendingJoinedAt, batchId: options?.batchId };
+  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: options?.displayName ?? uploadName, displayName: options?.displayName, displayFolder: options?.displayFolder, size, transferred: live?.transferred ?? 0, staged: live?.staged ?? startOffset, phase: live?.phase ?? "staging", compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : live?.compression, status: live?.status ?? (startOffset > 0 ? "running" : "queued"), joinedAt: pendingJoinedAt, batchId: options?.batchId };
   uploadAckWait.begin(info.taskId, startOffset);
   try {
     let offset = startOffset;
