@@ -60,5 +60,17 @@ export function textPreviewTheme(
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
       backgroundColor: selectionBackground,
     },
+    // 查找命中高亮（searchHighlights.ts 的 Decoration.mark 类）：全部命中淡底，
+    // 当前命中加深并加粗描边。颜色用宿主语义变量 --warning（themeSync 桥，
+    // 明暗自适应），不写死琥珀色；焦点在查找框时命中仍可见。
+    ".cm-find-match": {
+      backgroundColor: "color-mix(in srgb, var(--warning) 22%, transparent)",
+      borderRadius: "2px",
+    },
+    ".cm-find-match-active": {
+      backgroundColor: "color-mix(in srgb, var(--warning) 42%, transparent)",
+      outline: "2px solid var(--warning)",
+      borderRadius: "2px",
+    },
   };
 }

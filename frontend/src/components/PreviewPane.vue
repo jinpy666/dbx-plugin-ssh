@@ -429,7 +429,7 @@ const canOpenExternal = computed(() =>
         :key="editing ? 'edit' : 'read'"
         :text="text"
         :file-name="title"
-        :appearance="appearance"
+        :appearance="appearance" :t="t"
         :editable="editing"
         @change="draft = $event"
       />
