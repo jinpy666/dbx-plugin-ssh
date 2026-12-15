@@ -183,8 +183,9 @@ import {
   sanitizeTransferCompressThresholdMib,
   type SftpCompressMode,
 } from "./lib/preferencesMirror";
-import { COMMAND_HISTORY_LIMIT, mergeShellHistory, parseShellHistoryText, persistableCommandHistoryBuckets, pushCommandHistory, sanitizeCommandHistoryBuckets, sanitizeCommandHistoryLimit, trimCommandHistoryBuckets } from "./lib/commandHistory";
-import { EnterLineTracker, acceptCommandWithContinuation, canCaptureEnterLine, echoConfirmsLine, extractDesyncedCommand, extractEchoedCommand } from "./lib/terminalEnterCapture";
+import { COMMAND_HISTORY_LIMIT, persistableCommandHistoryBuckets, pushCommandHistory, sanitizeCommandHistoryBuckets, sanitizeCommandHistoryLimit, trimCommandHistoryBuckets } from "./lib/commandHistory";
+import { prepareRemoteShellHistoryMerge, remoteShellHistoryFetchCommand } from "./lib/remoteShellHistory";
+import { EnterLineTracker, acceptCommandWithContinuation, canCaptureEnterLine, extractEchoedCommand, isLineReplacingControlChar, isLineReplacingEscape, resolveEnterCommand } from "./lib/terminalEnterCapture";
 import { applyLineEditControlChar } from "./lib/terminalLineModel";
 import { loadCtrlFPassthrough, loadGhostTabAccept, matchesGhostFullAccept, matchesGhostWordAccept, resolveCtrlFRoute, saveCtrlFPassthrough, saveGhostTabAccept } from "./lib/ghostAcceptKey";
 import { isPasswordPromptLine, loadPromptHintsDismissed, loadPromptHintsEnabled, savePromptHintsDismissed, savePromptHintsEnabled, shouldShowPromptHints } from "./lib/terminalPromptHints";
@@ -392,11 +393,13 @@ import {
   decorateHistoryEntries,
   filterHistoryEntries,
   filterHistoryEntriesByPrefix,
+  historyInputLineUntouched,
   moveHistoryPanelIndex,
   persistableHistoryMetaBuckets,
   pruneHistoryTimesBuckets,
   recordHistoryMeta,
   recordHistoryTime,
+  refreshHistoryPanelState,
   resolveHistoryPanelKey,
   resolveHistoryPanelTypeAction,
   sanitizeHistoryMetaBuckets,
@@ -988,6 +991,8 @@ function applyCommandHistoryLimit(next: number) {
   // 为准的修剪在随后 persist 中自然跟进。
   historyBuckets.value = trimCommandHistoryBuckets(historyBuckets.value, limit);
   persistCommandHistory();
+  persistCommandHistoryTimes();
+  persistCommandHistoryMeta();
 }
 const historyBuckets = ref<Record<string, string[]>>(loadCommandHistoryBuckets());
 const historyTimeBuckets = ref<Record<string, Record<string, number>>>(loadCommandHistoryTimesBuckets());
@@ -1231,8 +1236,11 @@ const historyPanelEntries = ref<HistoryPanelEntry[]>([]);
 const historyPanelActiveIndex = ref(0);
 const historyPanelAnchor = ref<SuggestionAnchor | null>(null);
 // 打开前的输入行快照：选中同步会改写行缓冲，取消导航（Esc / 底部再 ↓）时
-// 原样恢复，等价 shell readline 的历史栈回退。
+// 原样恢复，等价 shell readline 的历史栈回退。原始屏幕回显也留一份：模型
+// 不跟踪 Alt+./Ctrl+Y 这类 readline 编辑，空历史导入回填前用它判断输入行
+// 是否被用户动过。
 let historyPanelOriginalLine = "";
+let historyPanelOriginalEcho: string | null = null;
 const pasteConfirm = ref<PasteConfirmation>();
 // 终端拖入文件的落点询问：null 表示取消；"cwd" 用解析后的 shell/SFTP 当前
 // 目录（resolveDropTargetDir：终端 cwd 跟随 → SFTP home → 面板当前目录），
@@ -3169,7 +3177,8 @@ function openHistoryPanel(focusSearch = false) {
   // 在前缀）时直接存模型行，Esc 取消导航会把 `cd blen` 写回屏幕上本已是
   // `cd blender/` 的行，补全结果被吞。以回显提取的真实行为快照；屏幕不可
   // 测时回落模型行。
-  historyPanelOriginalLine = extractEchoedCommand(readEchoTextBeforeCursor(), pendingTerminalInput) ?? pendingTerminalInput;
+  historyPanelOriginalEcho = readEchoTextBeforeCursor();
+  historyPanelOriginalLine = extractEchoedCommand(historyPanelOriginalEcho, pendingTerminalInput) ?? pendingTerminalInput;
   // 前缀过滤种子（Warp「↑ performs a prefix search based on input」）：取行
   // 模型而非屏幕对账行——对账提取以模型行在屏幕文本上的首次出现为锚，历史
   // 命令留在屏上时会撞锚取出多行垃圾串。过滤是无破坏行为（不改行、搜索框
@@ -3188,7 +3197,7 @@ function openHistoryPanel(focusSearch = false) {
     commandHistoryTimes.value,
     commandHistoryMeta.value,
   );
-  if (historyPanelPrefixMode.value && next.length === 0) {
+  if (historyPanelPrefixMode.value && next.length === 0 && commandHistory.value.length > 0) {
     historyPanelPrefixMode.value = false;
     historyPanelQuery.value = "";
     next = decorateHistoryEntries(filterHistoryEntries(commandHistory.value, ""), commandHistoryTimes.value, commandHistoryMeta.value);
@@ -3256,6 +3265,32 @@ function updateHistoryPanelFilter(syncLine = false) {
   historyPanelActiveIndex.value = clampHistoryPanelIndex(next.length - 1, next.length);
   historyPanelAnchor.value = readTerminalSuggestionAnchor();
   if (syncLine) syncHistoryPanelLine();
+}
+
+/** 面板开启期间数据面异步变化（远端 shell 历史导入到达）的就地刷新：重算
+ *  条目但保持当前高亮项（按命令文本重定位）与输入行不动；打开时历史为空且
+ *  用户未动过输入行时，补一次与「带历史打开」一致的初始回填。 */
+function refreshHistoryPanelInPlace() {
+  if (!historyPanelOpen.value) return;
+  const screen = readEchoTextBeforeCursor();
+  const lineUntouched = historyInputLineUntouched(pendingTerminalInput, historyPanelOriginalLine, screen, historyPanelOriginalEcho);
+  const refreshed = refreshHistoryPanelState({
+    open: true,
+    previousEntries: historyPanelEntries.value,
+    activeIndex: historyPanelActiveIndex.value,
+    prefixMode: historyPanelPrefixMode.value,
+    query: historyPanelQuery.value,
+    history: commandHistory.value,
+    times: commandHistoryTimes.value,
+    meta: commandHistoryMeta.value,
+    inputLineUntouched: lineUntouched,
+    originalLineEmpty: historyPanelOriginalLine.length === 0,
+  });
+  if (!refreshed) return;
+  historyPanelEntries.value = refreshed.entries;
+  historyPanelActiveIndex.value = refreshed.activeIndex;
+  historyPanelAnchor.value = readTerminalSuggestionAnchor();
+  if (refreshed.shouldSyncLine) syncHistoryPanelLine();
 }
 
 /** Warp「Keep typing to filter」：前缀模式下终端打字实时推进过滤词。过滤词
@@ -3550,7 +3585,9 @@ function trackPendingInput(data: string) {
     // ESC 序列块（↑ 召回 / Home / End / 方向键）：readline 会改写整行，键入
     // 模型自此失真——整块跳过模型记账（原行为不变），但改写事件必须记账，
     // 否则回退采集失去全部证据（issue #192：↑ 召回改参后回车不入史）。
-    enterLineTracker.noteRewrite(pendingTerminalInput);
+    // ↑/↓（含 Ctrl+P/N 的 ESC 形式）与 Alt+./Alt+R 整体替换行内容；光标移动/
+    // Home/End 只挪光标，行内容不变，仍保留模型锚点可信。
+    enterLineTracker.noteRewrite(pendingTerminalInput, { lineReplaced: isLineReplacingEscape(data) });
     return;
   }
   for (const character of data) {
@@ -3585,7 +3622,7 @@ function trackPendingInput(data: string) {
         pendingTerminalInput += character;
         enterLineTracker.notePrintable(character);
       }
-      else enterLineTracker.noteRewrite(pendingTerminalInput);
+      else enterLineTracker.noteRewrite(pendingTerminalInput, { lineReplaced: isLineReplacingControlChar(character) });
     }
   }
   // 行缓冲变更点（FIG wave-1 锚点）：revision 前进作废在途结果 + 防抖调度
@@ -3621,13 +3658,10 @@ function captureEnterLine(line: string) {
   }
   const echo = readEchoTextBeforeCursor();
   // 以屏幕回显提取的命令入史（issue #169）：模型行只含键入前缀，Tab 补全/
-  // 历史展开后的真实命令（`cd blen` → `cd blender/`）只在回显里；提取失败
-  // （屏幕不可测）回落模型行，不劣于旧行为。模型失配时走失真回退提取
-  // （issue #192），两级都拒采则放弃（宁可漏采，不错采）。
-  const extracted =
-    echoConfirmsLine(echo, line)
-      ? extractEchoedCommand(echo, line) ?? line
-      : extractDesyncedCommand(echo, enterLineTracker.snapshot());
+  // 历史展开后的真实命令（`cd blen` → `cd blender/`）只在回显里；本行发生
+  // 过行改写时模型已知失真，优先走失真回退提取（resolveEnterCommand 统一
+  // 裁决主路径/回退/提示行应答拒采），两级都拒采则放弃（宁可漏采，不错采）。
+  const extracted = resolveEnterCommand(echo, line, enterLineTracker.snapshot(), enterLineTracker.hasRewrite(), enterLineTracker.hasLineReplaced());
   if (!extracted) return;
   const { entry, pending } = acceptCommandWithContinuation(pendingContinuation, extracted);
   pendingContinuation = pending;
@@ -4053,6 +4087,7 @@ function applyCommandMarker(updates: Osc633StreamUpdates) {
           durationMs: updates.lastCommandDuration ?? undefined,
         },
         new Set(commandHistory.value),
+        commandHistoryLimit.value,
       );
       persistCommandHistoryMeta();
     }
@@ -8141,7 +8176,7 @@ function persistCommandHistory() {
 // 作用域历史环修剪。——
 function loadCommandHistoryTimesBuckets(): Record<string, Record<string, number>> {
   try {
-    return sanitizeHistoryTimesBuckets(JSON.parse(pluginStore.getItem(COMMAND_HISTORY_TIMES_KEY) || "null"), { legacyScope: HISTORY_SCOPE_LOCAL });
+    return sanitizeHistoryTimesBuckets(JSON.parse(pluginStore.getItem(COMMAND_HISTORY_TIMES_KEY) || "null"), { legacyScope: HISTORY_SCOPE_LOCAL }, commandHistoryLimit.value);
   } catch {
     return {};
   }
@@ -8157,7 +8192,7 @@ function persistCommandHistoryTimes() {
 
 function loadCommandHistoryMetaBuckets(): Record<string, Record<string, import("./lib/historyPanel").HistoryMetaRow>> {
   try {
-    return sanitizeHistoryMetaBuckets(JSON.parse(pluginStore.getItem(COMMAND_HISTORY_META_KEY) || "null"), { legacyScope: HISTORY_SCOPE_LOCAL });
+    return sanitizeHistoryMetaBuckets(JSON.parse(pluginStore.getItem(COMMAND_HISTORY_META_KEY) || "null"), { legacyScope: HISTORY_SCOPE_LOCAL }, commandHistoryLimit.value);
   } catch {
     return {};
   }
@@ -8178,7 +8213,7 @@ function persistCommandHistoryMeta() {
  */
 function pushTerminalCommandHistory(command: string) {
   commandHistory.value = pushCommandHistory(commandHistory.value, command, commandHistoryLimit.value);
-  commandHistoryTimes.value = recordHistoryTime(commandHistoryTimes.value, command, Date.now());
+  commandHistoryTimes.value = recordHistoryTime(commandHistoryTimes.value, command, Date.now(), commandHistoryLimit.value);
   persistCommandHistory();
   persistCommandHistoryTimes();
 }
@@ -8190,31 +8225,45 @@ function pushTerminalCommandHistory(command: string) {
 // 已加载集合,面板下次打开会再试一次——首次拉取赶上会话未就绪也不至于永远
 // 只有本会话采集。命令兼容 BusyBox tail(无 `--` 分隔符)与未设 HISTFILE 的
 // 非交互 shell(~ 展开回落固定文件名)。
-const REMOTE_HISTORY_FETCH_LIMIT = 500;
 const remoteHistoryLoadedSessions = new Set<string>();
 
 async function loadRemoteShellHistory(sessionId: string) {
   if (!sessionId || remoteHistoryLoadedSessions.has(sessionId)) return;
   remoteHistoryLoadedSessions.add(sessionId);
   try {
-    const command = `for f in "$HISTFILE" ~/.bash_history ~/.zsh_history ~/.zhistory; do [ -f "$f" ] && { tail -n ${REMOTE_HISTORY_FETCH_LIMIT} "$f"; break; }; done`;
+    // 作用域在 await 前锁定：拉取期间切连接时结果仍落回发起时的桶，不会把
+    // 远端历史串进新连接的条目里。
+    const scope = historyScope.value;
     const result = await window.dbxPlugin.invoke<{ success: boolean; output?: string; exitCode?: number }>("ssh/exec", {
       sessionId,
       execId: randomUUID(),
-      command,
+      command: remoteShellHistoryFetchCommand(),
       sudo: false,
     }, { timeoutMs: 15_000 });
     if (!result?.success || !result.output?.trim()) {
       remoteHistoryLoadedSessions.delete(sessionId);
       return;
     }
-    const shellLines = parseShellHistoryText(result.output);
-    if (!shellLines.length) {
+    const merged = prepareRemoteShellHistoryMerge({
+      output: result.output,
+      limit: commandHistoryLimit.value,
+      currentCommands: historyBuckets.value[scope] ?? [],
+      currentTimes: historyTimeBuckets.value[scope] ?? {},
+    });
+    if (!merged) {
       remoteHistoryLoadedSessions.delete(sessionId);
       return;
     }
-    commandHistory.value = mergeShellHistory(commandHistory.value, shellLines, commandHistoryLimit.value);
-    persistCommandHistory();
+    // 先写时间映射再写命令环：面板开启时的就地刷新由命令环变化触发，顺序反了
+    // 会先渲染一批「无相对时间」的新条目。环满时只换条目不增长度，按内容判定。
+    if (merged.timesChanged) {
+      historyTimeBuckets.value = { ...historyTimeBuckets.value, [scope]: merged.times };
+      persistCommandHistoryTimes();
+    }
+    if (merged.ringChanged) {
+      historyBuckets.value = { ...historyBuckets.value, [scope]: merged.commands };
+      persistCommandHistory();
+    }
   } catch {
     // 通道不可用/超时:静默降级;移出集合允许面板下次打开时重试。
     remoteHistoryLoadedSessions.delete(sessionId);
@@ -9728,6 +9777,15 @@ const flagHintVisible = computed(() =>
 watch(flagHintVisible, (visible) => {
   if (visible) flagHintAnchor.value = readTerminalSuggestionAnchor();
 });
+// 远端历史导入可能在历史面板开启期间异步到达：命令环/时间/元数据任一变化
+// 都就地刷新面板（flush sync 让刷新与数据写入同 tick 完成；面板未开启时
+// refreshHistoryPanelInPlace 直接返回）。三个数据面都监听：导入可能只补时间
+// 戳（命令已在环内）而不改命令环。
+watch(
+  [() => commandHistory.value, () => commandHistoryTimes.value, () => commandHistoryMeta.value],
+  () => refreshHistoryPanelInPlace(),
+  { flush: "sync" },
+);
 function setFlagHintEnabled(value: boolean) {
   flagHintEnabled.value = value;
   saveFlagHintEnabled(value);

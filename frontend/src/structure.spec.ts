@@ -31,7 +31,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +6：issue #363 串口自定义波特率与 connection/protocol 串口配置透传接线。
   // +17：W03 批删单 RPC 本地对账——reconcile 纯函数 import + useSftpDelete
   //      onDeleted 接线 + reconcileSftpDeletion（列表/选中/侧栏树三处摘除）。
-  "./App.vue": 12859,
+  // +58：W09 命令历史四项加固接线（resolveEnterCommand/lineReplaced 接线、远端
+  //      历史导入合并与时间戳、times/meta 容量跟环上限、面板开启期间就地刷新）。
+  "./App.vue": 12917,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。

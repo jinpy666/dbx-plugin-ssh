@@ -2,6 +2,7 @@
 // 上限截断）、循环导航与越界收拢、打开门判定矩阵。
 import { describe, expect, it } from "vitest";
 import {
+  HISTORY_META_LIMIT,
   HISTORY_PANEL_LIMIT,
   HISTORY_TIMES_LIMIT,
   bareArrowUpInvokesHistoryPanel,
@@ -19,9 +20,11 @@ import {
   sanitizeHistoryTimesBuckets,
   filterHistoryEntries,
   filterHistoryEntriesByPrefix,
+  historyInputLineUntouched,
   moveHistoryPanelIndex,
   pruneHistoryTimes,
   recordHistoryTime,
+  refreshHistoryPanelState,
   relativeHistoryAge,
   resolveHistoryPanelKey,
   resolveHistoryPanelTypeAction,
@@ -231,6 +234,28 @@ describe("history times (Warp 式相对时间的数据面)", () => {
     expect(recordHistoryTime(times, "   ", 99)).toEqual(times);
   });
 
+  it("evicts by execution time after imported history breaks insertion order", () => {
+    // 远端导入把很旧的时间戳插到已有实时记录之后；此时按插入顺序裁会误删
+    // 仍在命令环里的实时条目。
+    const times = { live: 1000, "remote-old": 1, "remote-new": 2 };
+    const next = recordHistoryTime(times, "new-live", 2000, 3);
+    expect(next).toEqual({ live: 1000, "remote-new": 2, "new-live": 2000 });
+    expect(next["remote-old"]).toBeUndefined();
+  });
+
+  it("sanitizeHistoryTimes keeps the newest timestamps regardless of array order", () => {
+    expect(
+      sanitizeHistoryTimes(
+        [
+          { c: "old", t: 1 },
+          { c: "new", t: 5 },
+          { c: "mid", t: 3 },
+        ],
+        2,
+      ),
+    ).toEqual({ mid: 3, new: 5 });
+  });
+
   it("pruneHistoryTimes drops entries no longer present in the history ring", () => {
     expect(pruneHistoryTimes({ a: 1, b: 2, gone: 3 }, ["a", "b"])).toEqual([{ c: "a", t: 1 }, { c: "b", t: 2 }]);
   });
@@ -259,6 +284,11 @@ describe("history meta (批 4d 富元数据: 时长/退出码)", () => {
       timed: { durationMs: 500, exitCode: null },
     });
     expect(sanitizeHistoryMeta("junk")).toEqual({});
+    const flood = Array.from({ length: HISTORY_META_LIMIT + 10 }, (_, i) => ({ c: `cmd-${i}`, d: i + 1 }));
+    const capped = sanitizeHistoryMeta(flood);
+    expect(Object.keys(capped)).toHaveLength(HISTORY_META_LIMIT);
+    expect(capped["cmd-0"]).toBeUndefined();
+    expect(capped[`cmd-${HISTORY_META_LIMIT + 9}`]).toEqual({ durationMs: HISTORY_META_LIMIT + 10, exitCode: null });
   });
 
   it("recordHistoryMeta merges partial patches and prunes to live commands", () => {
@@ -374,6 +404,70 @@ describe("分桶历史档（scope = 连接 id，本地/串口固定桶）", () =
     const meta = { "conn-1": { a: { durationMs: 1, exitCode: 0 }, gone: { durationMs: 2, exitCode: 1 } } };
     const rings = { "conn-1": ["a"], "conn-2": [] };
     expect(persistableHistoryMetaBuckets(meta, rings)).toEqual({ "conn-1": [{ c: "a", d: 1, x: 0 }] });
+  });
+});
+
+describe("refreshHistoryPanelState（面板开启期间就地刷新）", () => {
+  const base = {
+    open: true,
+    previousEntries: [] as Array<{ command: string; ts: number | null; durationMs: number | null; exitCode: number | null }>,
+    activeIndex: 0,
+    prefixMode: false,
+    query: "",
+    history: [] as string[],
+    times: {},
+    meta: {},
+    inputLineUntouched: true,
+  };
+
+  it("refreshes entries in place without resetting the highlighted entry", () => {
+    const result = refreshHistoryPanelState({
+      ...base,
+      previousEntries: [{ command: "ls -la", ts: null, durationMs: null, exitCode: null }],
+      history: ["new-remote", "ls -la"],
+    });
+    expect(result?.entries.map((entry) => entry.command)).toEqual(["ls -la", "new-remote"]);
+    expect(result?.entries[result.activeIndex].command).toBe("ls -la");
+    expect(result?.shouldSyncLine).toBe(false);
+  });
+
+  it("fills the newest imported command when the panel was opened with empty history", () => {
+    const result = refreshHistoryPanelState({ ...base, history: ["remote-cmd"] });
+    expect(result?.entries.map((entry) => entry.command)).toEqual(["remote-cmd"]);
+    expect(result?.shouldSyncLine).toBe(true);
+  });
+
+  it("does not request line sync when the user already edited the input line", () => {
+    const result = refreshHistoryPanelState({ ...base, history: ["remote-cmd"], inputLineUntouched: false });
+    expect(result?.shouldSyncLine).toBe(false);
+  });
+
+  it("does not overwrite a non-empty seeded prefix line when imported history arrives", () => {
+    const result = refreshHistoryPanelState({ ...base, history: ["remote-cmd"], originalLineEmpty: false });
+    expect(result?.shouldSyncLine).toBe(false);
+  });
+
+  it("historyInputLineUntouched requires both the line model and screen echo to match", () => {
+    expect(historyInputLineUntouched("ls", "ls", null, null)).toBe(true);
+    expect(historyInputLineUntouched("ls -l", "ls", "ls", "ls")).toBe(false);
+    expect(historyInputLineUntouched("ls", "ls", "ls", "ls")).toBe(true);
+    expect(historyInputLineUntouched("ls", "ls", "ls ", "ls")).toBe(false);
+    expect(historyInputLineUntouched("ls", "ls", "anything", null)).toBe(true);
+  });
+
+  it("respects prefix mode and query when refreshing", () => {
+    const result = refreshHistoryPanelState({ ...base, prefixMode: true, query: "git", history: ["git status", "ls"] });
+    expect(result?.entries.map((entry) => entry.command)).toEqual(["git status"]);
+  });
+
+  it("returns null when closed and clamps to the newest entry when the highlight disappears", () => {
+    expect(refreshHistoryPanelState({ ...base, open: false, history: ["ls"] })).toBeNull();
+    const result = refreshHistoryPanelState({
+      ...base,
+      previousEntries: [{ command: "gone", ts: null, durationMs: null, exitCode: null }],
+      history: ["newer", "older"],
+    });
+    expect(result?.entries[result.activeIndex].command).toBe("newer");
   });
 });
 

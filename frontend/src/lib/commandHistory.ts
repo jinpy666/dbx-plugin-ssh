@@ -70,6 +70,8 @@ export function sanitizeCommandHistory(raw: unknown, limit = COMMAND_HISTORY_LIM
 // 历史文件(~/.bash_history / ~/.zsh_history)里的存量记录。ssh/exec 拉取
 // tail 输出后,这里做纯解析与合并。
 
+// 部分逻辑参考 apolloqi123/dbx-plugin-remotex（MIT）：历史文件时间戳解析与
+// tail 截断首部清理。
 /**
  * 解析远端历史文件的 tail 文本为命令列表(旧→新)。处理两种格式:
  * - zsh EXTENDED_HISTORY 元数据前缀 `: <ts>:<dur>;`;
@@ -77,26 +79,65 @@ export function sanitizeCommandHistory(raw: unknown, limit = COMMAND_HISTORY_LIM
  *   bash 真实多行命令不带尾反斜杠,会被拆成多条——可接受的近似)。
  */
 export function parseShellHistoryText(raw: string): string[] {
-  const out: string[] = [];
+  return parseShellHistoryEntries(raw).map((entry) => entry.command);
+}
+
+/** 远端历史条目：命令 + 可选执行时刻（毫秒）。历史文件自带的时间戳是面板
+ *  「N 分钟前」字段的唯一来源（导入的存量命令没有实时采集时间）。 */
+export interface ShellHistoryEntry {
+  command: string;
+  ts: number | null;
+}
+
+/** 解析远端历史文件为带时间戳的条目（旧→新）。支持 zsh EXTENDED_HISTORY
+ *  （`: <ts>:<dur>;<cmd>`，秒级）与 bash HISTTIMEFORMAT（命令前的
+ *  `#<epoch>` 行）；时间戳只取逻辑首行，续行拼接沿用 bash/zsh 的尾反斜杠
+ *  语义。无时间戳的条目 ts = null（面板不渲染相对时间）。 */
+export function parseShellHistoryEntries(raw: string): ShellHistoryEntry[] {
+  const out: ShellHistoryEntry[] = [];
   let pending = "";
+  let pendingTs: number | null = null;
+  // bash 时间戳行(`#<epoch>`)先于命令出现:记住它,下一条命令消费后清空。
+  let bashTs: number | null = null;
   for (const line of raw.split("\n")) {
     let text = line;
-    const zshMeta = /^:\s*\d+:\d+;/.exec(text);
-    if (zshMeta) text = text.slice(zshMeta[0].length);
+    const zshMeta = /^:\s*(\d+):(\d+);/.exec(text);
+    if (zshMeta) {
+      text = text.slice(zshMeta[0].length);
+      // 秒级 epoch → 毫秒;续行中的元数据不算新条目（防御,正常不会出现）。
+      if (!pending) pendingTs = epochSecondsToMs(zshMeta[1]);
+    }
+    const bashMeta = /^#(\d{9,})$/.exec(text);
+    if (bashMeta) {
+      bashTs = epochSecondsToMs(bashMeta[1]);
+      continue;
+    }
     // 反斜杠续行:奇数个尾反斜杠才是续行(偶数个是字面量转义)。
     const trailingBackslashes = /\\+$/.exec(text)?.[0].length ?? 0;
     if (trailingBackslashes % 2 === 1) {
+      if (!pending) pendingTs = pendingTs ?? bashTs ?? null;
+      bashTs = null;
       pending += text.slice(0, -1);
       continue;
     }
+    if (!pending) pendingTs = pendingTs ?? bashTs ?? null;
+    bashTs = null;
     pending += text;
     const joined = pending.trim();
+    if (joined) out.push({ command: joined, ts: pendingTs });
     pending = "";
-    if (joined) out.push(joined);
+    pendingTs = null;
   }
   const tail = pending.trim();
-  if (tail) out.push(tail);
+  if (tail) out.push({ command: tail, ts: pendingTs });
   return out;
+}
+
+/** 秒级 epoch → 毫秒;非法/非正数返回 null（面板按「无时间」处理）。 */
+function epochSecondsToMs(seconds: string): number | null {
+  const parsed = Number.parseInt(seconds, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed * 1000;
 }
 
 /**
@@ -105,16 +146,56 @@ export function parseShellHistoryText(raw: string): string[] {
  * (凭据/超长拒收),保证合并结果可直接持久化。
  */
 export function mergeShellHistory(current: string[], shellLines: readonly (string)[], limit = COMMAND_HISTORY_LIMIT): string[] {
+  return mergeShellHistoryEntries(
+    current,
+    shellLines.map((command) => ({ command, ts: null })),
+    limit,
+  ).commands;
+}
+
+/** 带时间戳的远端历史合并：命令环与「命令 → 执行时刻」映射同步产出。时间戳
+ *  只落在仍存续于环内的条目上（截断掉的不留孤儿），且调用方应保留已有的
+ *  实时采集时间（远端历史是存量，实时值更新）。 */
+export function mergeShellHistoryEntries(
+  current: readonly string[],
+  entries: readonly ShellHistoryEntry[],
+  limit = COMMAND_HISTORY_LIMIT,
+): { commands: string[]; times: Record<string, number> } {
   const seen = new Set(current);
-  const extra: string[] = [];
-  for (const line of shellLines) {
-    const trimmed = line.trim();
-    if (!trimmed || seen.has(trimmed) || !isPersistableCommand(trimmed)) continue;
+  const extra: ShellHistoryEntry[] = [];
+  const importedTimes: Record<string, number> = {};
+  for (const entry of entries) {
+    const trimmed = entry.command.trim();
+    if (!trimmed || !isPersistableCommand(trimmed)) continue;
+    if (typeof entry.ts === "number" && Number.isFinite(entry.ts) && entry.ts > 0) importedTimes[trimmed] = entry.ts;
+    if (seen.has(trimmed)) continue;
     seen.add(trimmed);
-    extra.push(trimmed);
+    extra.push({ command: trimmed, ts: entry.ts });
   }
   extra.reverse();
-  return [...current, ...extra].slice(0, limit);
+  const commands = [...current, ...extra.map((entry) => entry.command)].slice(0, limit);
+  const kept = new Set(commands);
+  const times: Record<string, number> = {};
+  for (const [command, ts] of Object.entries(importedTimes)) {
+    if (kept.has(command)) times[command] = ts;
+  }
+  return { commands, times };
+}
+
+/** 远端历史 tail 截断后的首部清理（调用方只在取满上限+1 行时使用）：tail 按
+ *  物理行截取，首行虽是完整物理行，却可能是被截断的多行命令的中段。先丢首行
+ *  （旧行为，避免把半条命令当完整命令导入）；若首行以奇数反斜杠续行，则同一
+ *  逻辑命令的后续物理行一并丢弃——它们单独看像合法命令，实际只是参数片段。 */
+export function stripTruncatedShellHead(lines: readonly string[]): string[] {
+  if (!lines.length) return [];
+  const continues = (/\\+$/.exec(lines[0])?.[0].length ?? 0) % 2 === 1;
+  const out = lines.slice(1);
+  if (!continues) return out;
+  while (out.length) {
+    const line = out.shift() as string;
+    if ((/\\+$/.exec(line)?.[0].length ?? 0) % 2 === 0) break;
+  }
+  return out;
 }
 
 // —— 按作用域分桶（scope = 连接 id；本地/串口终端固定桶）——多终端（多连接）
