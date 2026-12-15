@@ -41,11 +41,15 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 
 ## RPC
 
-> **兼容基线口径**：manifest `engines.host_api` 固定 `">=1.0.0"` 作粗粒度声明；`permissions` 中的
-> `host.storage` / `host.ai` 实为宿主 1.2 能力，运行时全程 `?.` 存在性守卫并逐级降级
+> **兼容基线口径**：manifest `engines.host_api` 为 `">=1.5.0"`（2026-12，W05：`mcp` 贡献的
+> 兼容口径——宿主 `toolsets`/`tools.access` 解析 2026-10-28 才进宿主且 `PluginMcpContribution`
+> 带 `deny_unknown_fields`，更早宿主把整份 manifest 视为不可读；宿主 `SUPPORTED_PLUGIN_HOST_API_VERSION`
+> 1.5.0 自 0.6.72 发行版起声明，是首个保证完整解析本贡献的宿主版本。此前的 `>=1.0.0` 在
+> manifest 声明 mcp 贡献后已是谎报）。运行时能力仍全程 `?.` 存在性守卫并逐级降级：
+> `permissions` 中的 `host.storage` / `host.ai` 实为宿主 1.2 能力
 > （`pluginStore.ts` 宿主桥 → guarded localStorage → 内存三级回退），缺失只降功能不致死。
-> **权威安装下限由 `manifest.json` 的 `engines.dbx` 承担**（该字段是唯一事实源，当前 `>=0.6.59`）——宿主 `SUPPORTED_PLUGIN_HOST_API_VERSION`
-> 的演进先于部分能力面，`host_api` 无法用来门控细粒度能力（论证见 `private_key_path` picker 兼容性段）。
+> `engines.dbx`（`>=0.6.59`）与 `host_api` 双门共同决定安装兼容性（宿主 `evaluate_catalog_compatibility`：
+> 任一不满足即 blocked，UI 据此出升级提示）。
 
 | 方法 | 作用 |
 | --- | --- |
@@ -160,6 +164,14 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 - **桥文本口径**：桥模式下宿主 `dbx_plugin_tools` 把工具目录重新拼装成自己的文本返回，与 raw 不是同一序列化结果，经验比 ≈0.9（#203 前单轮实测 99,909 raw → 90,114 桥文本，比率 0.902）。按此换算当前桥文本 ≈41.2k。
 - **客户端落盘线**：Claude Code 在 >≈50,000 字符落盘（persistenceThresholdCeiling，实测客户端中最严），Qoder CLI ≈75,000。预算断言 **raw ≤50_000** 对应桥文本 ≤≈45k，即断言内保证 Claude Code 不落盘；#172 时代的 100k 预算只是防回归，不是客户端无落盘判据（当时 90k 桥文本在两个实测客户端都落盘）。
 - **预算纪律**：新增工具前先看预算——能并进既有工具或用 `ssh_exec` 实现的不再单列；超预算先砍最长 description（自明参数可整条去 description），不删属性名、不删行为语义与安全警告。
+
+**manifest `mcp` 贡献与宿主外部面**（契约单测 `mcp_manifest_tests.rs` + `mcp.rs` `manifest_mcp_tools_cover_exactly_tool_names` 双向锁定）：
+
+- **贡献点**：`contributions` 声明 `type: "mcp"`（`io.dbx.ssh.mcp`，`external_tools: true`），`tools` 清单与 sidecar 目录 15 个工具一一对应、逐个标注 `access` 与所属 `toolsets`（`exec` / `sftp`）。manifest `tools` 是宿主侧唯一事实源：未声明的工具宿主一律不开放（MCP annotations 只是提示，不是契约）。
+- **访问级别语义**：`read` = 可证明只读（与目录 `annotations.readOnlyHint` 双向一致）；`write` = 有界变更（覆盖/删除类：`sftp_upload` / `sftp_download` / `sftp_write_file` / `ssh_remove_known_host` / `ssh_close`）；`full` = 任意远程命令执行族（`ssh_exec` / `ssh_exec_sudo` / `ssh_terminal_input` / `ssh_run_bg`）。只读连接上被拒绝的工具（写工具门 + 命令门族）access 一律不低于 `write`。
+- **宿主授权模型**（宿主 `dbx-core/src/ai/plugin_mcp.rs`，三层）：① author 契约——本贡献的 `external_tools` 与逐工具 `access`；② 用户 grant——已选入外部面的插件缺省给**只读默认档**（声明 `read` 的工具零配置可见，`write`/`full` 需用户把 ceiling 提到对应档并逐工具确认，插件更新后升级过的工具重新等待确认），可再按工具启用/禁用收窄；③ 逐次判定——`dbx_plugin_call` 过宿主全局 MCP 策略后仍要过插件内部门（只读连接白名单、灾难命令确认、confirm 权限档、connectionScope），宿主放行不放松插件门。
+- **外部客户端如何发现**：`dbx-mcp` 外部服务器（Cursor 等客户端）→ `dbx_plugin_list`（已装且 `external_tools: true` 的插件）→ `dbx_plugin_tools`（按 grant 收窄后的工具清单，`dbx_<前缀>__<tool>` 命名）→ 逐工具调用；嵌入式 AI 走同一份 `mcp/tools` 目录。工具组（toolsets）与 access 驱动宿主「设置 → MCP → 能力」页的分组展示与按连接授权。
+- **宿主桥目录契约**：stdio `tools/list` 与宿主桥 `mcp/tools` 共用同一份 `tool_definitions()`，**不设第二份宿主版目录**——宿主把 `connectionId`/`connectionName` 视为 host-bound 参数：以插件 schema 里 `properties.connectionId` 的存在与否判定连接绑定（`injects_connection_id` → `requires_connection`），模型可见 schema 由宿主剔除两参并注入自己的连接选择器，凭据经 lifecycle 注入，密码不进工具参数。因此连接绑定工具**必须**在目录里声明 `properties.connectionId`（缺声明 = 宿主当无连接工具，外部调用拿不到绑定）。RemoteX 曾对宿主目录剔除 `connectionId`/`timeoutSecs`，对现宿主会破坏绑定信号，不采纳（取证见 W05 报告）。
 
 ## 会话导入：流式预览与脱敏规范化导出
 

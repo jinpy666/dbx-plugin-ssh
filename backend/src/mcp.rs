@@ -3351,7 +3351,7 @@ fn connection_pool_key(arguments: &Value) -> String {
 /// `sftp_upload` / `sftp_download` forward too: bridge and stdio sidecar run
 /// on the same machine, so `localPath` stays valid on the app side (its
 /// sidecar re-applies the local transfer gates with the shared plugin settings).
-fn is_connection_bound_tool(name: &str) -> bool {
+pub(crate) fn is_connection_bound_tool(name: &str) -> bool {
     matches!(
         name,
         "ssh_exec"
@@ -3737,7 +3737,7 @@ fn terminal_input_gate(
     Ok(())
 }
 
-fn is_write_tool(name: &str) -> bool {
+pub(crate) fn is_write_tool(name: &str) -> bool {
     matches!(
         name,
         "ssh_exec_sudo"

@@ -64,7 +64,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     //     sftp/deleteMany、sudo/removeMany 两条单行分派臂（处理逻辑在新文件
     //     backend/src/delete_plan.rs、backend/src/sudo_remove_many.rs、
     //     backend/src/ssh/sftp_delete_many.rs）。
-    ("main.rs", 3531),
+    // +2：mcp_manifest_tests 模块接线（manifest mcp 贡献契约测试，cfg(test)）。
+    ("main.rs", 3533),
     ("local_terminal.rs", 2826),
     // +16：W02 任务脚本取消/超时——非 PTY 已启动脚本先逐级 SSH signal 再
     // 关闭（exec_cancel::signal_and_close），PTY 保持 EOF+CLOSE。
