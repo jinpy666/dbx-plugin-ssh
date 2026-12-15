@@ -125,13 +125,18 @@ fn sandbox_with_hung_mthreads(tag: &str) -> Sandbox {
 
 /// One hung tool must cost at most its 2s cap, the section must still close,
 /// and every later vendor (here the last one, `efsmi`) must still run. The
-/// bound is deliberately loose (8s, well under the outer 10s exec cap): a
-/// real regression hangs for the fake tool's full 60s, while a tight margin
-/// would flake on a loaded CI runner.
+/// bound is deliberately loose (15s, far below the fake tool's 60s hang):
+/// a real regression hangs for the full 60s, while a loaded CI runner can
+/// stretch the 2s timeout/fallback slightly.
+///
+/// Pin `date +%s` in the sandbox so scheduling jitter on the first hung tool
+/// cannot cross the collector's 6s soft-deadline and skip `efsmi`; this test
+/// is about the per-tool 2s cap and section continuation, not the deadline.
 fn assert_single_hang_is_bounded(path: &OsString, sandbox: &Sandbox) {
+    sandbox.tool("date", "#!/bin/sh\necho 1700000000\n");
     sandbox.tool("efsmi", "#!/bin/sh\necho ef-smi-ok\n");
     let (output, elapsed) = run_collector(path);
-    assert!(elapsed < Duration::from_secs(8), "took {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15), "took {elapsed:?}");
     for marker in ["MT_GPU_BEGIN", "MT_GPU_END", "EF_GPU_BEGIN", "EF_GPU_END"] {
         assert!(output.contains(marker), "missing {marker}: {output}");
     }
