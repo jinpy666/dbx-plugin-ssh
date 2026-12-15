@@ -117,6 +117,18 @@ impl SshRuntime {
             )
             .await
         };
+        // 压缩前取样（issue #366）：头部压不动或外推压不完的文件直接按普通
+        // 管线启动——有 sink、有并行车道、首片即有进度；进了压缩通道也只会
+        // 在数分钟的零字节盲阶段后回退。
+        let compression = if compression == CompressionMode::Gzip
+            && !self
+                .remote_gzip_sample_proceeds(session_id, &remote_path, size)
+                .await
+        {
+            CompressionMode::None
+        } else {
+            compression
+        };
         let file_name = remote_path
             .rsplit('/')
             .next()

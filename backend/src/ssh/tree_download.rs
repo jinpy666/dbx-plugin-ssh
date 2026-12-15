@@ -371,9 +371,9 @@ impl SshRuntime {
                     }
                 }
                 {
-                    // compression 保持原决策值（status 的 compression/ready
-                    // 字段继续输出，前端等待环据此收口）；serving_plain 让
-                    // 分块泵走普通管线（树/单文件同语义）。
+                    // registry 的 compression 保持原决策值；状态行在 serving_plain
+                    // 时 compression 报 none、ready 报 true（前端等待环据此收口）；
+                    // serving_plain 让分块泵走普通管线（树/单文件同语义）。
                     let mut downloads = self
                         .downloads
                         .lock()

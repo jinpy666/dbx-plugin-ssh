@@ -2335,6 +2335,76 @@ def main() -> None:
             req("sftp/transfer/cancel", {"taskId": task_id, "reason": "user"})
             return task_id
 
+        def case_download_compress_fallback_lands_file():
+            """issue #366：压缩 prep 回退普通管线后，本机落盘的自主下载必须落下
+            完整文件（此前压缩任务没有 sink，字节读出来即被丢弃，进度涨到
+            100% 后终态 failed）。触发回退：源文件所在目录只读，远端 gzip 写
+            不出临时件（取样只读、照常放行 → 整文件 gzip 失败 → 回退）。"""
+            uid = (req("ssh/exec", {"sessionId": session_id, "command": "id -u"}, timeout=30).get("output") or "").strip()
+            if uid == "0":
+                raise SkipSignal("download fallback case needs a non-root session user (root ignores the read-only directory)")
+            payload = (b"2026-12-15 compressed-download fallback smoke line padding padding\n" * 65536)  # ~4MiB
+            remote_path = f"{home}/.dbx-compress-fallback.tar"
+            digest = hashlib.sha256(payload).hexdigest()
+            upload_id, _ = compress_spool_upload(remote_path, payload)
+            uploaded = compress_wait_terminal(upload_id, timeout=300)
+            if uploaded.get("status") != "completed":
+                raise AssertionError(f"fallback source upload terminal {uploaded.get('status')!r}")
+            ro_dir = f"{home}/.dbx-compress-ro"
+            req("ssh/exec", {"sessionId": session_id, "command":
+                             f"rm -rf '{ro_dir}' && mkdir -p '{ro_dir}' && mv '{remote_path}' '{ro_dir}/' && chmod 555 '{ro_dir}'"},
+                timeout=30)
+            target = tempfile.mkdtemp(prefix="dbx-compress-fallback-")
+            try:
+                info = req("sftp/download/start", {"sessionId": session_id,
+                                                   "remotePath": f"{ro_dir}/.dbx-compress-fallback.tar",
+                                                   "saveToLocal": True, "downloadDir": target,
+                                                   "autonomous": True}, timeout=120)
+                if info.get("compression") != "gzip":
+                    raise AssertionError(f"start compression={info.get('compression')!r}, want gzip (fallback is a prep outcome)")
+                terminal = compress_wait_terminal(info["taskId"], timeout=120)
+                if terminal.get("status") != "completed":
+                    raise AssertionError(f"fallback download terminal {terminal.get('status')!r}: {terminal.get('error')!r}")
+                landed = list(Path(target).iterdir())
+                if len(landed) != 1 or hashlib.sha256(landed[0].read_bytes()).hexdigest() != digest:
+                    raise AssertionError(f"fallback download did not land byte-exact: {[p.name for p in landed]}")
+            finally:
+                req("ssh/exec", {"sessionId": session_id, "command":
+                                 f"chmod 755 '{ro_dir}' && rm -rf '{ro_dir}'"}, timeout=30)
+                shutil.rmtree(target, ignore_errors=True)
+            print("    compressed-download fallback landed the plain file byte-exact")
+
+        def case_download_compress_sample_skips_blind_gzip():
+            """issue #366：头部压不动的文件不进「远端整文件 gzip」盲阶段——start
+            即报 compression=none，直接普通管线落盘，远端不产生临时件。"""
+            payload = secrets.token_bytes(64 * 1024 * 1024)
+            remote_path = f"{home}/.dbx-compress-rand-head.tar"
+            digest = hashlib.sha256(payload).hexdigest()
+            upload_id, _ = compress_spool_upload(remote_path, payload)
+            uploaded = compress_wait_terminal(upload_id, timeout=300)
+            if uploaded.get("status") != "completed":
+                raise AssertionError(f"random source upload terminal {uploaded.get('status')!r}")
+            target = tempfile.mkdtemp(prefix="dbx-compress-sample-")
+            try:
+                info = req("sftp/download/start", {"sessionId": session_id, "remotePath": remote_path,
+                                                   "saveToLocal": True, "downloadDir": target,
+                                                   "autonomous": True}, timeout=120)
+                if info.get("compression") != "none":
+                    raise AssertionError(f"incompressible head compression={info.get('compression')!r}, want none (sample guard)")
+                terminal = compress_wait_terminal(info["taskId"], timeout=300)
+                if terminal.get("status") != "completed":
+                    raise AssertionError(f"sampled download terminal {terminal.get('status')!r}: {terminal.get('error')!r}")
+                landed = list(Path(target).iterdir())
+                if len(landed) != 1 or hashlib.sha256(landed[0].read_bytes()).hexdigest() != digest:
+                    raise AssertionError(f"sampled download did not land byte-exact: {[p.name for p in landed]}")
+                residue = compress_remote_ls(".dbx-download-")
+                if residue:
+                    raise AssertionError(f"remote download temp residue: {residue!r}")
+            finally:
+                shutil.rmtree(target, ignore_errors=True)
+                req("sftp/delete", {"sessionId": session_id, "path": remote_path})
+            print("    incompressible head skipped the remote gzip; plain download landed byte-exact")
+
         def case_compress_prefs_restore():
             restore: dict = {}
             if compress_state.get("prev_mode") is not None:
@@ -2359,6 +2429,10 @@ def main() -> None:
                    case_download_compressed_roundtrip, needs="compressed upload round-trip")
         report.run("compressed tree download round-trip + cleanup", "sftp/download/tree/start",
                    case_download_tree_compressed, needs="compress remote tools probe")
+        report.run("compressed download fallback lands the file (#366)", "sftp/download/start",
+                   case_download_compress_fallback_lands_file, needs="compress remote tools probe")
+        report.run("incompressible head skips the remote gzip (#366)", "sftp/download/start",
+                   case_download_compress_sample_skips_blind_gzip, needs="compress remote tools probe")
         report.run("cancelled compressed upload cleans temps", "sftp/upload/finish",
                    case_upload_compressed_cancel_cleanup, needs="compress remote tools probe")
         report.run("compress prefs restore", "local/preferences/set",

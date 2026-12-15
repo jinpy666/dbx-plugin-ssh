@@ -103,7 +103,7 @@ WezTerm 的 ssh domain 支持 `spawn` 语义：在已认证 transport 上另开 
 | `sftp/bookmarks/list`、`sftp/bookmarks/save`、`sftp/bookmarks/delete` | SFTP 路径书签管理（**legacy**：权威已迁宿主 `host.storage`，仅 `list` 作一次性搬迁种子，见下文） |
 | `sftp/transfer/cancel` | 取消并清理临时状态（可选 `reason` slug 落入账本，见「上传两阶段计数与收尾语义」） |
 | `sftp/transfer/pause` | 暂停/恢复自主下载（`{ taskId, paused }`）：分块循环在 sidecar 内推进的任务只有经这个开关才会停住，非自主任务忽略。见「自主下载（autonomous）」 |
-| `sftp/transfer/list`、`sftp/transfer/status` | 查询会话传输任务列表 / 单任务状态（含历史，会话维度过滤）。status 对压缩任务附 `compression`/`ready`（下载）与 prep 进行中的 `phase`（M33，ready 等待的兜底轮询面）；下载行对启用并发多流预读窗口的任务附 optional `multistream: true`（ST12） |
+| `sftp/transfer/list`、`sftp/transfer/status` | 查询会话传输任务列表 / 单任务状态（含历史，会话维度过滤）。status 对压缩任务附 `compression`/`ready`（下载）与 prep 进行中的 `phase`（M33，ready 等待的兜底轮询面）；下载行对启用并发多流预读窗口的任务附 optional `multistream: true`（ST12）。2026-12-15（#366）起 list 的下载行与 status 同口径——面板重开按 list 回填任务行，此前回填行丢了阶段，远端压缩中的任务显示成「传输中 0 B · 0%」 |
 | `sftp/transfer/history` | 跨重启传输历史查询（持久化 + 内存 live 合并，见下文） |
 | `sftp/transfer/history/clear` | 清空已持久化及当前进程中的传输历史 |
 | `sftp/transfer/resumable` | 可续传上传扫描（中断任务的 spool 前缀仍在磁盘上的清单，见下文） |
@@ -934,7 +934,7 @@ VNC 远程桌面的帧缓冲更新以 patch 帧推送：`44 字节头 | RGBA 像
 
 传输状态查询（只读，不产生副作用）：
 
-- `sftp/transfer/list`：参数 `sessionId`。返回 `{ tasks: [...] }`——该会话进行中的上传 / 下载与近期历史（每个会话独立记录），元素结构 `{ taskId, sessionId, direction, fileName, size, transferred, status }`，`status` 取 `running` / `completed` / `cancelled`。
+- `sftp/transfer/list`：参数 `sessionId`。返回 `{ tasks: [...] }`——该会话进行中的上传 / 下载与近期历史（每个会话独立记录），元素结构 `{ taskId, sessionId, direction, fileName, size, transferred, status }`，`status` 取 `running` / `completed` / `cancelled`；进行中的下载行另附 `compression`/`ready`（压缩/lzpack 任务）与 prep 进行中的 `phase`，与 `sftp/transfer/status` 同口径（#366）。
 - `sftp/transfer/status`：参数 `taskId`。返回单个任务的同构状态对象；任务不存在时先查历史，仍无则报错。
 - `sftp/transfer/history`：参数 `sessionId?`（可选过滤）、`limit?`（默认 50，上限 200）。返回 `{ tasks: [...] }`——持久化传输历史（`transfer-history.json`，环形上限 200 条，跨 sidecar 重启保留）与内存 live 任务按 `taskId` 去重合并、新→旧排序，元素结构 `{ taskId, sessionId, connectionId, direction, fileName, size, transferred, status, startedAt, finishedAt, error? }`（时间戳 Unix 毫秒；`status` 同上并含 `failed`）。无活动连接也可查询；仅状态跃迁落盘，逐块进度不落盘；跨进程（embedded 与 stdio `--mcp`）last-writer-wins；重启后遗留 `running` 呈现为 `failed`（不回写文件）。不进 MCP 工具面。
 
@@ -1269,6 +1269,17 @@ SFTP 单文件上传/下载与目录下载的可选压缩通道：文件超过�
 （exec 上限 300s，全路径 shell 单引号转义、临时件名固定派生自 taskId）→ 复用既有原子提交与
 权限保留 → 清理两侧 .gz。推送或 gunzip 失败（非取消）回落普通推送重传原始字节；取消立即终止。
 
+**压缩前取样（2026-12-15，issue #366）**：下载决策为 gzip 后、登记任务前，先让远端只读地把
+文件头过一遍 gzip——`head -c 67108864 '<src>' | gzip -c | wc -c`（exec 上限 20s：取样期间 start
+尚未返回、前端还没有任务行；全路径 shell 单引号转义，不落任何临时件）。按实测判定：头部压缩后
+≥ 原始 95% 判 `NotWorthwhile`；按取样耗时外推整文件压缩超过 240s 预算（exec 硬上限 300s 之内）
+判 `TooSlow`——两者都把决策改回 `none`，start 响应即 `compression:"none"`，任务按普通管线启动
+（有 sink、有并行车道、首片即有进度），不再进「远端整文件 gzip」的零字节盲阶段（5.87 GiB 备份
+包实测盲阶段 141s 后回退）。取样命令失败 / 输出无法解析不拦，沿用原决策；耗时为 0 不做外推。
+取样自身超时（20s 内文件头都没压完）按「至少花了 20s」外推，整文件必然超出预算的同样判
+`TooSlow`（上限之内压不完的慢远端不会因此掉回盲阶段）。只作用于单文件下载（上传是本地流式
+预压、另有运行时吞吐守卫；树下载不走取样）。
+
 **下载**（`sftp/download/start` 压缩任务异步 prep）：远端 `gzip -c '<src>' > '<dir>/.dbx-download-<taskId>.gz'`
 （不改源文件；exec 上限 300s，超时后命令仍在远端跑，失败清理会把 .gz 摘目录）→ stat 比率
 守卫（同 95% 口径，不划算回退）→ `fetching` 拉取 .gz 到本地 `download-<taskId>.part.gz`
@@ -1277,8 +1288,14 @@ SFTP 单文件上传/下载与目录下载的可选压缩通道：文件超过�
 （`phase: "ready"` + `compression` 标明实际通道）→ 此后 `sftp/download/next` 从本地解压暂存按
 offset 读（不再远端 seek），事件带 `compression: "gzip"`、分母回原始体积。saveToLocal 完成时
 `download-<taskId>.plain` rename 落位（沿用冲突让位语义）；浏览器模式字节照常经分片帧到前端，
-暂存在成功后清理。任一 prep 步失败回退：registry 改回 `none`、清理两侧临时件、发
-`ready + compression:"none"`，前端照普通管线直读远端。**压缩下载不支持 offset 续传**——
+暂存在成功后清理。任一 prep 步失败回退：清理两侧临时件、发
+`ready + compression:"none"`，分块泵改回远端直读（registry 的 `compression` 保持原决策值，
+`serving_plain` 置位；`sftp/transfer/status` / `list` 的任务行此后同口径报 `compression:"none"`，
+面板回填不复活 gzip 徽标）。**本机落盘任务回退时补建 sink**（`download-<taskId>.part`，落点与冲突
+策略沿用 start 时解析的值），字节改走 `.part` → 落点目录的常规完成路径——压缩任务 start 时
+没有 sink，此前回退后分块泵读出的字节被直接丢弃，进度涨到 100% 后终态改名不存在的解压暂存件
+而 `failed`（#366）；sink 建不出来就地终态 `failed`（没有工作台收尾兜底），前端 prep 等待环
+（`waitForDownloadReady`）轮询到终态即以任务错误出环，不再空转到 15 分钟上限。**压缩下载不支持 offset 续传**——
 `offset > 0` 的 start 恒走普通管线（前端无需特殊处理）。
 
 **目录下载**（树任务）：扫描前置后决策（latin-1 树/空树强制 `none`；树不做比率守卫——归档对

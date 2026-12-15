@@ -2655,7 +2655,7 @@ async fn agent_exec_guard_reports_unknown_sessions() {
 /// A registered-but-idle plain download (no sink, no compression, nothing
 /// read yet) for registry/history tests that only care about the row it
 /// produces.
-fn idle_download_state(
+pub(super) fn idle_download_state(
     remote_path: &str,
     file_name: &str,
     size: u64,

@@ -1,3 +1,4 @@
+use super::state::DownloadState;
 use super::upload_meta::remove_upload_meta;
 use super::*;
 
@@ -67,13 +68,11 @@ impl SshRuntime {
             downloads
                 .iter()
                 .filter(|(_, download)| download.session_id == session_id)
-                .map(|(task_id, download)| {
-                    let mut row = json!({ "taskId": task_id, "sessionId": session_id, "direction": "download", "fileName": download.file_name, "size": download.size, "transferred": download.next_offset, "status": "running" });
-                    if let Some(tree) = download.tree.as_ref() {
-                        row["fileCount"] = json!(tree.file_count);
-                    }
-                    row
-                }),
+                // 与 status 轮询同一口径：面板重开按 list 回填任务行，丢了
+                // prep 阶段就会把远端压缩中的任务显示成「传输中 0 B · 0%」
+                // （issue #366 截图）。
+                .map(|(task_id, download)| self.download_status_row(task_id, download))
+                .collect::<Vec<_>>(),
         );
         Ok(json!({ "tasks": tasks }))
     }
@@ -125,52 +124,16 @@ impl SshRuntime {
             );
             return Ok(status);
         }
-        if let Some(download) = self
-            .downloads
-            .lock()
-            .map_err(|_| "Download registry is poisoned".to_string())?
-            .get(task_id)
-        {
-            let mut status = json!({ "taskId": task_id, "sessionId": download.session_id, "direction": "download", "size": download.size, "transferred": download.next_offset, "status": "running" });
-            // 并发多流预读窗口标记（ST12，optional 附加字段）：true = 本任务
-            // 启用了并发预读；缺省（无字段）= 一期单步预取路径，前端零感知。
-            if download.multistream.is_some() {
-                status["multistream"] = json!(true);
-            }
-            if download.expand_lzpack {
-                status["compression"] = json!("lzpack");
-                status["ready"] = json!(download.ready);
-                if !download.ready {
-                    if let Ok(preps) = self.download_preps.lock() {
-                        if let Some(prep) = preps.get(task_id) {
-                            if let Ok(phase) = prep.phase.lock() {
-                                status["phase"] = json!(*phase);
-                            }
-                        }
-                    }
-                }
-            } else if download.compression == CompressionMode::Gzip {
-                // ready-wait 的兜底轮询面（M33）：事件丢失时前端据此判断
-                // prep 是否完成；进行中的 prep 阶段从 prep 注册表取。
-                status["compression"] = json!("gzip");
-                status["ready"] = json!(download.ready);
-                if !download.ready {
-                    if let Ok(preps) = self.download_preps.lock() {
-                        if let Some(prep) = preps.get(task_id) {
-                            if let Ok(phase) = prep.phase.lock() {
-                                status["phase"] = json!(*phase);
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(tree) = download.tree.as_ref() {
-                status["fileCount"] = json!(tree.file_count);
-                status["filesRemaining"] =
-                    json!(tree.files.len() + usize::from(tree.current.is_some()));
-                status["currentFile"] =
-                    json!(tree.current.as_ref().map(|file| file.relative.clone()));
-            }
+        let status = {
+            let downloads = self
+                .downloads
+                .lock()
+                .map_err(|_| "Download registry is poisoned".to_string())?;
+            downloads
+                .get(task_id)
+                .map(|download| self.download_status_row(task_id, download))
+        };
+        if let Some(status) = status {
             return Ok(status);
         }
         if let Some(task) = self
@@ -183,6 +146,56 @@ impl SshRuntime {
             return Ok(task.clone());
         }
         Err("Transfer task was not found".to_string())
+    }
+
+    /// 登记中下载任务的状态行：`sftp/transfer/status` 轮询与
+    /// `sftp/transfer/list` 回填共用。
+    fn download_status_row(&self, task_id: &str, download: &DownloadState) -> Value {
+        let mut status = json!({ "taskId": task_id, "sessionId": download.session_id, "direction": "download", "fileName": download.file_name, "size": download.size, "transferred": download.next_offset, "status": "running" });
+        // 并发多流预读窗口标记（ST12，optional 附加字段）：true = 本任务
+        // 启用了并发预读；缺省（无字段）= 一期单步预取路径，前端零感知。
+        if download.multistream.is_some() {
+            status["multistream"] = json!(true);
+        }
+        if download.expand_lzpack {
+            status["compression"] = json!("lzpack");
+            status["ready"] = json!(download.ready);
+            if !download.ready {
+                if let Ok(preps) = self.download_preps.lock() {
+                    if let Some(prep) = preps.get(task_id) {
+                        if let Ok(phase) = prep.phase.lock() {
+                            status["phase"] = json!(*phase);
+                        }
+                    }
+                }
+            }
+        } else if download.compression == CompressionMode::Gzip {
+            // ready-wait 的兜底轮询面（M33）：事件丢失时前端据此判断
+            // prep 是否完成；进行中的 prep 阶段从 prep 注册表取。prep 回退后
+            // 分块泵直读远端：与回退事件同口径报 none，面板回填不复活 gzip 徽标。
+            status["compression"] = json!(if download.serving_plain {
+                "none"
+            } else {
+                "gzip"
+            });
+            status["ready"] = json!(download.ready);
+            if !download.ready {
+                if let Ok(preps) = self.download_preps.lock() {
+                    if let Some(prep) = preps.get(task_id) {
+                        if let Ok(phase) = prep.phase.lock() {
+                            status["phase"] = json!(*phase);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(tree) = download.tree.as_ref() {
+            status["fileCount"] = json!(tree.file_count);
+            status["filesRemaining"] =
+                json!(tree.files.len() + usize::from(tree.current.is_some()));
+            status["currentFile"] = json!(tree.current.as_ref().map(|file| file.relative.clone()));
+        }
+        status
     }
 
     /// `sftp/transfer/history`: merges the persisted history with the
