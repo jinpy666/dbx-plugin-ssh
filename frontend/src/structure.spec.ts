@@ -29,7 +29,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   //      + 紧凑行高开关（模板 + 脚本，含批量栏拖动中隐藏与幻影高亮清理）。
   // +35：issue #360 续作 SFTP 复选框多选（表头三态 + 行级 toggle 接线）。
   // +6：issue #363 串口自定义波特率与 connection/protocol 串口配置透传接线。
-  "./App.vue": 12842,
+  // +58：W09 命令历史四项加固接线（resolveEnterCommand/lineReplaced 接线、远端
+  //      历史导入合并与时间戳、times/meta 容量跟环上限、面板开启期间就地刷新）。
+  "./App.vue": 12900,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。

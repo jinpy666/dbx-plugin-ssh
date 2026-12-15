@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { mergeShellHistory, parseShellHistoryText, persistableCommandHistoryBuckets, pushCommandHistory, sanitizeCommandHistoryBuckets, sanitizeCommandHistoryLimit, trimCommandHistoryBuckets } from "./commandHistory";
+import {
+  mergeShellHistory,
+  mergeShellHistoryEntries,
+  parseShellHistoryEntries,
+  parseShellHistoryText,
+  persistableCommandHistoryBuckets,
+  pushCommandHistory,
+  sanitizeCommandHistoryBuckets,
+  sanitizeCommandHistoryLimit,
+  stripTruncatedShellHead,
+  trimCommandHistoryBuckets,
+} from "./commandHistory";
 
 describe("command history", () => {
   it("keeps multiline commands intact for in-session reruns", () => {
@@ -29,6 +40,90 @@ describe("parseShellHistoryText", () => {
 
   it("keeps literal double-backslash tails and drops empty lines", () => {
     expect(parseShellHistoryText('echo "path\\\\" \n\n   \nnext')).toEqual(['echo "path\\\\"', "next"]);
+  });
+});
+
+describe("parseShellHistoryEntries (历史文件自带的时间戳)", () => {
+  it("carries zsh EXTENDED_HISTORY seconds into milliseconds", () => {
+    expect(parseShellHistoryEntries(": 1700000000:0;ls -la\n: 1700000005:3;systemctl restart nginx")).toEqual([
+      { command: "ls -la", ts: 1700000000000 },
+      { command: "systemctl restart nginx", ts: 1700000005000 },
+    ]);
+  });
+
+  it("attaches bash HISTTIMEFORMAT `#epoch` lines to the next command", () => {
+    const raw = "#1700000000\nvim /etc/hosts\n#1700000100\nssh db1";
+    expect(parseShellHistoryEntries(raw)).toEqual([
+      { command: "vim /etc/hosts", ts: 1700000000000 },
+      { command: "ssh db1", ts: 1700000100000 },
+    ]);
+  });
+
+  it("keeps the first physical line's timestamp on backslash continuations", () => {
+    const raw = ": 1700000000:0;tail -n 100 /var/log/syslog \\\n  | grep -i error";
+    expect(parseShellHistoryEntries(raw)).toEqual([
+      { command: "tail -n 100 /var/log/syslog   | grep -i error", ts: 1700000000000 },
+    ]);
+  });
+
+  it("leaves ts null for plain history files without timestamps", () => {
+    expect(parseShellHistoryEntries("ls\n\npwd")).toEqual([
+      { command: "ls", ts: null },
+      { command: "pwd", ts: null },
+    ]);
+  });
+});
+
+describe("mergeShellHistoryEntries", () => {
+  it("returns ring and time mapping together, newest remote commands at the front of the appended tail", () => {
+    const merged = mergeShellHistoryEntries(
+      ["git status"],
+      [
+        { command: "old-cmd", ts: 1000 },
+        { command: "newer-cmd", ts: 2000 },
+      ],
+    );
+    expect(merged.commands).toEqual(["git status", "newer-cmd", "old-cmd"]);
+    expect(merged.times).toEqual({ "old-cmd": 1000, "newer-cmd": 2000 });
+  });
+
+  it("still reports timestamps for commands already in the ring (caller fills missing fields)", () => {
+    const merged = mergeShellHistoryEntries(["old-cmd"], [{ command: "old-cmd", ts: 1000 }]);
+    expect(merged.commands).toEqual(["old-cmd"]);
+    expect(merged.times).toEqual({ "old-cmd": 1000 });
+  });
+
+  it("drops timestamps of commands truncated out of the ring and of unfiltered junk", () => {
+    const merged = mergeShellHistoryEntries(
+      ["keep"],
+      [
+        { command: "x".repeat(250), ts: 5 },
+        { command: "mysql -u root --password=hunter2", ts: 6 },
+        { command: "older", ts: 1 },
+        { command: "newest", ts: 2 },
+      ],
+      2,
+    );
+    // 环容量 2：keep + newest 存续，older 被截掉，其时间不落盘。
+    expect(merged.commands).toEqual(["keep", "newest"]);
+    expect(merged.times).toEqual({ newest: 2 });
+  });
+});
+
+describe("stripTruncatedShellHead (tail 截断后的首部清理)", () => {
+  it("drops the first physical line so a truncated command never imports as complete", () => {
+    expect(stripTruncatedShellHead(["first", "second", "third"])).toEqual(["second", "third"]);
+    expect(stripTruncatedShellHead([])).toEqual([]);
+  });
+
+  it("drops the whole logical command when the first line starts a backslash continuation", () => {
+    // 首行 `cmd \` 属于被截断的多行命令；后续物理行单独看像合法命令，必须一起丢。
+    expect(stripTruncatedShellHead(["cmd \\", "  --flag", "next-cmd"])).toEqual(["next-cmd"]);
+    expect(stripTruncatedShellHead(["cmd \\", "  a \\", "  b", "next-cmd"])).toEqual(["next-cmd"]);
+  });
+
+  it("keeps literal double-backslash heads (not a continuation) from swallowing extra lines", () => {
+    expect(stripTruncatedShellHead(["echo path\\\\", "next-cmd"])).toEqual(["next-cmd"]);
   });
 });
 

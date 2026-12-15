@@ -3,6 +3,8 @@
 // 与 commandSuggestions/quickSelect 同一分工。检索复用 searchCommands 的
 // fzf 风格子序列评分；无命中（或 query 超长越界）时回落大小写不敏感子串
 // 过滤并保持历史顺序，保证「输入越打越具体」永远有可预期的结果集。
+// 部分逻辑参考 apolloqi123/dbx-plugin-remotex（MIT）：时间映射按时刻淘汰、
+// 面板开启期间就地刷新。
 
 import { SEARCH_COMMANDS_DEFAULTS, commandSuggestionQueryAcceptable, searchCommands } from "./commandSuggestions";
 import { OVERLAY_GAP } from "./overlayPlacement";
@@ -10,7 +12,8 @@ import { OVERLAY_GAP } from "./overlayPlacement";
 /** 面板单次展示的条目上限：全量历史的可视窗口足够大，超出靠继续输入收窄。 */
 export const HISTORY_PANEL_LIMIT = 50;
 
-/** 执行时间映射的容量上限（与 commandHistory 环形同额），超出按时间淘汰最旧。 */
+/** 执行时间映射的默认容量上限。实际容量跟命令环上限走（设置可配 10..1000，
+ *  调用方逐处穿参）；常量只作缺省值，避免环调大后老命令丢相对时间。 */
 export const HISTORY_TIMES_LIMIT = 100;
 
 /** 面板条目：命令文本 + 最近执行时间 + 富元数据（批 4d，Warp command search
@@ -43,6 +46,7 @@ export interface HistoryMetaRow {
   exitCode: number | null;
 }
 
+/** 富元数据映射的默认容量上限（与时间映射同款：实际容量跟命令环上限走）。 */
 export const HISTORY_META_LIMIT = 100;
 
 /** 解析持久化的元数据映射：仅保留合法键值对并按容量截断。 */
@@ -103,12 +107,14 @@ export function sanitizeHistoryTimes(raw: unknown, limit = HISTORY_TIMES_LIMIT):
     if (typeof c !== "string" || !c.trim() || typeof t !== "number" || !Number.isFinite(t) || t <= 0) continue;
     rows.push([c, t]);
   }
-  // 新记录在后（record 追加），容量淘汰取最新的 limit 条。
-  for (const [command, ts] of rows.slice(-limit)) out[command] = ts;
+  // 容量淘汰按执行时刻（不是数组顺序）：远端历史导入会插入比实时采集更旧的
+  // 时间戳，插入顺序不再等于新旧顺序。保留最新的 limit 条。
+  rows.sort((a, b) => b[1] - a[1]);
+  for (const [command, ts] of rows.slice(0, limit).reverse()) out[command] = ts;
   return out;
 }
 
-/** 记录一条执行时间：去重后追加，按时间淘汰最旧到上限。 */
+/** 记录一条执行时间：去重后追加，按执行时刻淘汰最旧到上限。 */
 export function recordHistoryTime(times: Readonly<Record<string, number>>, command: string, now: number, limit = HISTORY_TIMES_LIMIT): Record<string, number> {
   const trimmed = command.trim();
   if (!trimmed) return { ...times };
@@ -119,7 +125,10 @@ export function recordHistoryTime(times: Readonly<Record<string, number>>, comma
   next[trimmed] = now;
   const entries = Object.entries(next);
   if (entries.length <= limit) return next;
-  return Object.fromEntries(entries.slice(-limit));
+  // 淘汰按执行时刻而非插入顺序：导入的历史条目可能比实时记录更旧，插入
+  // 顺序与新旧顺序脱钩后按顺序裁会把仍在环内的老命令时间误删。
+  entries.sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries(entries.slice(0, limit).reverse());
 }
 
 /** 持久化前修剪：历史环里已不存在的命令时间一并清掉。wire 形态为条目数组。 */
@@ -206,6 +215,65 @@ export function filterHistoryEntries(history: readonly string[], query: string, 
   }
   const needle = trimmed.toLowerCase();
   return history.filter((command) => command.toLowerCase().includes(needle)).slice(0, max).reverse();
+}
+
+// 面板开启期间数据面异步变化（首次打开触发的远端 shell 历史导入）的就地刷新：
+// 重算条目但保持当前高亮项（按命令文本重定位）与输入行不动——导入前用户可能
+// 已经在翻旧条目，不能把选中项重置回最新一条、也不能改写他正在编辑的行。
+// 部分逻辑参考 apolloqi123/dbx-plugin-remotex（MIT）。
+export interface HistoryPanelRefreshInput {
+  open: boolean;
+  previousEntries: readonly HistoryPanelEntry[];
+  activeIndex: number;
+  prefixMode: boolean;
+  query: string;
+  history: readonly string[];
+  times: Readonly<Record<string, number>>;
+  meta?: Readonly<Record<string, HistoryMetaRow>>;
+  /** 输入行相对打开时未被动过（模型与屏幕回显都对得上），空历史导入到达时
+   *  才能补一次初始回填。 */
+  inputLineUntouched: boolean;
+  /** 打开时输入行是否为空（默认 true）：非空前缀种子（`↑` 前缀搜索）导入到达
+   *  时不能拿最新导入命令覆盖用户已输入的行。 */
+  originalLineEmpty?: boolean;
+}
+
+/** 输入行相对面板打开时是否未被改动：行模型与原输入一致，且屏幕回显与打开
+ *  时的原回显一致（屏幕不可测时只凭行模型）。纯函数供 App 与单测共用。 */
+export function historyInputLineUntouched(
+  pendingInput: string,
+  originalLine: string,
+  screen: string | null,
+  originalEcho: string | null,
+): boolean {
+  return (
+    pendingInput === originalLine &&
+    (screen === null || originalEcho === null || screen === originalEcho)
+  );
+}
+
+export interface HistoryPanelRefreshResult {
+  entries: HistoryPanelEntry[];
+  activeIndex: number;
+  /** 打开时历史为空、导入到达且输入行未动：补一次与「带历史打开」一致的初始回填。 */
+  shouldSyncLine: boolean;
+}
+
+/** 重算面板条目并保持高亮项；面板未开启返回 null（不做事）。 */
+export function refreshHistoryPanelState(input: HistoryPanelRefreshInput): HistoryPanelRefreshResult | null {
+  if (!input.open) return null;
+  const hadEntries = input.previousEntries.length > 0;
+  const activeCommand = input.previousEntries[input.activeIndex]?.command;
+  const filtered = input.prefixMode
+    ? filterHistoryEntriesByPrefix(input.history, input.query)
+    : filterHistoryEntries(input.history, input.query);
+  const next = decorateHistoryEntries(filtered, input.times, input.meta);
+  const kept = activeCommand ? next.findIndex((entry) => entry.command === activeCommand) : -1;
+  return {
+    entries: next,
+    activeIndex: clampHistoryPanelIndex(kept >= 0 ? kept : next.length - 1, next.length),
+    shouldSyncLine: !hadEntries && next.length > 0 && input.inputLineUntouched && (input.originalLineEmpty ?? true),
+  };
 }
 
 /** 循环移动高亮项（↑↓ 到边缘回绕）；空列表恒为 0。 */
