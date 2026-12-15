@@ -397,7 +397,7 @@ $ grep -n 'dbx-plugin-ssh' dbx-plugin.toml
 $ grep -n 'rdp_experimental_enabled' backend/src/main.rs | head -1
 3073:    if preferences::rdp_experimental_enabled(data_dir) {
 $ grep -n 'pub const TRANSFER_CHUNK_SIZE' backend/src/model.rs
-5:pub const TRANSFER_CHUNK_SIZE: usize = 256 * 1024;
+5:pub const TRANSFER_CHUNK_SIZE: usize = 1024 * 1024;
 ```
 
 所有正文中出现的 RPC 方法名另用脚本对 `backend/src/main.rs` 的方法表与

@@ -20,7 +20,7 @@ describe("downloadChunkWaitDelayMs", () => {
   });
 
   it("bounds a single chunk wait far below a healthy slow transfer", () => {
-    // 256 KiB / 10 min ≈ 0.43 KiB/s：更慢的“读取”只能视为卡死。
+    // 1 MiB / 10 min ≈ 1.7 KiB/s：更慢的“读取”只能视为卡死。
     expect(DOWNLOAD_CHUNK_WAIT_MAX_MS).toBe(10 * 60_000);
     expect(DOWNLOAD_CHUNK_WAIT_MAX_STATUS_FAILURES).toBe(3);
   });

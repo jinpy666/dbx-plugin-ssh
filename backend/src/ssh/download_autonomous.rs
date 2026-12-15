@@ -7,7 +7,7 @@ const AUTONOMOUS_TICK: Duration = Duration::from_millis(150);
 impl SshRuntime {
     /// Starts the sidecar-owned chunk loop of a download (`autonomous: true`
     /// on the start RPC). The workbench used to drive `sftp/download/next`
-    /// once per 256 KiB chunk even when the sidecar was already writing the
+    /// once per chunk (TRANSFER_CHUNK_SIZE) even when the sidecar was already writing the
     /// bytes to the user's disk: every byte made a useless trip through the
     /// plugin bridge and back, each chunk cost a round trip, and a slow link
     /// could trip the workbench's per-chunk deadline (#329) on a download

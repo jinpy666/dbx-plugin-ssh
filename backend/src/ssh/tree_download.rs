@@ -561,7 +561,7 @@ impl SshRuntime {
     /// 把本地推进的树状态零拷贝转移回 registry（替代逐字段深拷贝）：动态容器
     /// （files/failures/current/sink）整体 swap O(1)，标量直接赋值。调用后本地
     /// `tree` 持有旧 registry 状态，调用方不得再读。每 chunk 深拷贝整树是
-    /// review 定位的下载热路径分配/锁竞争热点（万文件树 × 每 256KiB 一次）。
+    /// review 定位的下载热路径分配/锁竞争热点（万文件树 × 每块 TRANSFER_CHUNK_SIZE 一次）。
     /// 入口处的 `download.tree.clone()`（每调用一次、从 registry 取初始状态）
     /// 保留；若要彻底消除，需 registry 改存 `Arc<Mutex<TreeDownloadState>>`，
     /// 字段访问面大，不在本切口内。

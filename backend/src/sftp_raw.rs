@@ -86,7 +86,7 @@ pub const MAX_WRITE_CHUNK: usize = 32 * 1024;
 pub const RAW_WRITE_PIPELINE_DEPTH: usize = 64;
 
 /// READ 单请求建议长度：与写侧同取 v3 规范建议的 32 KiB（`read_file` 的
-/// 分块粒度；workbench 下载逐 chunk 的 256 KiB 是高层客户端语义，这里按
+/// 分块粒度；workbench 下载逐 chunk 的 TRANSFER_CHUNK_SIZE 是高层客户端语义，这里按
 /// 裸包最大兼容口径）。
 const READ_CHUNK: usize = 32 * 1024;
 

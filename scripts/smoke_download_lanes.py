@@ -5,6 +5,8 @@ Large plain downloads (>= 32 MiB) read through several SFTP channels. The
 throughput win is measured by sftp_throughput_bench.py; this pins what can go
 wrong:
 
+  0. a >= 64 MiB upload (1 MiB chunks) followed by a full download round-trip
+     matches sha256 end to end;
   1. resume from an offset in the middle of a segment is byte-exact;
   2. abandoning/cancelling many downloads does not leak channels (the server
      allows ~10 sessions per connection; a leak shows up as lanes failing to
@@ -93,6 +95,14 @@ def main() -> None:
         digest = hashlib.sha256(data).hexdigest()
         perf.case_upload(client, session_id, remote, data, digest)
 
+        perf.step("0. >= 64 MiB upload + full download sha256 round-trip")
+        roundtrip = client.request("sftp/download/start", {"sessionId": session_id, "remotePath": remote},
+                                   timeout=60)["taskId"]
+        roundtrip_digest = hashlib.sha256(pull_all(client, roundtrip, 0)).hexdigest()
+        check("70 MiB upload + full download sha256 matches",
+              len(data) >= 64 * MIB and roundtrip_digest == digest,
+              f"{len(data)} bytes, {roundtrip_digest[:16]}...")
+
         perf.step("1. resume from a mid-segment offset")
         for offset in (33 * MIB + 12345, 4 * MIB, 4 * MIB + 1, len(data) - 700):
             task = client.request("sftp/download/start", {"sessionId": session_id, "remotePath": remote,
@@ -137,7 +147,7 @@ def main() -> None:
         time.sleep(1.5)  # let the lanes buffer ahead
         client.request("ssh/exec", {"sessionId": session_id, "command": f"truncate -s 6M '{remote}'"}, timeout=30)
         outcome = "kept going without an error"
-        for _ in range(400):  # a healthy 70 MiB download is ~280 chunks; a spin would never end
+        for _ in range(400):  # a healthy 70 MiB download is ~70 chunks (1 MiB each); a spin would never end
             try:
                 _, offset, eof = next_chunk(client, task, offset)
             except Exception as error:

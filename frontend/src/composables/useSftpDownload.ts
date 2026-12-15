@@ -473,7 +473,7 @@ function waitForDownloadChunk(taskId: string, offset: number) {
           settle(() => reject(new Error(t("errors.downloadChunkTimeout"))));
           return;
         }
-        // 首查/重查只确认任务是否还健康（#329）：慢链路上一片读满 256 KiB
+        // 首查/重查只确认任务是否还健康（#329）：慢链路上一片读满 1 MiB
         // 可能远超 30s，固定死线会误杀仍在推进的下载（与 #305 上传 ACK
         // 同一根因）。查询失败不算终态，连续失败才判失联。
         const snapshot = await window.dbxPlugin

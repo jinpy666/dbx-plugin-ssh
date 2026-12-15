@@ -2,12 +2,12 @@
 """Performance baseline smoke: terminal ring-buffer stress + SFTP throughput
 against the real SSH test container.
 
-Cases (all against the live PTY/SFTP session, 256 KiB negotiated chunk size):
+Cases (all against the live PTY/SFTP session, 1 MiB negotiated chunk size):
   1. Terminal 2 MiB ring buffer stress: pipe 5 MiB of output through the
      interactive PTY, drain the binary stream, then call ssh/terminal/replay
      and verify the replayed payload stays within the 2 MiB cap with
      `complete == false` (older frames were evicted) and a contiguous tail.
-  2. SFTP upload throughput: stream a 50 MiB file as 256 KiB chunks with
+  2. SFTP upload throughput: stream a 50 MiB file as 1 MiB chunks with
      per-chunk ack backpressure, verify the remote SHA-256, report MB/s.
   3. SFTP download throughput: read the same file back via
      sftp/download/start + sftp/download/next, verify every byte's SHA-256,
@@ -40,7 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from sidecar_client import SidecarClient, SidecarError, lifecycle_params
 
-CHUNK = 256 * 1024
+CHUNK = 1024 * 1024
 # Emulates a host IPC that is slower than local disk: >0 paces the spool leg of
 # case_upload to this many MB/s (sftp_throughput_bench.py --ipc-mbps).
 SPOOL_PACE_MB_S = 0.0
@@ -154,7 +154,9 @@ def case_terminal_buffer(client: SidecarClient, session_id: str, mb: int) -> dic
         # allow that overhead instead of demanding an exact 2 MiB match.
         raise AssertionError(f"replay payload {replayed_bytes} exceeds the {REPLAY_LIMIT} byte cap "
                              f"+ frame overhead ({len(frames)} frames)")
-    if replayed_bytes <= REPLAY_LIMIT - 2 * CHUNK:
+    # 下界固定为「距 2 MiB 上限最多差 1.5 MiB」：不随传输分块大小
+    # （CHUNK，现 1 MiB）缩放，否则 CHUNK 变大后下界会退化成 0。
+    if replayed_bytes <= REPLAY_LIMIT - 512 * 1024:
         raise AssertionError(f"replay payload {replayed_bytes} unexpectedly far below the cap")
     if replay.get("complete") is not False:
         raise AssertionError("replay reports complete=true although 5 MiB were evicted")

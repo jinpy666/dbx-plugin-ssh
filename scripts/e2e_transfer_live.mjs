@@ -571,8 +571,8 @@ async function main() {
     const stagingMs = uploadFinish ? uploadFinish.t - uploadStart.t : NaN;
     const pushMs = uploadDone.t - (uploadFinish?.t ?? uploadStart.t);
     console.log(`    staging ${args.mb} MiB in ${(stagingMs / 1000).toFixed(2)} s (${(args.mb / (stagingMs / 1000)).toFixed(0)} MiB/s), ${log.reads.length} fileTransfer.read calls; push ${ (pushMs / 1000).toFixed(2)} s`);
-    check("upload chunks crossed the bridge in a windowed stream", log.binaryIn.filter((frame) => frame.channel.startsWith("sftp/upload/")).length === Math.ceil(args.mb * MB / (256 * 1024)), `${log.binaryIn.length} frames`);
-    // One 1 MiB read per 4 chunks, plus the read past the end of the file.
+    check("upload chunks crossed the bridge in a windowed stream", log.binaryIn.filter((frame) => frame.channel.startsWith("sftp/upload/")).length === Math.ceil(args.mb * MB / (1024 * 1024)), `${log.binaryIn.length} frames`);
+    // One 1 MiB read per 1 MiB chunk, plus the read past the end of the file.
     check("reads were batched into 1 MiB pieces", log.reads.length <= args.mb + 1, `${log.reads.length} reads for ${args.mb} MiB`);
     check("every read was in flight alone (one outstanding read at a time)", log.readInFlight.peak <= 1);
 

@@ -1,7 +1,7 @@
 //! Parallel folder download (autonomous trees on the plain pipeline).
 //!
 //! The serial tree pump (`tree_chunk.rs`) handles one file at a time and, per
-//! 256 KiB chunk, re-opens the remote file and waits for each reply: three
+//! chunk (TRANSFER_CHUNK_SIZE), re-opens the remote file and waits for each reply: three
 //! round trips per chunk and no overlap between files. Folder downloads were
 //! therefore bounded by `chunk / (3 x RTT)` (2.3 MB/s at 50 ms) for big files
 //! and by `2-3 x RTT` per file for small ones.

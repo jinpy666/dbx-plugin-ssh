@@ -226,7 +226,7 @@ describe("兜底轮询时间常数 (#305)", () => {
 
 // ---------------------------------------------------------------------------
 // 上传在途窗口：逐片停等（发一片、等 ack、再发）让每片都付一整圈
-// webview→宿主→sidecar→事件回程的往返。窗口 8 片内不等 ack，满了才等最老
+// webview→宿主→sidecar→事件回程的往返。窗口 3 片内不等 ack，满了才等最老
 // 一片；ACK 是累计的，可能先于等待器登记到达；sidecar 拒收事件在窗口未满、
 // 没有等待器时到达也不能丢。
 // ---------------------------------------------------------------------------
@@ -247,7 +247,7 @@ describe("上传在途窗口", () => {
     });
   }
 
-  it("窗口内不等 ACK：未确认时恰好发出 8 片，ACK 推进窗口后才继续", async () => {
+  it("窗口内不等 ACK：未确认时恰好发出 3 片，ACK 推进窗口后才继续", async () => {
     vi.useFakeTimers();
     try {
       let finished = false;
@@ -257,17 +257,19 @@ describe("上传在途窗口", () => {
       const total = CHUNK * 12;
       const pending = queue.uploadSource("a.bin", total, async (_offset, length) => new Uint8Array(length));
       await tick(0);
-      // 一个 ACK 都没来：窗口 8 片发满即停（第 9 片在等最老一片的确认）。
-      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(8);
+      // 一个 ACK 都没来：窗口 3 片发满即停（第 4 片在等最老一片的确认）。
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(3);
       queue.recordUploadAck("t1", CHUNK);
       await tick(0);
-      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(9);
-      // 累计 ACK 一次覆盖多片：一口气放行剩余窗口。
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(4);
+      // 累计 ACK 覆盖到第 8 片：已确认的片全部放行（窗口 3 连发至第 11 片），
+      // 第 12 片要等累计 ACK 追到第 9 片。
       queue.recordUploadAck("t1", CHUNK * 8);
       await tick(0);
-      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(12);
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(11);
       queue.recordUploadAck("t1", total);
       await tick(0);
+      expect(dbxPlugin().sendBinary).toHaveBeenCalledTimes(12);
       expect(finished).toBe(true);
       // 后续 completion watchdog 不在本用例范围：丢弃悬挂的 promise。
       pending.catch(() => undefined);

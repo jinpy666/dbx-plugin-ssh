@@ -1,7 +1,7 @@
 // SFTP 下载分块 ACK 的等待/兜底策略（issue #329）。
 //
 // `waitForDownloadChunk` 覆盖整个 `sftp/download/next` 往返：sidecar 先读满
-// 一片（TRANSFER_CHUNK_SIZE = 256 KiB）再发二进制帧。旧实现只有一个固定
+// 一片（TRANSFER_CHUNK_SIZE = 1 MiB）再发二进制帧。旧实现只有一个固定
 // 30s 定时器，超时即 reject 并取消任务——慢链路（高延迟/低带宽）或远端磁盘
 // 繁忙时，健康但读得慢的一片会被误杀，用户看到的正是
 // `errors.downloadChunkTimeout`「SFTP 下载分块等待超时」。
@@ -11,7 +11,7 @@
 //
 //  - 首次 30s（旧上限）后查 `sftp/transfer/status`：
 //  - 仍在跑且 `transferred <= offset` → 只是读得慢，继续等（60s 重查），
-//    单块总等待上限 10 分钟（256 KiB 10 分钟 ≈ 0.43 KiB/s，确属卡死）；
+//    单块总等待上限 10 分钟（1 MiB 10 分钟 ≈ 1.7 KiB/s，确属卡死）；
 //  - `transferred > offset` → sidecar 已推进到下一位并发出过本片二进制帧，
 //    说明事件在桥接层丢了：立即失败，不做无意义的无限等待；
 //  - 终态（failed/cancelled/completed）→ 立即失败；

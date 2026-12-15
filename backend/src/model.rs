@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const TERMINAL_REPLAY_LIMIT: usize = 2 * 1024 * 1024;
-pub const TRANSFER_CHUNK_SIZE: usize = 256 * 1024;
+pub const TRANSFER_CHUNK_SIZE: usize = 1024 * 1024;
 pub const MAX_TRANSFER_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 /// Upper bound for the free-text connection remark surfaced on the workbench.
 pub const CONNECTION_NOTE_MAX_CHARS: usize = 2_000;

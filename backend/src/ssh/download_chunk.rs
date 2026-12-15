@@ -137,7 +137,7 @@ impl SshRuntime {
                 .map_err(plugin_error)?;
         }
         // 进度事件时间窗节流（progress_throttle）：每块一条 IPC 事件在
-        // 大文件下约 200 条/秒，直驱前端重渲染；终块必发保证进度条终值。
+        // 1MiB 块 @ 50MB/s 下约 50 条/秒，直驱前端重渲染；终块必发保证进度条终值。
         let emit_progress = {
             let mut downloads = self
                 .downloads
