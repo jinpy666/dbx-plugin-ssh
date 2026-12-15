@@ -8,6 +8,7 @@ import { formatBytes } from "../lib/format";
 import { MIB } from "../lib/settingsModel";
 import { folderDownloadOutcome, type FolderDownloadFinish } from "../lib/sftpFolderDownload";
 import { standaloneArrayBuffer } from "../lib/standaloneBuffer";
+import { isLiveTransferStatus } from "../lib/transferOrder";
 import {
   classifyDownloadChunkWait,
   downloadChunkWaitDelayMs,
@@ -57,7 +58,7 @@ const WEB_DOWNLOAD_WARNING_BYTES = 512 * MIB;
 /** 压缩下载的 prep 等待（M33）：start 返回 compression=gzip 时，sidecar 正
  * 在后台做「远端 gzip/tar → 拉取 → 本地解压」，分块泵必须等 ready 才能开
  * 始（staging 未就绪时 download/next 直接报错）。事件丢失时以 status 轮询
- * 兜底（1s 间隔，ready 标记 / 任务消失 / 用户取消三种出口），上限 15 分钟
+ * 兜底（1s 间隔，ready 标记 / 任务终态 / 用户取消三种出口），上限 15 分钟
  * ——16GiB 归档的打包+解压在本机盘上也不该更久。 */
 async function waitForDownloadReady(taskId: string, compression: string | undefined): Promise<void> {
   if (compression !== "gzip") return;
@@ -69,13 +70,21 @@ async function waitForDownloadReady(taskId: string, compression: string | undefi
   const maxConsecutivePollFailures = 10;
   while (Date.now() < deadline) {
     if (cancelledTransferTasks.has(taskId)) throw new Error(t("transferStatus.cancelled"));
-    const status = await window.dbxPlugin.invoke<{ ready?: boolean } | undefined>("sftp/transfer/status", { taskId }).catch(() => undefined);
+    const status = await window.dbxPlugin.invoke<{ ready?: boolean; status?: string } | undefined>("sftp/transfer/status", { taskId }).catch(() => undefined);
     if (!status) {
       pollFailures += 1;
       if (pollFailures >= maxConsecutivePollFailures) throw new Error(t("errors.downloadChunkTimeout"));
     } else {
       pollFailures = 0;
-      if (status.ready) return;
+      // 已完成也是就绪：自主任务可能在两次轮询之间跑完。
+      if (status.ready || status.status === "completed") return;
+      // prep 期任务已终态（issue #366：回退到普通管线时本机落点建不出来，
+      // 后端就地 failed；或他处取消）：按终态立即出环，交给调用方的失败闭环，
+      // 不再空转到 15 分钟上限后才报「压缩准备超时」。
+      const state = typeof status.status === "string" ? status.status : "";
+      if (state && !isLiveTransferStatus(state)) {
+        throw Object.assign(new Error(transferTasks[taskId]?.error || t(`transferStatus.${state}`)), { code: state === "cancelled" ? "transfer-cancelled" : "transfer-terminal" });
+      }
     }
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
   }

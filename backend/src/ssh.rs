@@ -74,6 +74,7 @@ mod download_complete;
 mod download_lanes;
 mod download_lzpack;
 mod download_prep;
+mod download_sample;
 mod download_start;
 mod download_stripe;
 mod download_sudo;
@@ -290,6 +291,8 @@ mod auth_order_tests;
 mod channel_error_tests;
 #[cfg(test)]
 mod connect_perf_tests;
+#[cfg(test)]
+mod download_compress_tests;
 #[cfg(test)]
 mod shell_probe_tests;
 

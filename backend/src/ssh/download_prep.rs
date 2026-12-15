@@ -66,27 +66,18 @@ impl SshRuntime {
                     None,
                 )
                 .await;
-                {
-                    // compression 保持原决策值（status 的 compression/ready
-                    // 字段继续输出，前端等待环据此收口）；serving_plain 让
-                    // 分块泵走普通管线（树/单文件同语义）。
-                    let mut downloads = self
-                        .downloads
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    if let Some(current) = downloads.get_mut(&task_id) {
-                        current.serving_plain = true;
-                        current.ready = true;
-                    }
-                }
                 self.download_preps
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .remove(&task_id);
-                let _ = emitter.event(
-                    "sftp/transfer/progress",
-                    json!({ "taskId": task_id, "sessionId": session_id, "direction": "download", "transferred": 0, "size": size, "status": "running", "phase": "ready", "compression": "none" }),
-                );
+                // 先落位再发 ready：自主驱动按 ready 标记起跑，sink 必须先于
+                // 它就位；任务已取消或就地失败时不再发 ready。
+                if self.settle_download_fallback(&task_id, &emitter).await {
+                    let _ = emitter.event(
+                        "sftp/transfer/progress",
+                        json!({ "taskId": task_id, "sessionId": session_id, "direction": "download", "transferred": 0, "size": size, "status": "running", "phase": "ready", "compression": "none" }),
+                    );
+                }
             }
             PrepOutcome::Cancelled => {
                 // 任务已被 cancel_transfer 摘除（并清理过临时件）；prep 自己
@@ -104,6 +95,107 @@ impl SshRuntime {
                     .remove(&task_id);
             }
         }
+    }
+
+    /// 压缩 prep 回退（M33 Fallback）的落位：把任务还原成普通下载的形状。
+    /// 压缩任务在 start 时不建 sink（解压直写 staged_plain，落点单独记在
+    /// final_dir），回退后分块泵改从远端读字节，本机落盘必须有 sink 才有
+    /// 地方写——此前缺这一步，整份文件读完即被丢弃，终态去改名不存在的解
+    /// 压暂存件而失败，下载目录一个文件都没有（issue #366）。
+    ///
+    /// 返回 false = 任务已被取消，或 sink 建不出来（失败在此时已终态化，
+    /// 终态事件也在这里发）；调用方据此跳过 ready 事件。registry 的
+    /// `compression` 保持原决策值（状态行按 `serving_plain` 报 `none` + ready，
+    /// 前端等待环据此收口），`serving_plain` 让分块泵走普通管线。
+    pub(super) async fn settle_download_fallback(
+        &self,
+        task_id: &str,
+        emitter: &PluginEmitter,
+    ) -> bool {
+        // 落点目录与冲突策略 start 时已解析（final_dir / overwrite），原样
+        // 交给 sink；None = 浏览器模式（字节经分块帧回传）或任务已取消。
+        let target = self
+            .downloads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(task_id)
+            .filter(|download| download.sink.is_none())
+            .and_then(|download| {
+                download
+                    .final_dir
+                    .clone()
+                    .map(|dir| (dir, download.overwrite))
+            });
+        let Some((dir, overwrite)) = target else {
+            return self.mark_download_serving_plain(task_id);
+        };
+        let dir = dir.to_string_lossy();
+        let conflict = overwrite.then_some("overwrite");
+        let sink = match self
+            .build_download_sink(task_id, Some(&dir), conflict)
+            .await
+            .and_then(|sink| sink.ok_or_else(|| "Local download sink is unavailable".to_string()))
+        {
+            Ok(sink) => sink,
+            Err(error) => {
+                // 摘除 + 终态事件对自主 / 浏览器模式同样成立：没有工作台收尾
+                // 会替这次失败兜底，不在这里终态化任务就永远停在 0 B。
+                self.fail_autonomous_download(task_id, &error, emitter)
+                    .await;
+                return false;
+            }
+        };
+        self.install_fallback_sink(task_id, sink)
+    }
+
+    /// 回退落位的最后一步（同步、单锁）：sink 与普通下载的形状一次装好，
+    /// 按 ready 起跑的分块泵不会撞上没就位的 sink。
+    pub(super) fn install_fallback_sink(&self, task_id: &str, sink: Arc<DownloadSink>) -> bool {
+        let part_path = sink.part_path.clone();
+        let installed = {
+            let mut downloads = self
+                .downloads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            match downloads.get_mut(task_id) {
+                None => false,
+                Some(current) => {
+                    current.sink = Some(sink);
+                    // 字节改走 sink.part → 落点目录，完成时不再找解压暂存件；
+                    // 远端 .gz 与本地压缩流 prep 已清，槽位一并摘掉，终态不再
+                    // 对已删除的临时件做第二次注定失败的清理。
+                    current.staged_plain = None;
+                    current.gz_staging = None;
+                    current.remote_temp = None;
+                    current.final_dir = None;
+                    current.serving_plain = true;
+                    current.ready = true;
+                    true
+                }
+            }
+        };
+        if !installed {
+            // 取消 RPC 与建 sink 擦肩：刚建的 .part 不能留在暂存目录。
+            let _ = std::fs::remove_file(&part_path);
+        }
+        installed
+    }
+
+    /// 无 sink 可建的落位（浏览器模式）：只翻回退标记，返回任务是否仍在登记。
+    fn mark_download_serving_plain(&self, task_id: &str) -> bool {
+        let mut downloads = self
+            .downloads
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(current) = downloads.get_mut(task_id) else {
+            return false;
+        };
+        current.serving_plain = true;
+        current.ready = true;
+        // 临时件 prep 已清（同 install_fallback_sink）。
+        current.gz_staging = None;
+        current.remote_temp = None;
+        true
     }
 
     /// prep 主体（M33）：远端 gzip → stat 比率守卫 → 拉取 .gz → 本地解压。
