@@ -57,7 +57,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +16：#361 分块本机落盘 local/save/{start,chunk,finish,cancel} 分派臂与注册表字段。
     // +12：#365 超大目录分页缓存 sftp_list_pages 接入 sftp/list、sudo/listDir 与 filesystem/list。
     // +1：#365 filesystem/list 续页入口（续页先于会话解析，按 connectionId 分页不跨会话）。
-    ("main.rs", 3527),
+    // +2：mcp_manifest_tests 模块接线（manifest mcp 贡献契约测试，cfg(test)）。
+    ("main.rs", 3529),
     ("local_terminal.rs", 2826),
     ("task_provider.rs", 2709),
     ("triggers.rs", 2229),

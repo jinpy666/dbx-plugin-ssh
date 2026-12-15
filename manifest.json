@@ -11,7 +11,7 @@
   "icon": "assets/plugin.svg",
   "engines": {
     "dbx": ">=0.6.59",
-    "host_api": ">=1.0.0"
+    "host_api": ">=1.5.0"
   },
   "permissions": [
     "host.events",

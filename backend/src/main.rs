@@ -23,6 +23,8 @@ mod local_target;
 mod local_terminal;
 mod lzpack;
 mod mcp;
+#[cfg(test)]
+mod mcp_manifest_tests;
 mod mcp_safety;
 mod metrics;
 mod metrics_history;
