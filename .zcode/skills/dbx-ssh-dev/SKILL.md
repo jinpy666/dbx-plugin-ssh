@@ -32,7 +32,7 @@ dbx-plugin-ssh/       # 当前独立仓库根目录
 ## 环境准备（一次性）
 
 ```bash
-# Node 经 nvm；pnpm 在 ~/Library/pnpm；Rust 固定 1.88.0（宿主要求 rust-version）
+# Node 经 nvm；pnpm 在 ~/Library/pnpm；Rust 由 CI env RUST_VERSION 固定（当前 1.98.1，见 .github/workflows/*.yml；升级两处同改并在 PR 说明）
 export PATH="$HOME/.nvm/versions/node/v22.21.0/bin:$HOME/Library/pnpm:$HOME/.cargo/bin:$PATH"
 npm install -g @dbx-app/plugin-cli @dbx-app/cli @dbx-app/mcp-server
 # 插件本地打包不需要 DBX 源码：npm CLI 自带 SDK（sdk-root）
@@ -129,6 +129,8 @@ linux-arm64 / darwin-arm64 / darwin-x64 / windows-x64）并把 `.dbxp` 挂到 Re
    --title "SSH <ver>" --notes-file <notes>`——beta 追加 `--prerelease`，正式版追加
    `--latest`。notes 文件单独写（如 `/tmp/<tag>-notes.md`），**不得把 CHANGELOG 段落
    原样粘贴**（0.7.18 首发即犯：两大段无排版文字被打回重写）。
+   补发 / 重跑已有 tag 的产物：`gh workflow run release.yml -f tag=ssh-v<ver>`——手动
+   dispatch 检出的是该 tag（不是默认分支），tag↔版本校验与五平台构建 / 资产上传流程不变。
 4. **盯 CI**：`gh run watch <run-id> --exit-status`；全绿后确认 Release 资产已挂 `.dbxp`。
 
 ### Release notes 格式（唯一格式）
