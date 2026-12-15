@@ -274,7 +274,7 @@ function diskLabel(kind: string): string {
   flex-direction: column;
   gap: 2px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 6px 8px;
   font-size: 11px;
   opacity: 0.9;
@@ -358,7 +358,7 @@ function diskLabel(kind: string): string {
 
 .docker-prune-target {
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   padding: 5px 10px;
   color: inherit;

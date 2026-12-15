@@ -299,7 +299,7 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
   min-width: 0;
   padding: 0.25rem 1.6rem 0.25rem 1.6rem;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: transparent;
   color: inherit;
   font-size: 11px;
@@ -363,7 +363,7 @@ function dispatchOpen(container: DockerContainerRow, kind: "logs" | "files" | "t
   flex-direction: column;
   gap: 2px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   padding: 6px 8px;
   outline: none;
   cursor: pointer;

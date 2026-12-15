@@ -108,7 +108,7 @@ function reset(): void {
   width: 13rem;
   padding: 0.625rem;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
   background: var(--popover, #fff);
   box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
   display: flex;
@@ -127,7 +127,7 @@ function reset(): void {
   width: 5rem;
   padding: 0.2rem 0.375rem;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: var(--background);
   color: var(--foreground);
   font-size: 0.75rem;
@@ -140,7 +140,7 @@ function reset(): void {
 .monitor-threshold-actions button {
   font-size: 0.75rem;
   padding: 0.25rem 0.5rem;
-  border-radius: 6px;
+  border-radius: var(--radius);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted-foreground);

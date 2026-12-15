@@ -149,7 +149,7 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
   flex-direction: column;
   gap: 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 0.625rem;
+  border-radius: var(--radius-panel);
   padding: 0.875rem;
   background: var(--card, var(--background));
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
@@ -169,7 +169,7 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
   flex-direction: column;
   gap: 0.75rem;
   border: 1px solid var(--border);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-panel);
   padding: 0.75rem;
   margin: 0 0 0.75rem;
 }
@@ -183,7 +183,7 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
   font-size: 0.75rem;
   padding: 0.25rem 0.5rem;
   border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--foreground);
 }
@@ -220,7 +220,7 @@ const { draftName, submitNewGroup, setSectionRef, treeMemberSections, toggleSect
   font-size: 0.75rem;
   padding: 0.25rem 0.5rem;
   border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--destructive, #ef4444);
   cursor: pointer;

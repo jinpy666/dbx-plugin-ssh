@@ -15,6 +15,18 @@
   --ui-font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --terminal-font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --radius: 6px;
+  /* 圆角派生：shared/frontend/themeSync.ts 已把 --radius 绑定到宿主
+     --radius-md（旧宿主/无令牌回退 6px），标签页/批量发送条/弹层/侧栏面板
+     统一引用下列档位，随宿主圆角设置变化。--radius-md 保留静态 6px 回退而
+     不是 var(--radius…)：否则与主题桥的 --radius:var(--radius-md,6px) 构成
+     自定义属性环，两者都会失效。档位方案参考 apolloqi123/dbx-plugin-remotex（MIT）。 */
+  --radius-xs: max(2px, calc(var(--radius) - 3px));
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-control: calc(var(--radius) + 1px);
+  --radius-md: 6px;
+  --radius-lg: calc(var(--radius) + 2px);
+  --radius-panel: calc(var(--radius) + 4px);
+  --radius-pill: 999px;
   /* 阴影两档：弹层 / 模态。所有浮面统一引用，不再各写各的 rgb 配方。 */
   --shadow-popover: 0 10px 32px rgb(0 0 0 / 28%);
   --shadow-modal: 0 16px 48px rgb(0 0 0 / 32%);
@@ -143,7 +155,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--primary); o
   height: 20px;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--muted-foreground);
   opacity: .35;
@@ -179,7 +191,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--primary); o
   width: 100%;
   padding: 4px 6px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--foreground);
   font-size: 12px;
@@ -202,7 +214,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--primary); o
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   font-size: 12px;
   text-align: left;
 }
@@ -233,7 +245,7 @@ button:focus-visible, input:focus-visible { outline: 1px solid var(--primary); o
   gap: 8px;
   border: 0;
   padding: 7px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   font-size: 12px;
   text-align: left;
@@ -331,7 +343,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
    关闭避免遮挡 hover；above 变体翻到元素上方。宽度按内容自然展开——
    不能加 overflow-wrap:anywhere（CJK 下 min-content 会退化成单字宽，
    tooltip 逐字竖排）。 */
-.app-tooltip { position: fixed; z-index: 100; width: max-content; max-width: 260px; transform: translateX(-50%); border-radius: 6px; padding: 4px 10px; background: var(--foreground); color: var(--background); font-size: 11px; line-height: 1.45; text-align: center; pointer-events: none; box-shadow: 0 4px 14px rgb(0 0 0 / 18%); }
+.app-tooltip { position: fixed; z-index: 100; width: max-content; max-width: 260px; transform: translateX(-50%); border-radius: var(--radius); padding: 4px 10px; background: var(--foreground); color: var(--background); font-size: 11px; line-height: 1.45; text-align: center; pointer-events: none; box-shadow: 0 4px 14px rgb(0 0 0 / 18%); }
 .app-tooltip::before { content: ""; position: absolute; top: -3px; left: calc(50% + var(--arrow-offset, 0px)); width: 7px; height: 7px; transform: translateX(-50%) rotate(45deg); background: var(--foreground); }
 .app-tooltip.app-tooltip-above { transform: translateX(-50%) translateY(-100%); }
 .app-tooltip-above::before { top: auto; bottom: -3px; }
@@ -354,10 +366,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 /* issue #264：VNC 画布右上角的 SAS 浮钮——Windows Server 登录界面的
    Ctrl+Alt+Del 被本机 webview 拦截，只能显式按键序列发送；运行期常驻，
    z-index 高于 VncSurface 画布（terminal-overlay 同层）。 */
-.vnc-sas-button { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: 8px; border: 1px solid var(--border); background: color-mix(in srgb, var(--background) 88%, transparent); color: var(--foreground); font-size: 12px; cursor: pointer; opacity: 0.85; }
+.vnc-sas-button { position: absolute; top: 10px; right: 10px; z-index: 2; padding: 4px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: color-mix(in srgb, var(--background) 88%, transparent); color: var(--foreground); font-size: 12px; cursor: pointer; opacity: 0.85; }
 .vnc-sas-button:hover { opacity: 1; border-color: var(--primary); }
-.vnc-scale-switch { position: absolute; top: 10px; right: 150px; z-index: 2; display: flex; gap: 2px; padding: 2px; border-radius: 8px; border: 1px solid var(--border); background: color-mix(in srgb, var(--background) 88%, transparent); }
-.vnc-scale-switch button { padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--foreground); font-size: 12px; cursor: pointer; opacity: 0.75; }
+.vnc-scale-switch { position: absolute; top: 10px; right: 150px; z-index: 2; display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: color-mix(in srgb, var(--background) 88%, transparent); }
+.vnc-scale-switch button { padding: 3px 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--foreground); font-size: 12px; cursor: pointer; opacity: 0.75; }
 .vnc-scale-switch button:hover { opacity: 1; }
 .vnc-scale-switch button.active { background: color-mix(in srgb, var(--primary) 22%, transparent); opacity: 1; }
 .terminal-pane .drop-overlay strong { max-width: 92%; font-size: 13px; word-break: break-all; }
@@ -429,7 +441,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
    三段式——头部（服务器徽章 + 名称 + Show logs）、中段进度线（左服务器端点
    旋转弧 + 流光段 → 右终端徽章）、底部状态行（Cancel / 错误+Reconnect /
    已取消+Connect）+ 可展开日志面板。全令牌色，明暗主题随宿主。 */
-.connect-card { display: flex; width: min(400px, 94%); flex-direction: column; gap: 16px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); padding: 18px 18px 14px; background: var(--popover); box-shadow: var(--shadow-modal); color: var(--foreground); text-align: left; }
+.connect-card { display: flex; width: min(400px, 94%); flex-direction: column; gap: 16px; border: 1px solid var(--border); border-radius: var(--radius-panel); padding: 18px 18px 14px; background: var(--popover); box-shadow: var(--shadow-modal); color: var(--foreground); text-align: left; }
 .connect-card-header { display: flex; align-items: center; gap: 11px; }
 .connect-card-badge { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border-radius: 9px; background: var(--primary); color: var(--primary-foreground); }
 .connect-card-badge svg { width: 17px; height: 17px; stroke-width: 1.8; }
@@ -518,7 +530,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
    （data-horizontal:flex-col / flex-1 / h-8 / bg-muted / data-active:shadow-sm 等）。 */
 .sftp-side-tabs { display: flex; flex-direction: row; align-items: center; gap: 2px; border-bottom: 1px solid var(--border); padding: 4px 5px; }
 .sftp-side-tab-list { display: flex; align-items: center; gap: 2px; height: auto; padding: 0; background: transparent; }
-.sftp-side-tabs button { display: inline-flex; flex: 0 0 22px; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; color: var(--muted-foreground); padding: 0; box-shadow: none; }
+.sftp-side-tabs button { display: inline-flex; flex: 0 0 22px; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; color: var(--muted-foreground); padding: 0; box-shadow: none; }
 .sftp-side-tabs button svg { width: 13px; height: 13px; }
 .sftp-side-tabs button:hover { background: var(--accent); color: var(--foreground); }
 .sftp-side-tabs button[data-state="active"] { background: var(--accent); color: var(--primary); box-shadow: none; }
@@ -544,7 +556,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .sftp-tree-spinner { width: 9px; height: 9px; border: 1.5px solid var(--muted-foreground); border-top-color: transparent; border-radius: 50%; animation: spin 0.7s linear infinite; }
 
 .sftp-side-rail { display: flex; flex-direction: column; align-items: center; flex: 0 0 26px; padding-top: 6px; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 28%, var(--background)); }
-.sftp-side-rail button { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; color: var(--muted-foreground); padding: 0; }
+.sftp-side-rail button { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: var(--radius-sm); background: transparent; cursor: pointer; color: var(--muted-foreground); padding: 0; }
 .sftp-side-rail button svg { width: 13px; height: 13px; }
 .sftp-side-rail button:hover { background: var(--accent); color: var(--foreground); }
 
@@ -719,7 +731,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .agent-mode-popover { gap: 0; width: min(280px, calc(100vw - 24px)); padding: 8px 12px 12px; }
 .bookmark-save-popover { display: flex; width: 250px; flex-direction: column; gap: 6px; padding: 8px; }
 .path-history-popover { display: flex; gap: 0; width: 250px; max-height: min(320px, 50vh); flex-direction: column; padding: 8px; overflow: auto; }
-.columns-popover label { display: flex; height: 28px; align-items: center; gap: 8px; border-radius: 4px; padding: 0 7px; cursor: pointer; }
+.columns-popover label { display: flex; height: 28px; align-items: center; gap: 8px; border-radius: var(--radius-sm); padding: 0 7px; cursor: pointer; }
 .columns-popover label:hover { background: var(--accent); }
 .columns-popover-separator { width: 100%; height: 1px; margin: 4px 0; border: 0; background: var(--border); }
 /* 旧 z60 是为了在工具栏层叠上下文里压过 xterm 装饰层；portal 后由 wrapper
@@ -870,7 +882,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 }
 
 .quick-sudo-control { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-foreground); font-size: 11px; white-space: nowrap; }
-.command-output { display: flex; min-height: 96px; max-height: 40vh; overflow: auto; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; border: 1px solid var(--border); border-radius: 6px; padding: 12px; background: color-mix(in srgb, var(--muted) 45%, transparent); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.command-output { display: flex; min-height: 96px; max-height: 40vh; overflow: auto; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: color-mix(in srgb, var(--muted) 45%, transparent); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 批量发送命令条（Electerm quick-command bar 风格）：常驻贴终端底部，回车即发送。
    命令条约 35px 高，宿主让位 42px 留出 7px 间隙；浮层偏移同步上移。 */
@@ -886,11 +898,11 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .terminal-pane.marker-visible .zmodem-status { bottom: 28px; }
 .terminal-pane.batch-bar-open.marker-visible .zmodem-status { bottom: 70px; }
 .batch-bar { position: absolute; z-index: 5; right: 0; bottom: 0; left: 0; display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding: 4px 8px; background: var(--background); }
-.batch-bar-targets { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; background: var(--background); color: var(--foreground); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.batch-bar-targets { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px; background: var(--background); color: var(--foreground); font-size: 11px; cursor: pointer; white-space: nowrap; }
 .batch-bar-targets:hover { background: color-mix(in srgb, var(--muted) 55%, transparent); }
 .batch-bar-targets span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .batch-bar-quick { flex: 0 1 170px; min-width: 0; }
-.batch-bar-input { flex: 1 1 auto; min-width: 60px; height: 26px; border: 1px solid var(--border); border-radius: 4px; padding: 0 8px; background: var(--background); color: var(--foreground); font-size: 12px; }
+.batch-bar-input { flex: 1 1 auto; min-width: 60px; height: 26px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 8px; background: var(--background); color: var(--foreground); font-size: 12px; }
 .batch-bar-input:focus { border-color: color-mix(in srgb, var(--primary) 70%, var(--border)); }
 /* 多行命令输入（issue #310）：自增高 textarea，草稿含换行时批量条变高，
    终端让位同步上移（+42px 梯度），避免盖住终端末行。 */
@@ -911,19 +923,19 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .batch-quick-popover .quick-card:hover { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 /* 批量条模式切换（命令 / 上传）：分段控件，选中态用主色底；两个模式共用
    同一份目标勾选与结果浮条。 */
-.batch-mode-switch { display: inline-flex; flex: 0 0 auto; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.batch-mode-switch { display: inline-flex; flex: 0 0 auto; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .batch-mode-switch button { display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 4px 8px; background: transparent; color: var(--muted-foreground); font-size: 11px; cursor: pointer; white-space: nowrap; }
 .batch-mode-switch button svg { width: 12px; height: 12px; }
 .batch-mode-switch button:hover:not(.active) { color: var(--foreground); background: color-mix(in srgb, var(--muted) 55%, transparent); }
 .batch-mode-switch button.active { background: color-mix(in srgb, var(--primary) 16%, var(--background)); color: var(--foreground); }
 .batch-mode-switch button + button { border-left: 1px solid var(--border); }
 /* 同名策略：原生 select 的紧凑变体（批量上传条上只占 ~86px）。 */
-.batch-upload-policy { flex: 0 0 auto; height: 26px; max-width: 96px; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; background: var(--background); color: var(--foreground); font-size: 11px; cursor: pointer; }
+.batch-upload-policy { flex: 0 0 auto; height: 26px; max-width: 96px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0 4px; background: var(--background); color: var(--foreground); font-size: 11px; cursor: pointer; }
 .batch-upload-policy:disabled { opacity: 0.6; cursor: default; }
 /* 已选文件列表（popover）：名称占满、大小右对齐、单行省略。 */
 .batch-upload-files-popover { display: flex; width: min(360px, calc(100vw - 32px)); max-height: min(320px, 60vh); flex-direction: column; gap: 6px; overflow: auto; padding: 8px; }
 .batch-upload-file-list { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
-.batch-upload-file-row { display: flex; align-items: center; gap: 6px; border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+.batch-upload-file-row { display: flex; align-items: center; gap: 6px; border-radius: var(--radius); padding: 3px 6px; font-size: 12px; }
 .batch-upload-file-row:hover { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .batch-upload-file-row svg { width: 13px; height: 13px; flex: 0 0 auto; color: var(--muted-foreground); }
 .batch-upload-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -934,7 +946,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .batch-send-hint { margin: 0; font-size: 11px; }
 .batch-target-actions { display: inline-flex; gap: 10px; }
 .batch-target-list { display: flex; max-height: 180px; overflow: auto; flex-direction: column; gap: 2px; }
-.batch-target-row { display: flex; align-items: center; gap: 8px; border-radius: 6px; padding: 3px 6px; font-size: 12px; cursor: pointer; }
+.batch-target-row { display: flex; align-items: center; gap: 8px; border-radius: var(--radius); padding: 3px 6px; font-size: 12px; cursor: pointer; }
 .batch-target-row:hover { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .batch-target-row.offline { opacity: 0.55; }
 .batch-target-row .mono { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -948,7 +960,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 /* 悬浮卡挂在终端区域内，永不遮挡 SFTP 面板。 */
 .metrics-float { position: absolute; z-index: 6; top: 8px; right: 8px; display: flex; width: min(520px, calc(100% - 16px)); max-height: calc(100% - 16px); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius); background: var(--popover); box-shadow: var(--shadow-popover); }
 /* 监控工作台从工具栏按钮下方展开：紧凑宽浮层、内容驱动高度。 */
-.metrics-workbench-float { z-index: 9; top: 8px; right: 8px; left: auto; width: min(600px, calc(100% - 16px)); height: auto; max-height: calc(100% - 16px); transform: none; border-radius: 14px; }
+.metrics-workbench-float { z-index: 9; top: 8px; right: 8px; left: auto; width: min(600px, calc(100% - 16px)); height: auto; max-height: calc(100% - 16px); transform: none; border-radius: var(--radius-panel); }
 /* 高占用进程行（CPU≥50% / 内存≥30%）警示色强调，扫一眼就能定位大户。 */
 .proc-hot { color: var(--warning); font-weight: 600; }
 .metrics-float > header { display: flex; min-height: 34px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); padding: 3px 4px 3px 12px; }
@@ -1295,7 +1307,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .forward-kind--dynamic { color: var(--success, var(--primary)); border-color: color-mix(in srgb, var(--success, var(--primary)) 45%, var(--border)); }
 .forwards-body { display: flex; flex-direction: column; gap: 14px; min-height: 200px; }
 .forwards-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: auto; }
-.forward-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.forward-row { display: flex; align-items: center; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 6px 10px; }
 .forward-kind { flex: 0 0 auto; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; font-size: 10px; color: var(--muted-foreground); }
 .forward-kind--remote { color: var(--warning, var(--foreground)); border-color: color-mix(in srgb, var(--warning, var(--border)) 45%, var(--border)); }
 .forward-kind--local { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
@@ -1386,7 +1398,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
    预览本身是模态 Dialog，内联菜单不受 portal 焦点/外点关闭链干扰。 */
 .ssh-open-with { position: relative; display: inline-flex; }
 .ssh-open-with-trigger .ssh-open-with-caret { width: 11px; height: 11px; opacity: 0.72; }
-.ssh-open-with-menu { position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; display: flex; width: max-content; min-width: 210px; max-width: min(280px, calc(100vw - 24px)); max-height: 60vh; flex-direction: column; gap: 1px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px; background: var(--popover); box-shadow: var(--shadow-popover); transform-origin: top right; }
+.ssh-open-with-menu { position: absolute; z-index: 40; top: calc(100% + 6px); right: 0; display: flex; width: max-content; min-width: 210px; max-width: min(280px, calc(100vw - 24px)); max-height: 60vh; flex-direction: column; gap: 1px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 4px; background: var(--popover); box-shadow: var(--shadow-popover); transform-origin: top right; }
 /* 大文件提示位于 .ssh-preview-body（overflow:hidden）内部：菜单改为向上展开，
    避免被正文的裁剪边界切掉。 */
 .ssh-open-with-up .ssh-open-with-menu { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }

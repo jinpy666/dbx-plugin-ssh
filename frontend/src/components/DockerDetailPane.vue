@@ -191,7 +191,7 @@ const displayName = (container: DockerContainerRow): string =>
   align-items: center;
   gap: 5px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: none;
   padding: 4px 8px;
   color: var(--muted-foreground);

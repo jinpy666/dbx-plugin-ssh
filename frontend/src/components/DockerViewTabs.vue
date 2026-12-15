@@ -56,7 +56,7 @@ const TABS: Array<{ view: DockerWindowView; label: string; icon: unknown }> = [
   align-items: center;
   gap: 5px;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   padding: 4px 9px;
   color: inherit;

@@ -171,7 +171,7 @@ function submit(): void {
 
 .docker-input {
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   background: transparent;
   padding: 5px 8px;
   color: inherit;

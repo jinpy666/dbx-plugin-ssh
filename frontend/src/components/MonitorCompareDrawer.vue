@@ -353,14 +353,14 @@ const COLUMNS: Array<{ key: MonitorCompareSortKey; labelKey: string }> = [
 .monitor-compare-metrics {
   display: inline-flex;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
   overflow: hidden;
 }
 .monitor-compare-chart {
   width: 100%;
   height: 10rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-panel);
 }
 .monitor-compare-grid {
   stroke: var(--border);

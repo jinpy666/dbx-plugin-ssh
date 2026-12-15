@@ -82,7 +82,7 @@ const emit = defineEmits<{
 
 .docker-secondary-button,
 .docker-danger-button {
-  border-radius: 6px;
+  border-radius: var(--radius);
   padding: 4px 12px;
   font-size: 12px;
   cursor: pointer;

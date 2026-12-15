@@ -62,6 +62,24 @@ describe("themeToAppearance", () => {
   });
 });
 
+describe("themeToAppearance 圆角令牌归属（W08）", () => {
+  it("忽略所有宿主 --radius* 令牌：圆角由 shared/frontend/themeSync.ts 主题桥绑定", () => {
+    const mapped = themeToAppearance({
+      appearance: "dark",
+      tokens: { "--radius-md": "4px", "--radius": "4px" },
+    });
+    expect(mapped).toEqual({ colorScheme: "dark", colors: {} });
+  });
+
+  it("空值与非法长度格式的 --radius* 令牌同样被忽略", () => {
+    const mapped = themeToAppearance({
+      appearance: "light",
+      tokens: { "--radius-md": "not-a-length", "--radius-sm": "" },
+    });
+    expect(mapped).toEqual({ colorScheme: "light", colors: {} });
+  });
+});
+
 describe("themeToAppearance + resolveAppearance", () => {
   it("fills missing fields from the canonical palette of the pushed scheme", () => {
     const partial = themeToAppearance({ appearance: "light", tokens: { "--color-background": "#fff" } });

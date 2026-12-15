@@ -94,7 +94,7 @@ function kindLabel(): string {
 .docker-secondary-button,
 .docker-danger-button {
   border: 1px solid var(--border, rgba(128, 128, 128, 0.35));
-  border-radius: 6px;
+  border-radius: var(--radius);
   background: transparent;
   padding: 4px 12px;
   color: inherit;

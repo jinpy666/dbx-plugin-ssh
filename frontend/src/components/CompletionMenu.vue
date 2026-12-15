@@ -160,7 +160,7 @@ function onRowEnter(index: number) {
   overflow-y: auto;
   background: var(--popover);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-popover);
   color: var(--foreground);
   padding: 4px;
