@@ -134,7 +134,7 @@ onBeforeUnmount(() => window.clearTimeout(copiedTimer));
         </div>
       </div>
     </div>
-    <TextPreview v-else :text="text" :file-name="fileName" :appearance="appearance" :editable="false" />
+    <TextPreview v-else :text="text" :file-name="fileName" :appearance="appearance" :editable="false" :t="t" />
   </div>
 </template>
 

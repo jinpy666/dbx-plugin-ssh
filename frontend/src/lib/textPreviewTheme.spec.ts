@@ -46,3 +46,20 @@ describe("textPreviewTheme", () => {
     expect(theme[".cm-scroller"].fontSize).toBe("17px");
   });
 });
+
+describe("search highlight theme contract", () => {
+  it("styles find matches with semantic warning tokens and an active outline", () => {
+    const theme = textPreviewTheme(LIGHT, "light", { fontFamily: "Mono", fontSize: 14 });
+    const match = theme[".cm-find-match"];
+    const active = theme[".cm-find-match-active"];
+    expect(match).toBeDefined();
+    expect(active).toBeDefined();
+    // 跟随主题的语义变量（宿主 --warning 桥），不写死琥珀色 hex。
+    expect(match.backgroundColor).toContain("var(--warning)");
+    expect(active.outline).toContain("var(--warning)");
+    expect(JSON.stringify(theme)).not.toMatch(/#(?:f59e0b|fbbf24|d97706|f97316)/i);
+    // 普通命中只有统一底色，当前命中额外描边
+    expect(match.outline).toBeUndefined();
+    expect(active.outline.startsWith("2px")).toBe(true);
+  });
+});

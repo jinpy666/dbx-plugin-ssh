@@ -19,17 +19,32 @@ const cm = vi.hoisted(() => {
     parent: HTMLElement;
     state: { doc: string; extensions: FakeExtension[] };
   }
+  interface FakeChange {
+    from: number;
+    to: number;
+    insert: string;
+  }
+  interface FakeTransaction {
+    changes?: FakeChange | FakeChange[];
+    selection?: { anchor: number; head: number };
+    scrollIntoView?: boolean;
+    effects?: unknown;
+  }
   interface FakeView {
     parent: HTMLElement;
     readonly doc: string;
-    // 组件经 view.state.doc 读取文档（播种与 text 推送），需镜像该形状。
-    readonly state: { doc: { toString(): string; readonly length: number } };
+    // 组件经 view.state.doc / state.selection 读取文档与选区，需镜像该形状。
+    readonly state: {
+      doc: { toString(): string; readonly length: number };
+      selection: { main: { from: number; to: number; head: number; anchor: number } };
+    };
     extensions: FakeExtension[];
     editableValue: boolean;
     readOnlyValue: boolean;
     dispatchCount: number;
+    dispatches: FakeTransaction[];
     destroyed: boolean;
-    dispatch(tr: { changes: { from: number; to: number; insert: string } }): void;
+    dispatch(tr: FakeTransaction): void;
     destroy(): void;
   }
 
@@ -40,6 +55,7 @@ const cm = vi.hoisted(() => {
       .filter((ext) => ext.kind === "updateListener" && typeof ext.listener === "function")
       .map((ext) => ext.listener as (update: { docChanged: boolean; state: { doc: { toString(): string } } }) => void);
     const docRef = { value: config.state.doc };
+    const sel = { anchor: 0, head: 0 };
     // 组件的 updateListener 回调读取 update.state.doc（变更后的文档状态）。
     const notifyChange = () => {
       for (const listener of updateListeners) {
@@ -52,17 +68,38 @@ const cm = vi.hoisted(() => {
         return docRef.value;
       },
       get state() {
-        return { doc: { toString: () => docRef.value, length: docRef.value.length } };
+        return {
+          doc: { toString: () => docRef.value, length: docRef.value.length },
+          selection: {
+            main: {
+              anchor: sel.anchor,
+              head: sel.head,
+              from: Math.min(sel.anchor, sel.head),
+              to: Math.max(sel.anchor, sel.head),
+            },
+          },
+        };
       },
       extensions: config.state.extensions,
       editableValue: config.state.extensions.some((ext) => ext.kind === "editable" && ext.value === true),
       readOnlyValue: config.state.extensions.some((ext) => ext.kind === "readOnly" && ext.value === true),
       dispatchCount: 0,
+      dispatches: [],
       destroyed: false,
       dispatch(tr) {
-        docRef.value = docRef.value.slice(0, tr.changes.from) + tr.changes.insert + docRef.value.slice(tr.changes.to);
-        view.dispatchCount += 1;
-        notifyChange();
+        view.dispatches.push(tr);
+        if (tr.changes) {
+          const changes = Array.isArray(tr.changes) ? [...tr.changes].sort((a, b) => b.from - a.from) : [tr.changes];
+          for (const change of changes) {
+            docRef.value = docRef.value.slice(0, change.from) + change.insert + docRef.value.slice(change.to);
+          }
+          view.dispatchCount += 1;
+          notifyChange();
+        }
+        if (tr.selection) {
+          sel.anchor = tr.selection.anchor;
+          sel.head = tr.selection.head;
+        }
       },
       destroy() {
         view.destroyed = true;
@@ -74,6 +111,7 @@ const cm = vi.hoisted(() => {
 
   class FakeEditorView {
     static theme = () => ({ kind: "theme" });
+    static decorations = { from: (field: unknown) => ({ kind: "decorations", field }) };
     static editable = { of: (value: boolean) => ({ kind: "editable", value }) };
     static lineWrapping = { kind: "lineWrapping" };
     static updateListener = {
@@ -97,14 +135,27 @@ vi.mock("@codemirror/state", () => ({
     create: (config: { doc: string; extensions?: unknown[] }) => ({ doc: config.doc, extensions: config.extensions ?? [] }),
     readOnly: { of: (value: boolean) => ({ kind: "readOnly", value }) },
   },
+  // 查找高亮装饰：只记录 effect 形状；StateField 的 provide/update 由真实
+  // CodeMirror 在浏览器里执行（本 spec 断言组件发出的 effect，而不是装饰渲染）。
+  StateEffect: { define: () => ({ of: (value: unknown) => ({ kind: "searchHighlights", value }) }) },
+  StateField: { define: (spec: unknown) => ({ kind: "stateField", spec }) },
 }));
 
-vi.mock("@codemirror/view", () => ({ EditorView: cm.FakeEditorView }));
+vi.mock("@codemirror/view", () => ({
+  EditorView: cm.FakeEditorView,
+  Decoration: {
+    none: { kind: "none" },
+    mark: (spec: unknown) => ({ kind: "mark", spec, range: (from: number, to: number) => ({ from, to, spec }) }),
+    set: (ranges: unknown) => ranges,
+  },
+}));
 
 // .js 命中语言 → 加载成功；.md 命中但加载失败（吞错路径）；其余不命中。
 // HighlightStyle/syntaxHighlighting 为 shared editorTheme 高亮注入的运行时，
 // 假实现保留 spec 数据供扩展注入断言。
 vi.mock("@codemirror/language", () => ({
+  // 内置 StreamLanguage 模式（shell/nginx/tcl/makefile）在测试里保留最小形状。
+  StreamLanguage: { define: (parser: unknown) => ({ kind: "streamLanguage", parser }) },
   HighlightStyle: {
     define: (specs: readonly { tag: unknown; color?: string }[]) => ({ kind: "highlightStyle", specs }),
   },
@@ -149,7 +200,15 @@ function appearance(scheme: "light" | "dark" = "light"): DbxPluginAppearance {
   };
 }
 
-async function mountPreview(props: { text?: string; fileName?: string; appearance?: DbxPluginAppearance; editable?: boolean } = {}) {
+async function mountPreview(
+  props: {
+    text?: string;
+    fileName?: string;
+    appearance?: DbxPluginAppearance;
+    editable?: boolean;
+    attachTo?: Element;
+  } = {},
+) {
   const wrapper = mount(TextPreview, {
     props: {
       text: props.text ?? "hello",
@@ -157,6 +216,7 @@ async function mountPreview(props: { text?: string; fileName?: string; appearanc
       appearance: props.appearance ?? appearance(),
       editable: props.editable,
     },
+    attachTo: props.attachTo,
   });
   await flushPromises();
   return wrapper;
@@ -266,6 +326,164 @@ describe("TextPreview", () => {
     await flushPromises();
     expect(cm.views).toHaveLength(5);
     expect(cm.views[4].extensions.some((ext) => ext.kind === "languageSupport")).toBe(true);
+  });
+
+  it("uses built-in language modes for shell, nginx, tcl and makefile files", async () => {
+    for (const fileName of ["script.sh", "nginx.conf", "build.tcl", "Makefile", ".bashrc"]) {
+      const wrapper = await mountPreview({ fileName });
+      const view = cm.views.at(-1)!;
+      expect(view.extensions.some((ext) => ext.kind === "streamLanguage"), fileName).toBe(true);
+      wrapper.unmount();
+    }
+  });
+
+  it("opens the find bar on Ctrl/Cmd+F and decorates all matches with the active one outlined", async () => {
+    const wrapper = await mountPreview({ text: "hello world hello", fileName: "notes.txt" });
+    await wrapper.get(".preview-editor").trigger("keydown", { key: "f", ctrlKey: true });
+    expect(wrapper.find(".editor-find").exists()).toBe(true);
+
+    const input = wrapper.get(".editor-find .editor-find-input");
+    await input.setValue("hello");
+    await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("1/2"));
+
+    type FindEffect = { kind: string; value: { matches: Array<{ from: number; to: number }>; active: number } };
+    const lastFindEffect = () => {
+      const last = cm.views[0].dispatches.at(-1) as { effects?: FindEffect | FindEffect[] } | undefined;
+      const effects = Array.isArray(last?.effects) ? last.effects : last?.effects ? [last.effects] : [];
+      return effects.find((entry) => entry.kind === "searchHighlights");
+    };
+    // 命中必须作为装饰 effect 送到编辑器（焦点在查找框时选区不可见）。
+    expect(lastFindEffect()?.value.matches).toEqual([{ from: 0, to: 5 }, { from: 12, to: 17 }]);
+    expect(lastFindEffect()?.value.active).toBe(0);
+
+    // 首次 Enter 选中当前命中，再次 Enter 跳到下一个命中：当前命中下标与选区同步推进。
+    await input.trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() => expect(cm.views[0].state.selection.main).toMatchObject({ from: 0, to: 5 }));
+    expect(lastFindEffect()?.value.active).toBe(0);
+    await input.trigger("keydown", { key: "Enter" });
+    await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("2/2"));
+    expect(lastFindEffect()?.value.active).toBe(1);
+    expect(cm.views[0].state.selection.main).toMatchObject({ from: 12, to: 17 });
+
+    // Esc 关闭查找并清空命中装饰。
+    await wrapper.get(".editor-find").trigger("keydown", { key: "Escape" });
+    await flushPromises();
+    expect(wrapper.find(".editor-find").exists()).toBe(false);
+    expect(lastFindEffect()?.value.matches).toEqual([]);
+  });
+
+  it("hides replace entry and never mutates the document in read-only previews", async () => {
+    const wrapper = await mountPreview({ text: "cat category cat", fileName: "notes.txt" });
+    await wrapper.get(".preview-editor").trigger("keydown", { key: "h", ctrlKey: true });
+    expect(wrapper.find(".editor-find").exists()).toBe(true);
+    // 默认只读：不渲染替换折叠按钮与替换行（含输入框/按钮）。
+    expect(wrapper.find(".editor-find-toggle").exists()).toBe(false);
+    expect(wrapper.find(".editor-find-replace").exists()).toBe(false);
+    const inputs = wrapper.findAll(".editor-find-input");
+    expect(inputs).toHaveLength(1);
+    await inputs[0].setValue("cat");
+    const wordButton = wrapper.get('button[aria-label="Whole word"]');
+    await wordButton.trigger("click");
+    await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("1/2"));
+    expect(wrapper.findAll(".editor-find-action")).toHaveLength(0);
+    expect(cm.views[0].doc).toBe("cat category cat");
+    expect(wrapper.emitted("change")).toBeUndefined();
+  });
+
+  it("supports regex/whole-word options and replace-all through the find bar when editable", async () => {
+    const wrapper = await mountPreview({ text: "cat category cat", fileName: "notes.txt", editable: true });
+    await wrapper.get(".preview-editor").trigger("keydown", { key: "h", ctrlKey: true });
+    expect(wrapper.find(".editor-find").exists()).toBe(true);
+    expect(wrapper.find(".editor-find-toggle").exists()).toBe(true);
+    const inputs = wrapper.findAll(".editor-find-input");
+    await inputs[0].setValue("cat");
+    // 切换全字匹配（按钮 aria-pressed 为 false → 点击后 true）
+    const wordButton = wrapper.get('button[aria-label="Whole word"]');
+    await wordButton.trigger("click");
+    await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("1/2"));
+    await inputs[1].setValue("dog");
+    const actions = wrapper.findAll(".editor-find-action");
+    await actions[1].trigger("click");
+    await flushPromises();
+    expect(cm.views[0].doc).toBe("dog category dog");
+    expect(wrapper.emitted("change")?.at(-1)).toEqual(["dog category dog"]);
+  });
+
+  it("does not replace a non-match selection; falls back to the active match", async () => {
+    const wrapper = await mountPreview({ text: "cat category cat", editable: true });
+    await wrapper.get(".preview-editor").trigger("keydown", { key: "h", ctrlKey: true });
+    const inputs = wrapper.findAll(".editor-find-input");
+    await inputs[0].setValue("cat");
+    await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("1/3"));
+    await inputs[1].setValue("dog");
+    // 手动选中非匹配片段（"gor"），替换应回退到当前匹配（第一个 cat）而非改写选区。
+    cm.views[0].dispatch({ selection: { anchor: 8, head: 11 } });
+    const replaceButton = wrapper.findAll(".editor-find-action")[0];
+    await replaceButton.trigger("click");
+    await flushPromises();
+    expect(cm.views[0].doc).toBe("dog category cat");
+  });
+
+  it("stops Escape propagation from the find bar and host so the outer document keydown is not triggered", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const wrapper = await mountPreview({ text: "hello", attachTo: host });
+    const docListener = vi.fn();
+    document.addEventListener("keydown", docListener);
+    try {
+      await wrapper.get(".preview-editor").trigger("keydown", { key: "f", ctrlKey: true });
+      await wrapper.get(".editor-find-input").trigger("keydown", { key: "Escape" });
+      await flushPromises();
+      expect(wrapper.find(".editor-find").exists()).toBe(false);
+      expect(docListener).not.toHaveBeenCalled();
+
+      // 编辑器区域按 Esc 同样由宿主处理并阻止冒泡，不触发外层 document。
+      await wrapper.get(".preview-editor").trigger("keydown", { key: "f", ctrlKey: true });
+      await wrapper.get(".preview-editor").trigger("keydown", { key: "Escape" });
+      await flushPromises();
+      expect(wrapper.find(".editor-find").exists()).toBe(false);
+      expect(docListener).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", docListener);
+      wrapper.unmount();
+      host.remove();
+    }
+  });
+
+  it("intercepts Mod+F/H/F3 even while the find input is focused", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const wrapper = await mountPreview({ text: "hello world hello", attachTo: host });
+    const docListener = vi.fn();
+    document.addEventListener("keydown", docListener);
+    try {
+      await wrapper.get(".preview-editor").trigger("keydown", { key: "f", ctrlKey: true });
+      const input = wrapper.get(".editor-find-input");
+      await input.setValue("hello");
+      await vi.waitFor(() => expect(wrapper.get(".editor-find-count").text()).toBe("1/2"));
+
+      // 查找框聚焦时 Mod+F 不落浏览器默认行为，保持浮层打开并重新聚焦/全选输入。
+      await input.trigger("keydown", { key: "f", ctrlKey: true });
+      expect(wrapper.find(".editor-find").exists()).toBe(true);
+      expect(document.activeElement).toBe(input.element);
+
+      // 只读下 Mod+H 也不弹出替换入口。
+      await input.trigger("keydown", { key: "h", ctrlKey: true });
+      expect(wrapper.find(".editor-find-replace").exists()).toBe(false);
+
+      // 查找框聚焦时 F3 / Shift+F3 仍由宿主分流推进匹配，而非冒泡到浏览器。
+      await input.trigger("keydown", { key: "F3" });
+      await vi.waitFor(() => expect(cm.views[0].state.selection.main).toMatchObject({ from: 0, to: 5 }));
+      await input.trigger("keydown", { key: "F3" });
+      await vi.waitFor(() => expect(cm.views[0].state.selection.main).toMatchObject({ from: 12, to: 17 }));
+      await input.trigger("keydown", { key: "F3", shiftKey: true });
+      await vi.waitFor(() => expect(cm.views[0].state.selection.main).toMatchObject({ from: 0, to: 5 }));
+      expect(docListener).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", docListener);
+      wrapper.unmount();
+      host.remove();
+    }
   });
 
   it("destroys the editor on unmount", async () => {
