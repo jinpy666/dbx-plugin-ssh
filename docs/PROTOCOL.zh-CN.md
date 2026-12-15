@@ -259,6 +259,33 @@ sidecar）记账，不双计。
 - `ssh/audit/list`：`{limit?: 1–500 缺省 100, beforeTs?: ms}` → `{entries: [行…],
   truncated}`，文件序（旧→新）取末尾 limit 条，只读。
 
+### 通道台账诊断日志（channel-debug.log）
+
+给 SSH 通道加一张仅用于事后排障的在册台账：`<plugin_data_dir>/channel-debug.log`
+（0600，256 KiB 轮转保留一代 `.1`）。热路径只做内存记账并 `try_send` 一行文本到进程内
+有界 `std::sync::mpsc::sync_channel`（容量 1024），独立写线程负责文件 IO 与轮转——
+写失败一律忽略，绝不阻塞/失败通道打开；队列满时丢弃该行并计数，写线程在下一次
+写入前落一行 `DROPPED count=<N> t=<ms>` 再清零计数；每行直接 write+flush（无用户态
+缓冲，正常退出无需额外刷新）。
+
+- 内存按连接（transport handle）分表记录 label / 打开时刻 / channel id / 计数；
+  接入点覆盖终端 PTY、shell 探测、主 SFTP、并行 SFTP 车道（下载/tree/上传）、
+  exec/sudo/keepalive、docker logs/terminal、监控、任务流/脚本上传与用户端口转发
+  （local/SOCKS5 direct-tcpip）。裸包 SFTP 一次性 helper、MCP 池与跳板隧道通道不单独
+  记账；本地车道预算拒绝仍在 leases 层以 `REFUSED reason=budget lanes=N` 上报。
+- 行格式仅含 label / 时间 / id / 计数，**不记负载、命令内容、远端路径或服务器错误
+  文本**，也不写主机名、连接名或 connectionId（`audit-log.jsonl` 才记录 connectionId）：
+  - `START version=<sidecar 版本> t=<ms>`
+  - `DROPPED count=<丢弃行数> t=<ms>`（队列满丢弃后的补偿统计）
+  - `OPEN id=<channel id> label=<label> t=<ms> live=<本连接在册数>`
+  - `CLOSE id=<channel id> label=<label> t=<ms> live=<本连接在册数>`
+  - `REFUSED label=<label> reason=<budget|max-sessions|channel-refused|open-failed|timeout> t=<ms> live=<N> lanes=<M> [id:label:ageS …]`
+    （本地车道预算拒绝或远端通道打开被拒时 dump 本连接在册集合；同一
+    `(连接, label, reason)` 的拒绝 dump 5 秒内合并，避免轮询重试刷屏）
+- label 只取代码内静态字面量并经白名单消毒（`[A-Za-z0-9/_.-]`，非白名单字符转 `_`，
+  最长 32 字符），防止意外换行/路径/负载注入。不新增 RPC，`audit-log.jsonl` 既有口径
+  与行为不变。
+
 ## 告警分诊（alert triage）
 
 `ssh/alert/triage {payload: string}`：把异构告警体（JSON 文本任意 schema，或纯文本）

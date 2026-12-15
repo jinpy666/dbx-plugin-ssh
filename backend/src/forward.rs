@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use tokio::io::{copy_bidirectional, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::ssh::{RemoteForwardTable, SshClient};
+use crate::ssh::{channel_ledger, RemoteForwardTable, SshClient};
 
 /// Address snapshot of a remote mapping's local dial target, registered for
 /// the forwarded-tcpip handler (which must dial `target_host:target_port`
@@ -470,7 +470,9 @@ async fn relay_local(
     // connections_active 虚高。
     let channel_result = tokio::time::timeout(
         CHANNEL_OPEN_TIMEOUT,
-        handle.channel_open_direct_tcpip(
+        channel_ledger::open_direct_tcpip_guarded(
+            &handle,
+            "forward/local",
             entry.target_host.clone(),
             u32::from(entry.target_port),
             peer.ip().to_string(),
@@ -478,9 +480,10 @@ async fn relay_local(
         ),
     )
     .await;
-    let mut channel = match channel_result {
-        Ok(Ok(channel)) => channel.into_stream(),
+    let (mut channel, _ledger) = match channel_result {
+        Ok(Ok(opened)) => opened,
         Ok(Err(error)) => {
+            // 打开失败已由 open_direct_tcpip_guarded 记 REFUSED，不再重复记一次。
             note_relay_end(&entry);
             eprintln!(
                 "[ssh-forward] {} channel open failed: {error}",
@@ -495,6 +498,7 @@ async fn relay_local(
             return;
         }
         Err(_) => {
+            channel_ledger::refused(&handle, "forward/local", "timeout");
             note_relay_end(&entry);
             eprintln!(
                 "[ssh-forward] {} channel open timed out",
@@ -632,7 +636,9 @@ async fn relay_dynamic(
     // channel_open 会让客户端停在"连接中"，且 connections_active 虚高。
     let channel = tokio::time::timeout(
         CHANNEL_OPEN_TIMEOUT,
-        handle.channel_open_direct_tcpip(
+        channel_ledger::open_direct_tcpip_guarded(
+            &handle,
+            "forward/socks",
             host,
             u32::from(port),
             peer.ip().to_string(),
@@ -640,9 +646,10 @@ async fn relay_dynamic(
         ),
     )
     .await;
-    let mut channel = match channel {
-        Ok(Ok(channel)) => channel.into_stream(),
+    let (mut channel, _ledger) = match channel {
+        Ok(Ok(opened)) => opened,
         Ok(Err(error)) => {
+            // 打开失败已由 open_direct_tcpip_guarded 记 REFUSED，不再重复记一次。
             socks5_reply(&mut tcp, 5).await;
             eprintln!("[ssh-forward] SOCKS5 channel open failed: {error}");
             note_relay_end(&entry);
@@ -650,6 +657,7 @@ async fn relay_dynamic(
         }
         Err(_) => {
             // 6 = TTL expired：最能对上"上游打开超时"的 SOCKS5 回码。
+            channel_ledger::refused(&handle, "forward/socks", "timeout");
             socks5_reply(&mut tcp, 6).await;
             eprintln!("[ssh-forward] SOCKS5 channel open timed out");
             note_relay_end(&entry);

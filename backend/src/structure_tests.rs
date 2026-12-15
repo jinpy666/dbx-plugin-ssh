@@ -31,7 +31,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：只读连接 Quick Sudo 的 allow_read_only_sudo 字段（MCP 构造字面量补 false）。
     ("mcp.rs", 9135),
     // +363：只读连接 Quick Sudo 逐条确认——审批态机/拒绝抑制/事件/单测。
-    ("exec.rs", 5208),
+    // -1：channel ledger 接线把4处通道打开收口为 open_session_guarded 同线调用。
+    ("exec.rs", 5207),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -59,7 +60,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：#365 filesystem/list 续页入口（续页先于会话解析，按 connectionId 分页不跨会话）。
     ("main.rs", 3527),
     ("local_terminal.rs", 2826),
-    ("task_provider.rs", 2709),
+    // -1：channel ledger 接线（task/stream 与 task/sftp 通道打开改 helper）。
+    ("task_provider.rs", 2708),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
     ("sftp_ext.rs", 1890),
@@ -67,17 +69,21 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("preferences.rs", 1651),
     ("sftp_raw.rs", 1648),
     ("serial_session.rs", 1574),
-    ("monitor.rs", 1516),
+    // +5：channel ledger 接线（监控通道打开/关闭纳入台账守卫）。
+    ("monitor.rs", 1521),
     ("mcp_safety.rs", 1509),
     ("vnc_session.rs", 1508),
     ("metrics.rs", 1476),
     ("file_watch.rs", 1344),
-    ("forward.rs", 1219),
+    // +8：channel ledger 接线（local/SOCKS5 direct-tcpip 通道打开/关闭/超时拒绝；
+    // 打开失败已由 guarded helper 记录，不重复记）。
+    ("forward.rs", 1227),
     // +65：#108 会话打开自动键入的证据门——hook 四条隐式路径 + 显式目录跟随
     // 各接一道 ssh/hook_gate.rs 的判定，启动命令/保活/探测按连接开关跳过。
     // +94：终端读循环接入只读 sudo 审批（请求入队/决策消费/失效清理）。
     // +57：#352 终端输出前置合帧（64KiB/8ms）——读循环按批发布，压宿主桥事件率。
-    ("ssh/open_session.rs", 1106),
+    // +13：channel ledger 接线（PTY 通道守卫/传输租约 ledger key/SFTP 守卫槽）。
+    ("ssh/open_session.rs", 1119),
     ("otp_store.rs", 1029),
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
@@ -95,7 +101,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +92：小文件上传收尾流水线（finish_sole_lane：FSYNC/FSTAT/FSETSTAT 一批
     // + await CLOSE，替代 flush + 路径 STAT + 甩手 CLOSE）与 create∥STAT 目标
     // 探测（CommitProbe），单文件上传从 ~6 个往返降到 4。
-    ("ssh/upload_parallel.rs", 692),
+    // +8：channel ledger 接线（额外 SFTP 车道上台账守卫，随 lane 任务释放）。
+    ("ssh/upload_parallel.rs", 700),
     ("docker/rpc.rs", 676),
     ("lzpack.rs", 674),
     // -13：提交序列改由 commit_remote_file_probed 承担（投机 aside ∥ 最终

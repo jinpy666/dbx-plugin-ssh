@@ -190,8 +190,16 @@ async fn wait_for_lane(
 async fn open_lane(
     session: &SessionEntry,
     remote_path: &str,
-) -> Result<(Arc<RawSftpSession>, String, u64), String> {
-    let (raw, max_piece) = open_sftp_lane(session).await?;
+) -> Result<
+    (
+        Arc<RawSftpSession>,
+        String,
+        u64,
+        channel_ledger::ChannelOpenGuard,
+    ),
+    String,
+> {
+    let (raw, max_piece, ledger) = open_sftp_lane(session).await?;
     let handle = raw
         .open(
             remote_path.to_string(),
@@ -201,7 +209,7 @@ async fn open_lane(
         .await
         .map_err(sftp_error)?
         .handle;
-    Ok((raw, handle, max_piece))
+    Ok((raw, handle, max_piece, ledger))
 }
 
 /// Opens one more SFTP subsystem channel on the session and runs a
@@ -209,10 +217,8 @@ async fn open_lane(
 /// Returns the client and the largest READ the server accepts.
 pub(super) async fn open_sftp_lane(
     session: &SessionEntry,
-) -> Result<(Arc<RawSftpSession>, u64), String> {
-    let channel = session
-        .handle
-        .channel_open_session()
+) -> Result<(Arc<RawSftpSession>, u64, channel_ledger::ChannelOpenGuard), String> {
+    let (channel, ledger) = channel_ledger::open_session_guarded(&session.handle, "sftp/lane")
         .await
         .map_err(|error| format!("Failed to open SFTP channel: {error}"))?;
     channel
@@ -239,7 +245,7 @@ pub(super) async fn open_sftp_lane(
             }
         }
     }
-    Ok((Arc::new(raw), max_piece))
+    Ok((Arc::new(raw), max_piece, ledger))
 }
 
 /// Puts one READ on the wire and leaves the request pending. russh-sftp
@@ -315,7 +321,7 @@ async fn run_lane(
         bail!(String::new());
     };
     let _permit = permit;
-    let (raw, handle, max_piece) = match open_lane(&session, &remote_path).await {
+    let (raw, handle, max_piece, _ledger) = match open_lane(&session, &remote_path).await {
         Ok(opened) => opened,
         Err(error) => bail!(format!("no download lane could open: {error}")),
     };

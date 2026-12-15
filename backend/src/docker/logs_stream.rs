@@ -369,10 +369,11 @@ async fn run_ssh(
     started: Instant,
     limits: StreamLimits,
 ) -> Outcome {
-    let mut channel = match handle.channel_open_session().await {
-        Ok(channel) => channel,
-        Err(error) => return outcome_error(format!("Failed to open logs channel: {error}")),
-    };
+    let (mut channel, _ledger) =
+        match crate::ssh::channel_ledger::open_session_guarded(handle, "docker/logs").await {
+            Ok(channel) => channel,
+            Err(error) => return outcome_error(format!("Failed to open logs channel: {error}")),
+        };
     if let Err(error) = channel.exec(true, script.as_bytes()).await {
         let _ = channel.eof().await;
         let _ = channel.close().await;

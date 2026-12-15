@@ -135,11 +135,14 @@ impl SshRuntime {
                     .connect_authenticated(&connection, operation_id, Some(emitter.clone()))
                     .await?;
                 eprintln!("[ssh-trace] open_session dial+auth ok");
+                let handle = Arc::new(handle);
+                let ledger_key = channel_ledger::connection_key(handle.as_ref());
                 (
                     connection,
-                    Arc::new(handle),
+                    handle,
                     Arc::new(SharedTransportLease::new(
                         jump_chain.into_iter().map(Arc::new).collect::<Vec<_>>(),
+                        ledger_key,
                     )),
                     None,
                     false,
@@ -161,7 +164,7 @@ impl SshRuntime {
                 reused_transport,
             )
             .await;
-            let mut channel = opened?;
+            let (mut channel, ledger) = opened?;
             phase_clock.mark("channel_open");
             channel
                 .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
@@ -205,16 +208,23 @@ impl SshRuntime {
                     .await
                     .map_err(|error| format!("Failed to start remote command: {error}"))?;
             }
-            Ok::<_, String>((remote_shell, directory_tracking_supported, channel, probe))
+            Ok::<_, String>((
+                remote_shell,
+                directory_tracking_supported,
+                channel,
+                probe,
+                ledger,
+            ))
         }
         .await;
-        let (mut remote_shell, directory_tracking_supported, mut channel, probe) = match terminal {
-            Ok(terminal) => terminal,
-            Err(error) => {
-                transport_lease.release().await;
-                return Err(error);
-            }
-        };
+        let (mut remote_shell, directory_tracking_supported, mut channel, probe, ledger) =
+            match terminal {
+                Ok(terminal) => terminal,
+                Err(error) => {
+                    transport_lease.release().await;
+                    return Err(error);
+                }
+            };
 
         let mut session_id = request
             .requested_session_id
@@ -253,6 +263,7 @@ impl SshRuntime {
             terminal_tx,
             replay: replay.clone(),
             sftp: AsyncMutex::new(None),
+            sftp_ledger: Mutex::new(None),
             agent_recorder: Arc::new(Mutex::new(None)),
             session_recorder: Arc::new(Mutex::new(None)),
             agent_exec_lock: Arc::new(AsyncMutex::new(())),
@@ -363,6 +374,8 @@ impl SshRuntime {
         let defer_initial_prompt = !auto_input_disabled
             && interactive_shell_session(spawn_exec.as_deref(), &connection.remote_command);
         tokio::spawn(phase_clock.clone().scope_owned(async move {
+            // Dropping the guard when the read loop exits logs CLOSE.
+            let _ledger = ledger;
             let mut initial_output = defer_initial_prompt.then_some(Vec::new());
             let initial_output_started = defer_initial_prompt.then_some(Instant::now());
             let mut disconnect_reason = None;

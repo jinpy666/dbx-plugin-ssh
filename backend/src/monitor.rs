@@ -798,10 +798,10 @@ async fn run_fast_loop(
         if *cancel.borrow() {
             return;
         }
-        let mut channel = match open_monitor_channel(&handle, MON_FAST_SCRIPT).await {
-            Ok(channel) => {
+        let (mut channel, _ledger) = match open_monitor_channel(&handle, MON_FAST_SCRIPT).await {
+            Ok(opened) => {
                 reopen_failures = 0;
-                channel
+                opened
             }
             Err(error) => {
                 reopen_failures += 1;
@@ -866,7 +866,7 @@ async fn run_slow_loop(
     task: Arc<TaskHandle>,
     mut cancel: watch::Receiver<bool>,
 ) {
-    let mut channel = match open_monitor_channel(&handle, MON_SLOW_SCRIPT).await {
+    let (mut channel, _ledger) = match open_monitor_channel(&handle, MON_SLOW_SCRIPT).await {
         Ok(channel) => channel,
         Err(error) => {
             eprintln!("[ssh-trace] monitor slow channel unavailable: {error}");
@@ -921,9 +921,14 @@ async fn run_slow_loop(
 async fn open_monitor_channel(
     handle: &Handle<SshClient>,
     script: &str,
-) -> Result<russh::Channel<Msg>, String> {
-    let mut channel = handle
-        .channel_open_session()
+) -> Result<
+    (
+        russh::Channel<Msg>,
+        crate::ssh::channel_ledger::ChannelOpenGuard,
+    ),
+    String,
+> {
+    let (mut channel, ledger) = crate::ssh::channel_ledger::open_session_guarded(handle, "monitor")
         .await
         .map_err(|error| format!("Failed to open monitor channel: {error}"))?;
     if let Err(error) = channel.exec(true, script.as_bytes()).await {
@@ -931,7 +936,7 @@ async fn open_monitor_channel(
         close_channel(&mut channel).await;
         return Err(message);
     }
-    Ok(channel)
+    Ok((channel, ledger))
 }
 
 /// Explicitly closes a monitor channel (EOF + CLOSE) so sshd reaps the

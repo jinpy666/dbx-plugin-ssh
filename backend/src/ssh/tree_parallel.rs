@@ -81,6 +81,7 @@ enum FileError {
 struct TreeRun {
     runtime: Arc<SshRuntime>,
     lanes: Vec<Arc<RawSftpSession>>,
+    _lane_ledgers: Vec<channel_ledger::ChannelOpenGuard>,
     piece: u64,
     root_local: PathBuf,
     files: std::sync::Mutex<VecDeque<sftp_tree::TreeFile>>,
@@ -356,12 +357,14 @@ impl SshRuntime {
             opening.spawn(async move { open_sftp_lane(&session).await });
         }
         let mut lanes = Vec::new();
+        let mut _lane_ledgers = Vec::new();
         let mut piece = u64::MAX;
         while let Some(joined) = opening.join_next().await {
             match joined {
-                Ok(Ok((raw, max_piece))) => {
+                Ok(Ok((raw, max_piece, ledger))) => {
                     piece = piece.min(max_piece);
                     lanes.push(raw);
+                    _lane_ledgers.push(ledger);
                 }
                 Ok(Err(error)) => eprintln!("[sftp] tree lane could not open: {error}"),
                 Err(error) => eprintln!("[sftp] tree lane task failed: {error}"),
@@ -390,6 +393,7 @@ impl SshRuntime {
         let run = Arc::new(TreeRun {
             runtime: self.clone(),
             lanes,
+            _lane_ledgers,
             piece,
             root_local: tree.root_local.clone(),
             files: std::sync::Mutex::new(queue),

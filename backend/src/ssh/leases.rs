@@ -47,14 +47,17 @@ pub(super) struct SharedTransportLease {
     pub(super) uses: TransportLeaseCounter,
     pub(super) jump_chain: Vec<Arc<Handle<SshClient>>>,
     pub(super) lanes: LaneBudget,
+    /// Per-connection ledger key (main transport handle address).
+    ledger_key: usize,
 }
 
 impl SharedTransportLease {
-    pub(super) fn new(jump_chain: Vec<Arc<Handle<SshClient>>>) -> Self {
+    pub(super) fn new(jump_chain: Vec<Arc<Handle<SshClient>>>, ledger_key: usize) -> Self {
         Self {
             uses: TransportLeaseCounter::new(),
             jump_chain,
             lanes: LaneBudget::default(),
+            ledger_key,
         }
     }
 
@@ -67,12 +70,18 @@ impl SharedTransportLease {
     /// not wait for one: a push held up by another transfer's lanes would
     /// stall behind it, so a busy transport just means a single-channel push.
     pub(super) fn try_take_lane(self: &Arc<Self>) -> Option<LanePermit> {
-        self.lanes
-            .try_acquire(self.lane_capacity())
-            .ok()
-            .map(|_| LanePermit {
-                lease: Arc::clone(self),
-            })
+        match self.lanes.try_acquire(self.lane_capacity()) {
+            Ok(()) => {
+                channel_ledger::lane_acquired_key(self.ledger_key);
+                Some(LanePermit {
+                    lease: Arc::clone(self),
+                })
+            }
+            Err(()) => {
+                channel_ledger::refused_key(self.ledger_key, "sftp/lane", "budget");
+                None
+            }
+        }
     }
 
     /// Wakes when a lane permit is given back.
@@ -161,6 +170,7 @@ pub(super) struct LanePermit {
 impl Drop for LanePermit {
     fn drop(&mut self) {
         self.lease.give_back_lane();
+        channel_ledger::lane_released_key(self.lease.ledger_key);
     }
 }
 

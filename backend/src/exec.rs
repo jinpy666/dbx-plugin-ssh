@@ -14,7 +14,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use tokio::sync::watch;
 
-use crate::ssh::SshClient;
+use crate::ssh::{channel_ledger, SshClient};
 
 pub const SUDO_EXEC_TIMEOUT: Duration = Duration::from_secs(90);
 pub const PLAIN_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1080,10 +1080,10 @@ pub async fn exec_plain_watched(
     watch: Option<&ExecWatch>,
 ) -> Result<ExecOutcome, String> {
     // Dial: no exec issued yet, so a plain error return leaks nothing.
-    let mut channel = tokio::select! {
+    let (mut channel, _ledger) = tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => return Err(EXEC_CANCELLED_MESSAGE.to_string()),
-        opened = handle.channel_open_session() =>
+        opened = channel_ledger::open_session_guarded(handle, "exec") =>
             opened.map_err(|error| format!("Failed to open exec channel: {error}"))?,
     };
     // env/exec start: the command may have been accepted by the time the
@@ -1167,10 +1167,10 @@ pub async fn exec_with_sudo_watched(
 ) -> Result<ExecOutcome, String> {
     if auth.password.is_empty() {
         let command_line = format!("sudo -n {}", sanitize_sudo_command(command));
-        let mut channel = tokio::select! {
+        let (mut channel, _ledger) = tokio::select! {
             biased;
             _ = wait_cancelled(cancel) => return Err(EXEC_CANCELLED_MESSAGE.to_string()),
-            opened = handle.channel_open_session() =>
+            opened = channel_ledger::open_session_guarded(handle, "sudo") =>
                 opened.map_err(|error| format!("Failed to open sudo channel: {error}"))?,
         };
         tokio::select! {
@@ -1202,10 +1202,10 @@ pub async fn exec_with_sudo_watched(
     }
 
     let command_line = sudo_command_line(use_pty, command);
-    let mut channel = tokio::select! {
+    let (mut channel, _ledger) = tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => return Err(EXEC_CANCELLED_MESSAGE.to_string()),
-        opened = handle.channel_open_session() =>
+        opened = channel_ledger::open_session_guarded(handle, "sudo") =>
             opened.map_err(|error| format!("Failed to open sudo channel: {error}"))?,
     };
     if use_pty {
@@ -1802,8 +1802,7 @@ async fn send_auth_answer(
 /// Validates a cached sudo timestamp without prompting; used by the
 /// background keepalive loop.
 pub async fn validate_sudo_timestamp(handle: &Handle<SshClient>) -> Result<(), String> {
-    let mut channel = handle
-        .channel_open_session()
+    let (mut channel, _ledger) = channel_ledger::open_session_guarded(handle, "sudo/keepalive")
         .await
         .map_err(|error| format!("Failed to open sudo keepalive channel: {error}"))?;
     channel
