@@ -1,6 +1,6 @@
 // 上传读侧流水线（lib/uploadPieceReader）：按块读取、单片交付；同一时刻只有
-// 一个读在途且与本块的分片发送重叠；短读按实际长度续读；大块读取报错时
-// 退回单片长度；文件尾返回 undefined。
+// 一个读在途且与本块的分片发送重叠；短读按实际长度续读；文件尾返回 undefined。
+// 1 MiB 分片下读块因子为 1（一次读 = 一片 = 1 MiB），读错误原样抛出。
 
 import { describe, expect, it, vi } from "vitest";
 import { createUploadPieceReader, UPLOAD_READ_PIECE_FACTOR } from "./uploadPieceReader";
@@ -56,9 +56,13 @@ describe("uploadPieceReader", () => {
     expect(sameBytes(got, bytes)).toBe(true);
     expect(sizes.slice(0, -1).every((size) => size === CHUNK)).toBe(true);
     expect(sizes.at(-1)).toBe(100);
-    // Two full blocks, a third clipped by the end of the file, one past EOF.
+    // 每个整块一次读取（尾块按剩余长度截断），其后一次越过 EOF 的读如实发生。
+    const blocks = Array.from(
+      { length: Math.ceil(bytes.byteLength / PIECE) },
+      (_, index) => [index * PIECE, PIECE],
+    );
     expect(calls.map(([offset, length]) => [offset, length])).toEqual([
-      [0, PIECE], [PIECE, PIECE], [2 * PIECE, PIECE], [bytes.byteLength, PIECE],
+      ...blocks, [bytes.byteLength, PIECE],
     ]);
   });
 
@@ -97,20 +101,24 @@ describe("uploadPieceReader", () => {
     expect(await reader.next()).toBeUndefined();
   });
 
-  it("falls back to chunk-size reads when the host rejects the larger length", async () => {
+  it("keeps one read block equal to one sidecar chunk (1 MiB × 1)", async () => {
+    // sidecar 传输分片提到 1 MiB 后读块因子同步归 1：一次读仍是 1 MiB，宿主
+    // 桥的 base64 读消息体积与旧 256 KiB × 4 一致（不放大到 4 MiB）；宿主
+    // 拒绝整个长度时没有更小档位可退，读错误原样抛出。
+    expect(UPLOAD_READ_PIECE_FACTOR).toBe(1);
+    expect(1024 * K * UPLOAD_READ_PIECE_FACTOR).toBe(1024 * K);
     const bytes = pattern(3 * CHUNK + 7);
-    const readChunk = vi.fn(async (offset: number, length: number) => {
-      if (length > CHUNK) throw new Error("read length too large");
-      return bytes.subarray(offset, offset + length);
-    });
+    const { readChunk, calls } = source(bytes);
     const { bytes: got } = await drain(createUploadPieceReader(readChunk, 0, CHUNK));
     expect(sameBytes(got, bytes)).toBe(true);
-    // One rejected large read, then only chunk-size reads.
-    expect(readChunk.mock.calls[0]).toEqual([0, PIECE]);
-    expect(readChunk.mock.calls.slice(1).every(([, length]) => length === CHUNK)).toBe(true);
+    expect(calls.every(([, length]) => length === CHUNK)).toBe(true);
+    const rejecting = vi.fn(async () => {
+      throw new Error("read length too large");
+    });
+    await expect(createUploadPieceReader(rejecting, 0, CHUNK).next()).rejects.toThrow("read length too large");
   });
 
-  it("surfaces a genuine read error instead of hiding it behind the fallback", async () => {
+  it("surfaces a genuine read error instead of hiding it", async () => {
     const readChunk = vi.fn(async () => {
       throw new Error("disk gone");
     });
@@ -118,8 +126,8 @@ describe("uploadPieceReader", () => {
   });
 
   it("starts from the resume offset", async () => {
-    const bytes = pattern(PIECE + CHUNK);
     const start = 3 * CHUNK + 17;
+    const bytes = pattern(start + PIECE + 5);
     const { readChunk } = source(bytes);
     const { bytes: got } = await drain(createUploadPieceReader(readChunk, start, CHUNK));
     expect(sameBytes(got, bytes.subarray(start))).toBe(true);

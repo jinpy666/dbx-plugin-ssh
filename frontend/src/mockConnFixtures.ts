@@ -92,5 +92,5 @@ export async function mockSplitSessionOpen(
   splitSessionIds.add(sessionId);
   splitSessions.set(sessionId, open.connectionId);
   setTimeout(() => emit(sessionId, `${open.connectionId} ~ % `), 60);
-  return { sessionId, connectionId: open.connectionId, workbenchId: open.workbenchId, connected: true, sequence: 0, chunkSize: 262144, directoryTrackingSupported: true };
+  return { sessionId, connectionId: open.connectionId, workbenchId: open.workbenchId, connected: true, sequence: 0, chunkSize: 1048576, directoryTrackingSupported: true };
 }

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // issue #329：下载分块等待器的行为回归——修复前固定 30s 直接 reject 并取消
-// 任务，慢链路（一片 256 KiB 读超过 30s）被误杀；修复后超时先查
+// 任务，慢链路（一片 1 MiB 读超过 30s）被误杀；修复后超时先查
 // sftp/transfer/status，任务仍健康就继续等。
 import { ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";

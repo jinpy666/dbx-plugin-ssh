@@ -314,7 +314,7 @@ impl SshRuntime {
                     .map_err(plugin_error)?;
             }
             // 树状态回写：零拷贝转移（store_tree_state），放在 eof/进度读取
-            // 之后——此前每 chunk 深拷贝整树（万文件树 × 每 256KiB 一次）且
+            // 之后——此前每 chunk 深拷贝整树（万文件树 × 每块 TRANSFER_CHUNK_SIZE 一次）且
             // 在 registry 锁内进行，是下载热路径的分配与锁竞争热点。
             {
                 let mut downloads = self

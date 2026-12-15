@@ -365,7 +365,7 @@ impl SshRuntime {
         }
     }
 
-    /// 拉取远端 .gz 到本地暂存（M33）：256KiB 分块 + 限速 + 逐块取消检查 +
+    /// 拉取远端 .gz 到本地暂存（M33）：TRANSFER_CHUNK_SIZE 分块 + 限速 + 逐块取消检查 +
     /// 节流进度事件（phase=fetching，分母=压缩流体积）。返回已拉取字节。
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn pull_remote_gzip(

@@ -469,7 +469,7 @@ impl SshRuntime {
             early.received.send_replace(upload.received);
         }
         // 进度事件时间窗节流（progress_throttle）：每块一条 IPC 事件在
-        // 大文件下约 200 条/秒；末块（received 达到声明总量）必发，ack 与
+        // 1MiB 块 @ 50MB/s 下约 50 条/秒；末块（received 达到声明总量）必发，ack 与
         // 终态事件不节流。
         if upload
             .progress_throttle

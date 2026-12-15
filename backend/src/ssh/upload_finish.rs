@@ -151,7 +151,7 @@ impl SshRuntime {
                     match this.raw_sftp_client(&session_id).await {
                         Ok(mut client) => {
                             // 进度事件时间窗节流（progress_throttle）：每
-                            // 256KiB 一条 IPC 事件在 1GB 上传时约 200 条/秒；
+                            // 1MiB 一条 IPC 事件在 1GB 上传时约 50 条/秒；
                             // 末块（bytes 达到声明总量）必发保证终值，终态
                             // 事件由循环外 completed 照常无条件发射。
                             let mut progress_throttle =

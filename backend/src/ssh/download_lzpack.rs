@@ -355,7 +355,7 @@ impl SshRuntime {
                 )
                 .map_err(plugin_error)
         };
-        // 1) 拉流：latin-1 裸包车道按 32KiB READ；高层车道按 256KiB READ
+        // 1) 拉流：latin-1 裸包车道按 32KiB READ；高层车道按 TRANSFER_CHUNK_SIZE READ
         // （句柄复用语义与 pull_remote_gzip 相同的循环骨架）。
         if let Err(error) = emit_phase("fetching", 0, packed_size, "lzpack") {
             return PrepOutcome::Fallback(error);

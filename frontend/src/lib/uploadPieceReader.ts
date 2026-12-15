@@ -1,11 +1,11 @@
 // 上传读侧流水线。上传源（宿主 fileTransfer.read 是 base64 + 每次一个 RPC，
-// File API 是切片读取）此前每发一个 256 KiB 分片就读一次、读完才发：读与发
+// File API 是切片读取）此前每发一个分片就读一次、读完才发：读与发
 // 完全串行，暂存段被「片长 /（读往返 + 发送）」界死。这里按「块」取数——
 // 一块 = 若干分片，一次读取；读完一块立刻预取下一块，与本块的分片发送
 // 重叠。同一时刻只有一个读在途（不依赖宿主 read 的可重入性）。
 
-/** 一块包含多少个上传分片（256 KiB × 4 = 1 MiB 一次读取）。 */
-export const UPLOAD_READ_PIECE_FACTOR = 4;
+/** 一块包含多少个上传分片（1 MiB 分片 × 1 = 1 MiB 一次读取，与 256 KiB × 4 时代的读块等大）。 */
+export const UPLOAD_READ_PIECE_FACTOR = 1;
 
 export interface UploadPieceReader {
   /** 下一个不超过 `chunkSize` 的分片；文件读完返回 undefined。 */
@@ -28,8 +28,9 @@ export function createUploadPieceReader(
     const attempt = (length: number): Promise<Uint8Array> =>
       readChunk(offset, length).catch((cause: unknown) => {
         if (length === chunkSize) throw cause;
-        // 宿主不接受更大的读长度：这一次按单片长度重试，之后都按单片读。
-        // 真正的读错误在重试时原样抛出。
+        // 仅当读块因子 > 1（pieceLength > chunkSize）时可达：宿主不接受更大的
+        // 读长度，这一次按单片长度重试，之后都按单片读。当前因子为 1，
+        // pieceLength === chunkSize，都会走上行直接原样抛出真正的读错误。
         pieceLength = chunkSize;
         return attempt(chunkSize);
       });

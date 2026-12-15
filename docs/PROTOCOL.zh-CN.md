@@ -932,8 +932,8 @@ MCP 面同名工具已随 #203 瘦身移出——容器巡检/生命周期走 `s
 - `telnet/terminal/out/{sessionId}`：Telnet 终端输出，与 `ssh/terminal/out` 同帧格式（流类型 + 大端 u64 单调序号 + 数据）；回附经 `telnet/replay` 按序号重发。
 - `telnet/terminal/in/{sessionId}`：Telnet 终端输入二进制写通道，帧与 `ssh/terminal/in` 同形（8 字节大端序号 + 数据，无流标签）；成功确认 `telnet/terminal/inputAck {sessionId, sequence}`（仅审计用，无重传语义），死会话/写失败镜像 `telnet/terminal/error`，语义与 SSH/local 分支一致。
 - `serial/terminal/in/{sessionId}`：串口终端输入（B1 二进制写通道），帧与输出同构（`TerminalFrame`：1 字节流标签 + 大端 `u64` 序号 + 原始键序字节），标签**恒为 `Stdin = 3`**（避开 local 终端带内状态帧占用的 `State = 2`）；非 Stdin 标签/截断帧由 sidecar 按参数错误拒绝；文件上传活动期间一律拒绝（互斥后盾，第一道闸门在前端）；拒绝与死会话镜像 `serial/terminal/error`，成功确认 `serial/terminal/inputAck {sessionId, sequence}`（sequence 仅审计用，无重传语义）。解码端遇到未知流标签（> 3）一律静默丢帧并计数，不得断连或 panic。设计依据 `docs/SERIAL_ENHANCE_DESIGN.zh-CN.md` §2。
-- `sftp/upload/{taskId}`：大端 `u64` 文件偏移加最多 256 KiB 数据；偏移必须等于服务端期待值。
-- `sftp/download/{taskId}`：大端 `u64` 文件偏移加最多 256 KiB 数据（树任务该偏移为整树聚合字节位置；队列耗尽后的 eof 应答携带 0 字节数据）。
+- `sftp/upload/{taskId}`：大端 `u64` 文件偏移加最多 1 MiB 数据（`TRANSFER_CHUNK_SIZE`，`sftp/upload/start` 的 `chunkSize` 通告值）；偏移必须等于服务端期待值。
+- `sftp/download/{taskId}`：大端 `u64` 文件偏移加最多 1 MiB 数据（`TRANSFER_CHUNK_SIZE`；树任务该偏移为整树聚合字节位置；队列耗尽后的 eof 应答携带 0 字节数据）。
 - `vnc/frame/{sessionId}`：VNC 帧补丁，44 字节头 + RGBA 像素负载，全部**小端**（字段表见下文「VNC 帧补丁」小节）。
 - `rdp/frame/{sessionId}`：RDP 帧补丁，与 `vnc/frame` **同一** 44 字节 patch 头 + RGBA 像素负载（全小端；字段表、校验不变式与跨端 golden 向量同「VNC 帧补丁」小节，前端解码器直接复用）。
 
@@ -1426,7 +1426,7 @@ LRU 64 连接封顶，connection/disconnect 主动清理）与 lzpack codec 实�
 ≈ 窗口/RTT 的上限因此按车道数放宽），文件按**片**（piece）切成顺序队列：哪条车道有空就来领下一片，严格
 按文件顺序、领先消费者不超过 16 MiB；片长从 32 KiB 起随读取距离放大到 255 KiB（或服务器 `limits@openssh.com`
 宣布的上限），每条车道维持约 4 MiB 的在途请求。车道每收到一片就登记进已到达区间（相邻区间合并），消费
-者只在「本片 256 KiB 连续到齐」时取走，不等待整段。每条车道是一个独立的 `sftp-server` 进程、平分链路带宽，
+者只在「本片 1 MiB 连续到齐」时取走，不等待整段。每条车道是一个独立的 `sftp-server` 进程、平分链路带宽，
 所以「每条车道读一整段」的模型在限速链路上是慢 2 秒再跳 16 MiB；条带化后首字节延迟约一个片（实测 8 MB/s
 链路 56 MiB：首字节 2.28 s→0.12 s，之后基本满速平滑推进）。协议形状零变化（`next` 的 offset/二进制帧/
 进度/取消/续传语义不变；续传从起始 offset 起条带）。通道开不出（`MaxSessions` 等）就少用几条；任一车道
@@ -1474,11 +1474,11 @@ optional `multistream: true`，下载启用并发预读窗口——供给第 N �
 授予的通道窗口**（OpenSSH 2 MiB）限制 ≈ 窗口/RTT，客户端无法调大；每条通道各有自己的窗口，故并行
 车道线性提升高 RTT 链路上传。额外通道开不出（`MaxSessions` 等）或拿不到车道许可则降为更少车道，不致失败。推送
 收尾核对远端文件大小等于声明大小，不符不提交；任一车道失败/取消都清理远端临时文件。协议形状
-零变化（仅 `finish` 后台任务内部实现）。前端 spool 阶段另有两处流水线：8 片（约 2 MiB）在途窗口
+零变化（仅 `finish` 后台任务内部实现）。前端 spool 阶段另有两处流水线：3 片（约 3 MiB）在途窗口
 （ACK 是 sidecar 回的累计 `nextOffset`，不再逐片停等；拒收事件在窗口未满、没有等待器时到达也立即
-中止）；读侧按 1 MiB 的「块」读取、按 256 KiB 分片交付（`lib/uploadPieceReader`），下一块的读取与本块
+中止）；读侧按 1 MiB 的「块」读取、按 1 MiB 分片交付（`lib/uploadPieceReader`，读块因子 1），下一块的读取与本块
 的分片发送重叠——宿主 `fileTransfer.read` 是 base64 + 每次一个 RPC，此前每片「读完才发」。同一时刻只有
-一个读在途（不依赖宿主 read 的可重入性）；宿主短读按实际长度续读，大块读取报错则退回单片长度。
+一个读在途（不依赖宿主 read 的可重入性）；宿主短读按实际长度续读；读错误原样抛出（读块即单片，无更小回退档）。
 
 **边收边推**：纯直传车道（≥ 32 MiB，无压缩/lzpack/sudo/latin-1/续传）在 `sftp/upload/start` 时就起
 后台推送，车道等某 8 MiB 段落 spool 后再读，暂存与网络推送由相加变重叠；`finish` 接管同一个推送
@@ -1783,7 +1783,7 @@ iface 断轴语义：默认 iface（`/proc/net/route` 缺省时回退 `/proc/net
 
 **跨主机** SFTP 直传（监控面板「互传」，issue #334 阶段 2 的后端通道）。与
 `sftp/copy`（同一台服务器内 `cp -a`）不同：源、目标各是一条已连接 SSH 会话，
-sidecar 在两端 SFTP 之间流式读/写 256 KiB 块，**字节不经过 webview**；现有 SFTP
+sidecar 在两端 SFTP 之间流式读/写 1 MiB 块，**字节不经过 webview**；现有 SFTP
 工作台的「发送到会话…」前端中继（`useSftpRelay`）保持原路径不动。
 
 | 方法 | 入参 | 返回 |

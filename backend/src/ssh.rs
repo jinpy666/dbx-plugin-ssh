@@ -304,6 +304,8 @@ mod exec_cancel_tests;
 mod shell_probe_tests;
 #[cfg(test)]
 mod transport_tuning;
+#[cfg(test)]
+mod transfer_chunk_tests;
 
 fn plugin_error(error: PluginError) -> String {
     error.message

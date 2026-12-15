@@ -961,7 +961,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     sequence = 0;
     setTimeout(() => emitTerminal(bracketedPasteFixture ? `${terminalTranscript}\u001b[?2004h` : terminalTranscript), 30);
     scheduleDisconnect();
-    result = { sessionId: "visual-session", connectionId: context.connectionId, workbenchId: context.workbenchId, connected: true, sequence: 0, chunkSize: 262144, directoryTrackingSupported: true };
+    result = { sessionId: "visual-session", connectionId: context.connectionId, workbenchId: context.workbenchId, connected: true, sequence: 0, chunkSize: 1048576, directoryTrackingSupported: true };
   } else if (method === "ssh/terminal/replay") result = { frameCount: 0, firstAvailableSequence: 1, tailSequence: sequence, complete: true };
   // 对齐真实 sidecar 的 connection/protocol：lifecycle 把非 SSH 连接的协议暂存，
   // 已登记的 SSH 连接也回 "ssh"（宿主先推 connection/connect 再建 webview），只有
@@ -989,7 +989,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
       workbenchId: context.workbenchId,
       connected: true,
       sequence,
-      chunkSize: 262144,
+      chunkSize: 1048576,
       directoryTrackingSupported: true,
       replay: { complete: true, frameCount: 0, firstAvailableSequence: sequence + 1, tailSequence: sequence },
     };
@@ -1468,7 +1468,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     }
     result = { ...localPrefsState };
   }
-  else if (method === "sftp/upload/start" || method === "sudo/upload/start") result = { taskId: `visual-upload-${++fixtureUploadCount.value}`, chunkSize: 262144 };
+  else if (method === "sftp/upload/start" || method === "sudo/upload/start") result = { taskId: `visual-upload-${++fixtureUploadCount.value}`, chunkSize: 1048576 };
   else if (method === "sftp/upload/finish" || method === "sudo/upload/finish") {
     // 镜像真实契约（issue #60）：finish 立即返回，推送在后台进行，终态经
     // progress 事件回传。mock 无真实推送，直接补发完成事件。sudo/upload 是
@@ -1559,13 +1559,13 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     const size = node?.kind === "file" ? node.size : 32;
     fixtureDownloads.set(taskId, { fileName, size, offset: 0 });
     for (const listener of eventListeners) listener({ method: "sftp/transfer/progress", params: { taskId, sessionId: "visual-session", direction: "download", fileName, transferred: 0, size, status: "queued" } });
-    result = { taskId, fileName, size, chunkSize: 262144 };
+    result = { taskId, fileName, size, chunkSize: 1048576 };
   } else if (method === "sftp/download/next") {
     const input = params as Record<string, unknown>;
     const taskId = String(input.taskId || "");
     const task = fixtureDownloads.get(taskId)!;
     const offset = Number(input.offset || 0);
-    const length = Math.min(262144, task.size - offset);
+    const length = Math.min(1048576, task.size - offset);
     const payload = new Uint8Array(8 + length);
     new DataView(payload.buffer).setBigUint64(0, BigInt(offset), false);
     for (const listener of binaryListeners) listener({ channel: `sftp/download/${taskId}`, data: payload });
@@ -1588,7 +1588,7 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     const size = node?.kind === "file" ? node.size : 32;
     fixtureDownloads.set(taskId, { fileName, size, offset: 0 });
     for (const listener of eventListeners) listener({ method: "sftp/transfer/progress", params: { taskId, sessionId: "visual-session", direction: "download", fileName, transferred: 0, size, status: "queued" } });
-    result = { taskId, fileName, size, chunkSize: 262144, sudo: true };
+    result = { taskId, fileName, size, chunkSize: 1048576, sudo: true };
   } else if (method === "sudo/download/cancel") {
     const taskId = String((params as Record<string, unknown>)?.taskId || "");
     fixtureDownloads.delete(taskId);

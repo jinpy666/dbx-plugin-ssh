@@ -83,8 +83,8 @@ const uploadAckWait = createUploadAckWait({
   fetchStatus: (taskId) => window.dbxPlugin.invoke<{ transferred: number; status: string }>("sftp/transfer/status", { taskId }),
 });
 const uploadAckWaiters = uploadAckWait.waiters;
-// 上传在途窗口（片数，每片 info.chunkSize≈256 KiB，即约 2 MiB 在途）。
-const UPLOAD_WINDOW_CHUNKS = 8;
+// 上传在途窗口（片数，每片 info.chunkSize≈1 MiB，即约 3 MiB 在途）。
+const UPLOAD_WINDOW_CHUNKS = 3;
 const completionWatch = createTransferCompletionWatch({
   taskError: (taskId) => transferTasks[taskId]?.error,
   statusLabel: (status) => t(`transferStatus.${status}`),

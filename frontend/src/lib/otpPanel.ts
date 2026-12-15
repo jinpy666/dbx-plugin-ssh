@@ -273,7 +273,7 @@ export function importPreviewStartParams(kind: ImportKind, mainSize: number, use
   return params;
 }
 
-/** SFTP 同款二进制帧：8 字节 BE offset 后接至多 256 KiB 原始字节。 */
+/** 导入预览二进制帧：8 字节 BE offset 后接至多 256 KiB 原始字节（独立于传输分块）。 */
 export function importPreviewChunk(offset: number, bytes: Uint8Array): Uint8Array {
   if (bytes.byteLength > IMPORT_CHUNK_LIMIT) throw new Error("import-chunk-limit");
   const frame = new Uint8Array(8 + bytes.byteLength);

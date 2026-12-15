@@ -73,7 +73,7 @@ async function call<T>(method: string, params?: unknown, timeoutMs?: number): Pr
 }
 
 /** atob + a plain loop: Uint8Array.from(atob(), fn) is several times slower on
- * the 340 KiB strings a 256 KiB chunk arrives as. */
+ * the 1.4 MiB strings a 1 MiB chunk arrives as. */
 function decodeBase64(value: string): Uint8Array {
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
