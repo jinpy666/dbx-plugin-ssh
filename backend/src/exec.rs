@@ -1091,8 +1091,10 @@ pub async fn exec_plain_watched(
     tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => {
+            // 取消落在 env/exec 启动竞速里：exec 请求可能已发出（进程已
+            // 在对端拉起），统一走 abort 逐级 signal 兜住这个竞态（W02）。
             return Err(
-                abort_exec_channel(&mut channel, EXEC_CANCELLED_MESSAGE.to_string()).await
+                abort_exec_channel(&mut channel, false, EXEC_CANCELLED_MESSAGE.to_string()).await
             );
         }
         started = async {
@@ -1105,7 +1107,7 @@ pub async fn exec_plain_watched(
     }
     match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
         Ok(outcome) => Ok(outcome),
-        Err(error) => Err(abort_exec_channel(&mut channel, error).await),
+        Err(error) => Err(abort_exec_channel(&mut channel, false, error).await),
     }
 }
 
@@ -1176,8 +1178,11 @@ pub async fn exec_with_sudo_watched(
         tokio::select! {
             biased;
             _ = wait_cancelled(cancel) => {
+                // 取消落在 env/exec 启动竞速里：统一走 abort 兜住竞态（W02，
+                // 见 exec_plain_watched 同款注释）。
                 return Err(
-                    abort_exec_channel(&mut channel, EXEC_CANCELLED_MESSAGE.to_string()).await
+                    abort_exec_channel(&mut channel, false, EXEC_CANCELLED_MESSAGE.to_string())
+                        .await
                 );
             }
             started = async {
@@ -1190,7 +1195,7 @@ pub async fn exec_with_sudo_watched(
         }
         let outcome = match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
             Ok(outcome) => outcome,
-            Err(error) => return Err(abort_exec_channel(&mut channel, error).await),
+            Err(error) => return Err(abort_exec_channel(&mut channel, false, error).await),
         };
         if outcome.exit_code != 0 {
             return Err(format!(
@@ -1223,8 +1228,10 @@ pub async fn exec_with_sudo_watched(
     tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => {
+            // 取消落在 env/exec 启动竞速里：统一走 abort 兜住竞态（W02，
+            // 见 exec_plain_watched 同款注释）。
             return Err(
-                abort_exec_channel(&mut channel, EXEC_CANCELLED_MESSAGE.to_string()).await
+                abort_exec_channel(&mut channel, false, EXEC_CANCELLED_MESSAGE.to_string()).await
             );
         }
         started = async {
@@ -1257,6 +1264,7 @@ pub async fn exec_with_sudo_watched(
         if let Err(error) = channel.data(payload.as_slice()).await {
             return Err(abort_exec_channel(
                 &mut channel,
+                false,
                 format!("Failed to write sudo password: {error}"),
             )
             .await);
@@ -1280,7 +1288,7 @@ pub async fn exec_with_sudo_watched(
     .await
     {
         Ok(outcome) => outcome,
-        Err(error) => return Err(abort_exec_channel(&mut channel, error).await),
+        Err(error) => return Err(abort_exec_channel(&mut channel, use_pty, error).await),
     };
     if outcome.exit_code != 0 {
         return Err(format!(
@@ -1305,12 +1313,27 @@ pub async fn exec_with_sudo_watched(
 /// process would keep waiting on stdin forever - a mid-authentication
 /// `sudo` holds the sudo timestamp lock and deadlocks every later sudo on
 /// the connection. Close the channel so sshd reaps the process.
+///
+/// W02：仅 EOF+CLOSE 不够——非 PTY 通道的关闭不通知远端子进程，被取消的
+/// `tail -f` / `docker logs -f` 这类命令会带着它的 sshd 会话继续运行
+/// （MaxSessions 泄漏）。abort 先逐级 SSH signal 再关闭，覆盖两种情形：
+/// exec 已启动（命令任意，按可能长驻判定）；取消落在 env/exec 启动竞速
+/// 里（exec 请求可能已在对端拉起进程，signal 同样兜住）。PTY 会话 sshd
+/// 关闭时已对进程组发信号，无需客户端重复发（判定见
+/// `ssh::exec_cancel::needs_signal_reap`）。非 PTY 总等待上限 200ms
+/// （级间 settle 各 100ms），超时即升级返回。
 async fn abort_exec_channel(
     channel: &mut russh::Channel<russh::client::Msg>,
+    use_pty: bool,
     error: String,
 ) -> String {
-    let _ = channel.eof().await;
-    let _ = channel.close().await;
+    // exec 已启动，命令任意：按可能长驻判定（跟随命令走这条路径回收）。
+    if crate::ssh::exec_cancel::needs_signal_reap(use_pty, true) {
+        crate::ssh::exec_cancel::signal_and_close(channel).await;
+    } else {
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+    }
     error
 }
 

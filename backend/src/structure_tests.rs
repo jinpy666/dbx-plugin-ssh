@@ -31,7 +31,10 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：只读连接 Quick Sudo 的 allow_read_only_sudo 字段（MCP 构造字面量补 false）。
     ("mcp.rs", 9135),
     // +363：只读连接 Quick Sudo 逐条确认——审批态机/拒绝抑制/事件/单测。
-    ("exec.rs", 5208),
+    // +23：W02 取消收尾升级——已启动 exec 的 abort 与预启动取消臂统一先逐级
+    // SSH signal（HUP→TERM→KILL）再关闭（预启动臂兜「exec 请求已发出未回执」
+    // 的启动竞态；PTY 会话 sshd 关闭时已对进程组发信号，保持 EOF+CLOSE）。
+    ("exec.rs", 5231),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -59,7 +62,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：#365 filesystem/list 续页入口（续页先于会话解析，按 connectionId 分页不跨会话）。
     ("main.rs", 3527),
     ("local_terminal.rs", 2826),
-    ("task_provider.rs", 2709),
+    // +16：W02 任务脚本取消/超时——非 PTY 已启动脚本先逐级 SSH signal 再
+    // 关闭（exec_cancel::signal_and_close），PTY 保持 EOF+CLOSE。
+    ("task_provider.rs", 2725),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
     ("sftp_ext.rs", 1890),
@@ -67,7 +72,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("preferences.rs", 1651),
     ("sftp_raw.rs", 1648),
     ("serial_session.rs", 1574),
-    ("monitor.rs", 1516),
+    // +8：W02 monitor 停流/watchdog 重开——先逐级 SSH signal 再关闭远端
+    // `while` 循环（非 PTY 关闭不通知远端，否则每次重开漏一个通道槽）。
+    ("monitor.rs", 1524),
     ("mcp_safety.rs", 1509),
     ("vnc_session.rs", 1508),
     ("metrics.rs", 1476),
