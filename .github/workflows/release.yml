@@ -3,17 +3,27 @@ name: Release DBX SSH plugin
 on:
   release:
     types: [published]
+  # Manual trigger: rebuild / back-fill the five platform assets for an
+  # existing release tag without creating a new Release.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild (e.g. ssh-v0.7.22-beta.3)
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 # Same tag cannot run twice concurrently; different tags are independent.
 concurrency:
-  group: release-ssh-${{ github.event.release.tag_name }}
+  group: release-ssh-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 env:
   PLUGIN_CLI_VERSION: "0.1.3"
+  # 固定以保证构建可追溯；升级时改这一处并在 PR 里说明。
+  RUST_VERSION: "1.98.1"
   # aws-lc-sys falls back to its bundled prebuilt NASM objects when the
   # assembler is missing on the MSVC toolchain; harmless on every other OS.
   AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -32,15 +42,18 @@ env:
 
 jobs:
   validate:
-    if: startsWith(github.event.release.tag_name, 'ssh-v')
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'ssh-v')
     name: Validate SSH release identity
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Manual dispatch builds the release tag, not the default branch.
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
       - name: Validate manifest and release tag
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           python3 scripts/validate_repo.py
           # Vendored RDP 认证链发布硬门：六个 crate 的双哈希登记 + 树哈希
@@ -59,13 +72,15 @@ jobs:
   # Build the target-independent UI once; every platform job below unpacks it
   # as ui/ and packages it as-is instead of rebuilding the frontend 5x.
   frontend:
-    if: startsWith(github.event.release.tag_name, 'ssh-v')
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'ssh-v')
     name: Build release frontend
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
       - uses: pnpm/action-setup@v6
         with:
           version: 11.24.0
@@ -85,7 +100,7 @@ jobs:
           retention-days: 1
 
   build:
-    if: startsWith(github.event.release.tag_name, 'ssh-v')
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'ssh-v')
     name: Build ${{ matrix.target }}
     needs: [validate, frontend]
     timeout-minutes: 45
@@ -119,6 +134,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
       - name: Install native dependencies
         if: matrix.os == 'linux'
         # musl-tools 提供 musl-gcc：aws-lc-sys（russh 依赖）在 musl target 下
@@ -131,6 +148,7 @@ jobs:
           node-version-file: .nvmrc
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.rust_target }}
       - uses: mozilla-actions/sccache-action@v0.0.11
       - uses: actions/cache@v6
@@ -220,13 +238,15 @@ jobs:
             dist/*.artifact.json
 
   publish:
-    if: startsWith(github.event.release.tag_name, 'ssh-v')
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'ssh-v')
     name: Publish plugin release assets
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
       - uses: actions/download-artifact@v8
         with:
           pattern: dbx-plugin-*
@@ -234,7 +254,7 @@ jobs:
           merge-multiple: true
       - name: Validate candidates and merge metadata
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           python3 scripts/check_candidates.py dist \
             --expect linux-x64,linux-arm64,darwin-arm64,darwin-x64,windows-x64 \
@@ -242,7 +262,7 @@ jobs:
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           mapfile -d '' packages < <(find dist -type f -name '*.dbxp' -print0)
           if [ "${#packages[@]}" -eq 0 ]; then
