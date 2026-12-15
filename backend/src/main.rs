@@ -5,6 +5,7 @@ mod app_bridge;
 mod audit_log;
 mod completion;
 mod connection_import;
+mod delete_plan;
 mod docker;
 mod exec;
 mod file_watch;
@@ -63,6 +64,7 @@ mod sudo_allowlist;
 mod sudo_download;
 mod sudo_fs;
 mod sudo_profiles;
+mod sudo_remove_many;
 mod task_provider;
 mod telnet_session;
 mod transfer_compress;
@@ -1823,6 +1825,7 @@ impl Plugin {
                     .block_on(sudo_fs::remove_all(&self.ssh, session_id, path))?;
                 Ok(json!({ "success": true }))
             }
+            "sudo/removeMany" => sudo_remove_many::run(&self.ssh, &self.runtime, &params),
             "sudo/chmod" => {
                 let session_id = required_string(&params, "sessionId")?;
                 let path = required_string(&params, "path")?;
@@ -1966,6 +1969,7 @@ impl Plugin {
                     .block_on(self.ssh.sftp_delete(session_id, path, recursive, encoding))?;
                 Ok(json!({ "success": true }))
             }
+            "sftp/deleteMany" => ssh::delete_many_rpc(&self.ssh, &self.runtime, &params),
             "sftp/upload/start" => {
                 let session_id = required_string(&params, "sessionId")?.to_string();
                 let remote_path = required_string(&params, "remotePath")?.to_string();

@@ -576,3 +576,44 @@ describe("mockDbxHost fixture", () => {
     expect(snap.samples["conn-x"]).toEqual({ state: "unsupported", live: null, history: [], details: null });
   });
 });
+
+describe("mockDbxHost batch delete", () => {
+  it("sftp/deleteMany removes nodes per-path and reports missing ones as failed", async () => {
+    const plugin = await loadMock("");
+    await plugin.invoke("sftp/createDirectory", { sessionId: "s", path: "/home/demo/batch-dir" });
+    await plugin.invoke("sftp/touch", { sessionId: "s", path: "/home/demo/batch-dir/nested.txt" });
+    await plugin.invoke("sftp/touch", { sessionId: "s", path: "/home/demo/batch-file.txt" });
+
+    const result = await plugin.invoke("sftp/deleteMany", {
+      sessionId: "s",
+      items: [
+        { path: "/home/demo/batch-dir", recursive: true },
+        { path: "/home/demo/batch-file.txt" },
+        { path: "/home/demo/missing.txt" },
+      ],
+    }) as { deleted: string[]; failed: Array<{ path: string; error: string }> };
+
+    // 逐项归因：存在的进 deleted（含祖先折叠后的目录），缺失的进 failed。
+    expect(result.deleted).toEqual(["/home/demo/batch-dir", "/home/demo/batch-file.txt"]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].path).toBe("/home/demo/missing.txt");
+    expect(result.failed[0].error).toContain("no such");
+    // 祖先删除后，后代节点已随子树消失（mock 树同步摘除）。
+    const nested = (await plugin.invoke("sftp/exists", { sessionId: "s", path: "/home/demo/batch-dir/nested.txt" })) as { exists: boolean };
+    expect(nested.exists).toBe(false);
+  });
+
+  it("sudo/removeMany shares the same {deleted, failed} contract", async () => {
+    const plugin = await loadMock("");
+    await plugin.invoke("sftp/touch", { sessionId: "s", path: "/home/demo/sudo-many.txt" });
+
+    const result = await plugin.invoke("sudo/removeMany", {
+      sessionId: "s",
+      paths: ["/home/demo/sudo-many.txt", "/home/demo/gone.txt"],
+    }) as { deleted: string[]; failed: Array<{ path: string; error: string }> };
+
+    expect(result.deleted).toEqual(["/home/demo/sudo-many.txt"]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].path).toBe("/home/demo/gone.txt");
+  });
+});

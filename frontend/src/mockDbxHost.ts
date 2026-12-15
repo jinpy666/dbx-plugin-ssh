@@ -560,6 +560,13 @@ function mockParentAndName(path: string): { parent: MockNode | null; name: strin
   return { parent: findMockNode(parentPath), name: normalized.slice(index + 1) };
 }
 
+/** 段边界判定：path 就是 base 或位于其下（/a 覆盖 /a/b，不覆盖 /ab）。 */
+function isMockPathAtOrUnder(path: string, base: string): boolean {
+  if (path === base) return true;
+  if (base === "/") return path.startsWith("/");
+  return path.length > base.length && path.startsWith(base) && path[base.length] === "/";
+}
+
 function mockEntryOf(node: MockNode, parentPath: string) {
   return {
     name: node.name,
@@ -1227,6 +1234,30 @@ const invoke: DbxPluginApi["invoke"] = async <T = unknown>(method: string, param
     if (!parent || index < 0) throw new Error(`sftp: no such file: ${name}`);
     parent.children!.splice(index, 1);
     result = { success: true };
+  }
+  // +23：批量删除单 RPC（sftp/deleteMany / sudo/removeMany，apolloqi123/dbx-plugin-remotex MIT）——
+  // 逐路径摘除：建模逐项车道（缺失/异常进 failed；真实 UTF-8 快车道 rm -f 吸收缺项），
+  // 与后端 { deleted, failed } 契约同形（单项失败不中断其余项）；祖先先删时后代视为已删。
+  else if (method === "sftp/deleteMany" || method === "sudo/removeMany") {
+    const input = (params || {}) as Record<string, unknown>;
+    const requested = method === "sudo/removeMany"
+      ? (Array.isArray(input.paths) ? (input.paths as unknown[]).map(String) : [])
+      : (Array.isArray(input.items) ? (input.items as Array<Record<string, unknown>>).map((item) => String(item?.path || "")) : []);
+    const collapsed = requested.filter((path, index) => !requested.some(
+      (other, otherIndex) => otherIndex < index && isMockPathAtOrUnder(path, other),
+    ));
+    const deleted: string[] = [];
+    const failed: Array<{ path: string; error: string }> = [];
+    for (const path of collapsed) {
+      const { parent, name } = mockParentAndName(path);
+      const index = parent?.children?.findIndex((child) => child.name === name) ?? -1;
+      if (!parent || index < 0) failed.push({ path, error: `sftp: no such file: ${name}` });
+      else {
+        parent.children!.splice(index, 1);
+        deleted.push(path);
+      }
+    }
+    result = { deleted, failed };
   }
   else if (method === "sftp/rename") {
     const input = params as Record<string, unknown>;
