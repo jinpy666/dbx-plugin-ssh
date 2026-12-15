@@ -660,6 +660,33 @@ ls -laH [--time-style=+%s] -- '<dir>' && { [timeout 10] sh -c '<常量探测脚�
 
 服务器内剪切 / 移动。参数与返回结构同 `sftp/copy`；远端 `mv -f --`（`overwrite: false` 时先探测目标，存在则按项报错），移动完成后源路径不复存在。sudo 模式不做。远端 `cp` / `mv` 的执行预算为 300 秒。
 
+### sftp/deleteMany
+
+多选批量删除（单 RPC）：N 项删除从约 2N+ 次往返降到 1 次 exec + 0 次重列（前端按 `deleted` 本地对账）。
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `items` | array | 是 | 删除清单，每项 `{ path: string（wire 路径）, recursive?: bool（缺省 false） }` |
+
+规划顺序：路径先归一（`//`、`/./` 收敛，空串/NUL 报错），再**整单拒绝**根路径（任一项归一后为 `/` 即整批报错，与 `sudo/removeAll` 拒绝 `/` 一致）；完全去重（同路径 `recursive` 取 OR）；同时选中祖先与后代时折叠为祖先（按段逐级上溯判定——`/a` 与 `/a/b` 只删 `/a`，`/a-b` 不被误折叠）。
+
+返回 `{ deleted: string[], failed: [{ path, error }] }`（camelCase，逐项归因；单项失败不影响其余项）：
+
+- **远端执行**：按 recursive 标志分两条车道（各按 128 项一片，每片一次 exec）——`recursive: true` 拼成 `rm -rf -- 'p1' 'p2' ...`；`recursive: false` 拼成 `rm -f -- ...`（`rm -f` 对目录非零退出 → 该片进逐项回退，非空目录按 `sftp/delete` 语义进 `failed`，绝不连带递归删除）。每个路径经 shell 单引号转义、`--` 永远在路径之前，不做通配/变量展开。`rm -f`/`rm -rf` 的 `-f` 对已不存在的路径仍退出 0：默认 UTF-8 快车道上缺失项直接静默并入 `deleted`（「已不存在视为已删」，不误报失败）。
+- **回退**：某片 exec 建立失败（无 shell / 只读通道被拒）或非零退出时逐项回退——先探测路径是否还在（批命令可能已部分删除，**已不存在视为已删**，不误报失败），仍在才走纯 SFTP 删除（判型/symlink/递归语义与 `sftp/delete` 完全一致）。
+- **latin-1 连接**：全程走裸包客户端逐项删除（字节保真），不进 shell 快车道（exec 命令串是 UTF-8 String）；裸包客户端建立失败回退高层路径逐项删除。
+- 只读连接直接拒绝（写门禁）。错误：根路径整单拒绝；`items` 缺失/形状不对；只读连接。
+
+### sudo/removeMany
+
+sudo 批量递归删除（单 RPC，Quick Sudo 认证只发生一次）。与 `sftp/deleteMany` 共用同一规划器（归一/拒绝根/去重/祖先折叠/128 分片）。
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `paths` | string[] | 是 | 待递归删除的路径列表（全部按 `rm -rf` 处理，与 `sudo/removeAll` 同语义） |
+
+返回 `{ deleted: string[], failed: [{ path, error }] }`（逐项归因，单项失败不影响其余项）。每片一次 `rm -rf -- 'p1' 'p2' ...`（300 秒预算）；某片失败时逐项回退 `sudo/removeAll` 归因（`rm -rf` 的 `-f` 对已不存在的路径仍成功，无需存在性预检）。错误：根路径整单拒绝；`paths` 缺失/形状不对；只读连接；sudo 不可用。
+
 ## 服务器指标
 
 `ssh/metrics` 以单条 POSIX 只读命令采集：`/proc` 读取器、两次 `/proc/stat` 采样算 CPU 利用率，并按核心序号返回可选 `cpu.corePercents` 数组（Linux；无逐核数据时字段缺省）、`df -kP` 采集挂载、`df -iP` 采集 inode 使用率，另附网络与进程扩展——Linux 的 CPU 与网络计数共用同一段 1s 采样窗口（网络读 `/proc/net/dev`，macOS/BSD 回退 `netstat -ibn`），差分出每接口速率；`ps` 分别按 CPU 与内存排序取前 8 进程。GPU/NPU 只读探测与基础统计并行执行；GPU 段先探测 `nvidia-smi`，再按 `command -v` 依次探测国产加速卡 CLI（`mthreads-gmi`、`hy-smi`、`cnmon`、`mx-smi`、`ixsmi`、`brsmi`、`efsmi`，单工具 2s 限时并带 `timeout -k 1` 兜底，表格/CSV/KV/JSON/XML 多版式解析），对未被 CLI 覆盖的厂商回退 Linux DRM sysfs（按 PCI vendor `0x1ed5`/`0x1d94`/`0xcabc`/`0x9999`/`0x1e3e`/`0x1e36`/`0x0731`/`0x6766` 识别厂商，`lspci` 补型号）；脚本内置 6s 软截止以保留已采集的 GPU 段（外层 exec 硬顶 10s、NPU 3s），失败按不可用降级，不会拖垮基础指标。`gpu.gpus[]` 每项新增 `vendor` 字段（`nvidia` / `mthreads` / `hygon` / `cambricon` / `metax` / `iluvatar` / `biren` / `enflame` / `jingjia` / `glenfly`），旧 sidecar 缺省。`gpu.gpus[]` 每项另带 `processesTracked`（布尔；`false` 表示该厂商的进程列表未采集、`processes` 恒为空，前端据此显示「未采集」而非「暂无进程」；旧 sidecar 缺省按 `true` 处理）。

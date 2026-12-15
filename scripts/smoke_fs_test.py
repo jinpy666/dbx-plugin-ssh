@@ -751,6 +751,220 @@ def main() -> None:
                     raise
             print(f"    removed {sudo_dir}")
 
+        # -- sftp/deleteMany / sudo/removeMany 批删组（W03）---------------------
+        # 契约以 PROTOCOL 为准：默认（UTF-8）快车道 `rm -f/-rf` 把已不存在的
+        # 路径静默并入 deleted（「已不存在视为已删，不误报失败」），缺失项报
+        # failed 只发生在逐项车道（latin-1 裸包——mock 按此语义建模）。根路径
+        # 整单拒绝：混入 `/` 时其余已存在项必须原样保留，一个都不删。
+        delete_many_dir = f"{home}/.dbx-fs-delete-many"
+
+        def delete_many_cleanup():
+            for path in (f"{home}/.dbx-fs-delete-a.txt",
+                         f"{home}/.dbx-fs-delete-b.txt",
+                         delete_many_dir):
+                try:
+                    req("sftp/delete", {"sessionId": session_id, "path": path,
+                                        "recursive": True})
+                except SidecarError:
+                    pass
+
+        def case_sftp_delete_many_basic():
+            delete_many_cleanup()
+            # 三个待删项互相独立（不能把文件放进待删目录里——祖先折叠会把
+            # 后代项从计划里折掉，那是 folding 用例的事）。
+            file_a = f"{home}/.dbx-fs-delete-a.txt"
+            file_b = f"{home}/.dbx-fs-delete-b.txt"
+            req("sftp/touch", {"sessionId": session_id, "path": file_a})
+            req("sftp/touch", {"sessionId": session_id, "path": file_b})
+            req("sftp/createDirectory", {"sessionId": session_id, "path": delete_many_dir})
+            req("sftp/touch", {"sessionId": session_id,
+                               "path": f"{delete_many_dir}/inner.txt"})
+            result = req("sftp/deleteMany", {
+                "sessionId": session_id,
+                "items": [
+                    {"path": file_a},
+                    {"path": file_b},
+                    {"path": delete_many_dir, "recursive": True},
+                ],
+            })
+            deleted = sorted(result.get("deleted") or [])
+            if deleted != sorted([file_a, file_b, delete_many_dir]):
+                raise AssertionError(f"deleted mismatch: {deleted}")
+            if result.get("failed"):
+                raise AssertionError(f"unexpected failures: {result['failed']}")
+            for path in (file_a, file_b, delete_many_dir,
+                         f"{delete_many_dir}/inner.txt"):
+                present = req("sftp/exists", {"sessionId": session_id, "path": path})
+                if present.get("exists") is not False:
+                    raise AssertionError(f"{path} still present after deleteMany")
+            print(f"    batch deleted {len(deleted)} item(s), all gone")
+
+        def case_sftp_delete_many_missing_absorbed():
+            delete_many_cleanup()
+            kept = f"{home}/.dbx-fs-delete-kept.txt"
+            req("sftp/touch", {"sessionId": session_id, "path": kept})
+            result = req("sftp/deleteMany", {
+                "sessionId": session_id,
+                "items": [
+                    {"path": kept},
+                    {"path": f"{home}/dbx-fs-never-existed-{uuid.uuid4().hex[:8]}"},
+                ],
+            })
+            # 快车道 `rm -f` 对缺失路径退出 0——按 PROTOCOL「已不存在视为已删」
+            # 并入 deleted，绝无 failed 误报（逐项车道才归因 failed）。
+            deleted = sorted(result.get("deleted") or [])
+            if result.get("failed"):
+                raise AssertionError(f"missing item must not fail: {result['failed']}")
+            if len(deleted) != 2:
+                raise AssertionError(f"want both items in deleted, got {deleted}")
+            present = req("sftp/exists", {"sessionId": session_id, "path": kept})
+            if present.get("exists") is not False:
+                raise AssertionError(f"{kept} still present after deleteMany")
+            print("    missing item absorbed into deleted (rm -f semantics)")
+
+        def case_sftp_delete_many_ancestor_folding():
+            delete_many_cleanup()
+            outer = delete_many_dir
+            inner = f"{outer}/inner"
+            req("sftp/createDirectory", {"sessionId": session_id, "path": outer})
+            req("sftp/createDirectory", {"sessionId": session_id, "path": inner})
+            req("sftp/touch", {"sessionId": session_id, "path": f"{inner}/leaf.txt"})
+            result = req("sftp/deleteMany", {
+                "sessionId": session_id,
+                "items": [{"path": outer, "recursive": True},
+                          {"path": inner, "recursive": True}],
+            })
+            deleted = result.get("deleted") or []
+            # 祖先折叠：后代整项从计划消失，只剩祖先行（保序）。
+            if deleted != [outer]:
+                raise AssertionError(f"want only the ancestor deleted, got {deleted}")
+            present = req("sftp/exists", {"sessionId": session_id, "path": inner})
+            if present.get("exists") is not False:
+                raise AssertionError(f"{inner} subtree still present after folding delete")
+            print(f"    ancestor folding: deleted={deleted}")
+
+        def case_sftp_delete_many_root_rejected():
+            delete_many_cleanup()
+            survivor = f"{home}/.dbx-fs-delete-survivor.txt"
+            req("sftp/touch", {"sessionId": session_id, "path": survivor})
+            try:
+                req("sftp/deleteMany", {
+                    "sessionId": session_id,
+                    "items": [{"path": survivor}, {"path": "/"}],
+                })
+            except SidecarError as error:
+                if "root" not in str(error).lower():
+                    raise AssertionError(f"unexpected root rejection: {error}")
+            else:
+                raise AssertionError("root path unexpectedly accepted by deleteMany")
+            # 整单拒绝：混入根路径时已存在项必须原样保留。
+            present = req("sftp/exists", {"sessionId": session_id, "path": survivor})
+            if present.get("exists") is not True:
+                raise AssertionError(f"{survivor} vanished despite whole-batch rejection")
+            req("sftp/delete", {"sessionId": session_id, "path": survivor})
+            print("    root rejected whole-batch, survivor untouched")
+
+        def case_sftp_delete_many_nonrecursive_dir_failed():
+            delete_many_cleanup()
+            folder = delete_many_dir
+            req("sftp/createDirectory", {"sessionId": session_id, "path": folder})
+            req("sftp/touch", {"sessionId": session_id, "path": f"{folder}/inner.txt"})
+            sibling = f"{home}/.dbx-fs-delete-sibling.txt"
+            req("sftp/touch", {"sessionId": session_id, "path": sibling})
+            result = req("sftp/deleteMany", {
+                "sessionId": session_id,
+                "items": [{"path": folder}, {"path": sibling}],
+            })
+            deleted = result.get("deleted") or []
+            failed = result.get("failed") or []
+            # rm -f 对目录非零退出 → 整片回退逐项归因：非空目录进 failed
+            # （与 sftp/delete 语义一致，绝不连带递归删除），旁支文件照删。
+            if len(failed) != 1 or failed[0].get("path") != folder:
+                raise AssertionError(f"want only the folder in failed, got {failed}")
+            if sibling not in deleted or folder in deleted:
+                raise AssertionError(f"unexpected attribution: deleted={deleted}")
+            present = req("sftp/exists", {"sessionId": session_id, "path": f"{folder}/inner.txt"})
+            if present.get("exists") is not True:
+                raise AssertionError("non-recursive delete swept the directory contents")
+            # sibling 已随 deleteMany 消失；folder 按预期保留，补递归清理保持幂等。
+            delete_many_cleanup()
+
+        def case_sftp_delete_many_read_only_rejected():
+            # 独立只读连接：写门禁必须在碰远端之前拒绝（无 shell 也能拦）。
+            read_only_connection = dict(
+                connection,
+                id="smoke-fs-readonly-conn",
+                name="smoke-fs-readonly",
+                read_only=True,
+            )
+            try:
+                client.request("connection/connect",
+                               lifecycle_params(read_only_connection))
+                opened = req("ssh/session/open", {
+                    "connectionId": "smoke-fs-readonly-conn",
+                    "workbenchId": "smoke-fs-readonly-wb",
+                    "cols": 120, "rows": 30,
+                })
+            except SidecarError as error:
+                raise SkipSignal(f"read-only connection unavailable: {error}")
+            read_only_session_id = opened.get("sessionId", "smoke-fs-readonly-wb")
+            try:
+                req("sftp/deleteMany", {
+                    "sessionId": read_only_session_id,
+                    "items": [{"path": f"{home}/never-touched-{uuid.uuid4().hex[:6]}"}],
+                })
+            except SidecarError as error:
+                if "read-only" not in str(error):
+                    raise AssertionError(f"unexpected read-only rejection: {error}")
+            else:
+                raise AssertionError("read-only connection unexpectedly allowed deleteMany")
+            try:
+                req("sudo/removeMany", {
+                    "sessionId": read_only_session_id,
+                    "paths": [f"{home}/never-touched-{uuid.uuid4().hex[:6]}"],
+                })
+            except SidecarError as error:
+                if "read-only" not in str(error):
+                    raise AssertionError(f"unexpected read-only rejection for sudo/removeMany: {error}")
+            else:
+                raise AssertionError("read-only connection unexpectedly allowed sudo/removeMany")
+            try:
+                req("ssh/session/close", {"sessionId": read_only_session_id})
+            except SidecarError:
+                pass
+            try:
+                client.request("connection/disconnect",
+                               {"connection": {"id": "smoke-fs-readonly-conn"}})
+            except SidecarError:
+                pass
+            print("    read-only connection rejected deleteMany and sudo/removeMany")
+
+        def case_sudo_remove_many():
+            sudo_many_dir = f"{home}/.sudo-remove-many"
+            try:
+                req("sudo/removeAll", {"sessionId": session_id, "path": sudo_many_dir})
+            except SidecarError:
+                pass
+            req("sudo/mkdir", {"sessionId": session_id, "path": sudo_many_dir})
+            req("sudo/touch", {"sessionId": session_id,
+                               "path": f"{sudo_many_dir}/inner.txt"})
+            sudo_missing = f"{home}/sudo-never-existed-{uuid.uuid4().hex[:8]}"
+            result = req("sudo/removeMany", {
+                "sessionId": session_id,
+                "paths": [sudo_many_dir, sudo_missing],
+            })
+            deleted = result.get("deleted") or []
+            # `rm -rf` 的 `-f` 对缺失路径仍成功（PROTOCOL：无需存在性预检）
+            # ——两条路径都应进 deleted，无 failed。
+            if sorted(deleted) != sorted([sudo_many_dir, sudo_missing]):
+                raise AssertionError(f"sudo/removeMany attribution broken: {deleted}")
+            if result.get("failed"):
+                raise AssertionError(f"unexpected sudo failures: {result['failed']}")
+            final = req("sudo/exists", {"sessionId": session_id, "path": sudo_many_dir})
+            if final.get("exists") is not False:
+                raise AssertionError(f"{sudo_many_dir} still present after removeMany")
+            print(f"    sudo/removeMany deleted {len(deleted)} path(s), dir gone")
+
         # -- quick sudo profiles group (local config store, session-less) -------
 
         profile_state: dict = {}
@@ -1600,6 +1814,26 @@ def main() -> None:
                    needs="sudo/chmod 0700 + verify mode")
         report.run("sudo/removeAll .sudo-test", "sudo/removeAll", case_sudo_remove_all,
                    needs="sudo/mkdir .sudo-test")
+
+        print("\n--- sftp/deleteMany batch group ---")
+        report.run("sftp/deleteMany basic batch", "sftp/deleteMany",
+                   case_sftp_delete_many_basic)
+        report.run("sftp/deleteMany missing absorbed into deleted", "sftp/deleteMany",
+                   case_sftp_delete_many_missing_absorbed,
+                   needs="sftp/deleteMany basic batch")
+        report.run("sftp/deleteMany ancestor folding", "sftp/deleteMany",
+                   case_sftp_delete_many_ancestor_folding,
+                   needs="sftp/deleteMany basic batch")
+        report.run("sftp/deleteMany root rejected whole-batch", "sftp/deleteMany",
+                   case_sftp_delete_many_root_rejected,
+                   needs="sftp/deleteMany basic batch")
+        report.run("sftp/deleteMany non-recursive dir failed", "sftp/deleteMany",
+                   case_sftp_delete_many_nonrecursive_dir_failed,
+                   needs="sftp/deleteMany basic batch")
+        report.run("sftp/deleteMany + sudo/removeMany read-only rejected", "sftp/deleteMany",
+                   case_sftp_delete_many_read_only_rejected)
+        report.run("sudo/removeMany batch", "sudo/removeMany", case_sudo_remove_many,
+                   needs="sudo/removeAll .sudo-test")
 
         # -- sudo PTY lane group ------------------------------------------------
         # 连接级 sudo_use_pty=true 的回归：PTY 下 sudo 的 TTY 密码读取器会冲掉

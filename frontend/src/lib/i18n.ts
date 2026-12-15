@@ -461,6 +461,8 @@ export const messages = {
       archiveDone: "Created {count} archive(s)",
       clear: "Clear selection",
       progress: "Processing {done} / {total}",
+      // +W03：批量删除部分失败的逐项提示（与 showError 合并消息拼接）。
+      deleteFailed: "{count} item(s) could not be deleted",
     },
     sftpNewFile: {
       action: "New file",
@@ -1178,6 +1180,7 @@ export const messages = {
       archiveDone: "{count} archivo(s) creados",
       clear: "Quitar selección",
       progress: "Procesando {done} / {total}",
+      deleteFailed: "No se pudieron eliminar {count} elemento(s)",
     },
     sftpNewFile: {
       action: "Nuevo archivo",
@@ -1886,6 +1889,7 @@ export const messages = {
       archiveDone: "{count} archivi creati",
       clear: "Deseleziona",
       progress: "Elaborazione {done} / {total}",
+      deleteFailed: "Impossibile eliminare {count} elemento/i",
     },
     sftpNewFile: {
       action: "Nuovo file",
@@ -2594,6 +2598,7 @@ export const messages = {
       archiveDone: "{count} 件のアーカイブを作成しました",
       clear: "選択を解除",
       progress: "処理中 {done} / {total}",
+      deleteFailed: "{count} 件を削除できませんでした",
     },
     sftpNewFile: {
       action: "新規ファイル",
@@ -3302,6 +3307,7 @@ export const messages = {
       archiveDone: "{count} arquivo(s) criado(s)",
       clear: "Limpar seleção",
       progress: "Processando {done} / {total}",
+      deleteFailed: "Não foi possível excluir {count} item(ns)",
     },
     sftpNewFile: {
       action: "Novo arquivo",
@@ -4010,6 +4016,8 @@ export const messages = {
       archiveDone: "已创建 {count} 个归档",
       clear: "取消选择",
       progress: "正在处理 {done} / {total}",
+      // +W03：批量删除部分失败的逐项提示（与 showError 合并消息拼接）。
+      deleteFailed: "{count} 项删除失败",
     },
     sftpNewFile: {
       action: "新建文件",
@@ -4727,6 +4735,7 @@ export const messages = {
       archiveDone: "已建立 {count} 個封存",
       clear: "取消選擇",
       progress: "正在處理 {done} / {total}",
+      deleteFailed: "{count} 項刪除失敗",
     },
     sftpNewFile: {
       action: "新增檔案",

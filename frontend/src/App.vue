@@ -374,6 +374,8 @@ import {
 } from "./lib/terminalHotkeys";
 import { bridgeBinaryBytes } from "../../shared/frontend/binaryEvent";
 import { findTreeNode } from "./lib/sftpDirTree";
+// +W03：批删单 RPC 本地对账（列表/选中/侧栏树按 deleted 同步摘除）。
+import { pruneDeletedEntries, pruneDeletedUris, pruneTreePaths } from "./lib/sftpDeleteReconcile";
 import { workbenchMessage } from "./lib/i18n";
 import { randomUUID } from "./lib/uuid";
 import TerminalSearchPanel from "./components/TerminalSearchPanel.vue";
@@ -7558,7 +7560,22 @@ const {
   selectedEntries, pathFromUri, joinRemote, loadDirectory,
   clearRowSelection: () => clearRowSelection(),
   archiveBusy,
+  // +W03：批删返回后本地对账（零重列），RPC 异常时 composable 回退全量刷新。
+  onDeleted: (deletedPaths) => reconcileSftpDeletion(deletedPaths),
 });
+
+// +W03：批删后的本地对账——按后端确认的 deleted 路径，从目录列表/选中集合/
+// 侧栏目录树同步摘除（零重列）。失败项不在 deleted 里，保持选中以便重试。
+function reconcileSftpDeletion(deletedPaths: string[]) {
+  const { kept, removedUris } = pruneDeletedEntries(entries.value, deletedPaths, pathFromUri);
+  entries.value = kept;
+  if (removedUris.length) {
+    selectedUris.value = pruneDeletedUris(selectedUris.value, removedUris);
+    if (selectedPath.value && removedUris.includes(selectedPath.value)) selectedPath.value = "";
+    if (lastClickedUri.value && removedUris.includes(lastClickedUri.value)) lastClickedUri.value = "";
+  }
+  pruneTreePaths(sftpTree.value, deletedPaths);
+}
 
 function openNewFileDialog() {
   if (!connected.value || !canWrite.value) return;

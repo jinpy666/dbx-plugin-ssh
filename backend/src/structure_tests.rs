@@ -60,7 +60,11 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +16：#361 分块本机落盘 local/save/{start,chunk,finish,cancel} 分派臂与注册表字段。
     // +12：#365 超大目录分页缓存 sftp_list_pages 接入 sftp/list、sudo/listDir 与 filesystem/list。
     // +1：#365 filesystem/list 续页入口（续页先于会话解析，按 connectionId 分页不跨会话）。
-    ("main.rs", 3527),
+    // +4：W03 批量删除——mod delete_plan / mod sudo_remove_many 声明与
+    //     sftp/deleteMany、sudo/removeMany 两条单行分派臂（处理逻辑在新文件
+    //     backend/src/delete_plan.rs、backend/src/sudo_remove_many.rs、
+    //     backend/src/ssh/sftp_delete_many.rs）。
+    ("main.rs", 3531),
     ("local_terminal.rs", 2826),
     // +16：W02 任务脚本取消/超时——非 PTY 已启动脚本先逐级 SSH signal 再
     // 关闭（exec_cancel::signal_and_close），PTY 保持 EOF+CLOSE。
