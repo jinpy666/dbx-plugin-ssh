@@ -511,7 +511,9 @@ where
 }
 
 async fn detect_remote_shell_inner(handle: &Handle<SshClient>) -> RemoteShell {
-    let Ok(mut channel) = handle.channel_open_session().await else {
+    let Ok((mut channel, _ledger)) =
+        channel_ledger::open_session_guarded(handle, "shell-probe").await
+    else {
         return RemoteShell::Other;
     };
     if channel.exec(true, "printf '%s' \"$SHELL\"").await.is_err() {

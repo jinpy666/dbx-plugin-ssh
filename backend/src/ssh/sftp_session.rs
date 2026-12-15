@@ -52,6 +52,10 @@ impl SshRuntime {
             return;
         };
         session.sftp.lock().await.take();
+        // Dropping the guard logs CLOSE for the dead primary SFTP channel.
+        if let Ok(mut guard) = session.sftp_ledger.lock() {
+            guard.take();
+        };
     }
 
     /// SFTP 会话建立。老旧服务器兼容模式（M14-B，偏好 `sftp_compat_mode`）
@@ -64,9 +68,7 @@ impl SshRuntime {
         if let Some(sftp) = current.as_ref() {
             return Ok(sftp.clone());
         }
-        let channel = session
-            .handle
-            .channel_open_session()
+        let (channel, ledger_guard) = channel_ledger::open_session_guarded(&session.handle, "sftp")
             .await
             .map_err(|error| format!("Failed to open SFTP channel: {error}"))?;
         channel
@@ -82,6 +84,9 @@ impl SshRuntime {
             compat,
         ));
         *current = Some(sftp.clone());
+        if let Ok(mut slot) = session.sftp_ledger.lock() {
+            *slot = Some(ledger_guard);
+        }
         Ok(sftp.clone())
     }
 

@@ -671,10 +671,10 @@ async fn run_streaming(
     mut on_log: impl FnMut(LogStream, String),
     mut on_tick: Option<&mut (dyn FnMut() + Send)>,
 ) -> Result<RunEnd, String> {
-    let mut channel = tokio::select! {
+    let (mut channel, _ledger) = tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => return Ok(RunEnd::Cancelled),
-        opened = handle.channel_open_session() =>
+        opened = crate::ssh::channel_ledger::open_session_guarded(handle, "task/stream") =>
             opened.map_err(|error| format!("Failed to open exec channel: {error}"))?,
     };
     if pty {
@@ -951,8 +951,7 @@ async fn ssh_upload_script(handle: &Handle<SshClient>, bytes: &[u8]) -> Result<S
                 ))
             }
         })?;
-    let channel = handle
-        .channel_open_session()
+    let (channel, _ledger) = crate::ssh::channel_ledger::open_session_guarded(handle, "task/sftp")
         .await
         .map_err(|error| format!("Failed to open SFTP channel: {error}"))?;
     channel

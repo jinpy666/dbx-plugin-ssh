@@ -91,7 +91,13 @@ pub(super) async fn open_terminal_channel_with_probe(
     clock: &Arc<PhaseClock>,
     reused_transport: bool,
 ) -> (
-    Result<russh::Channel<client::Msg>, String>,
+    Result<
+        (
+            russh::Channel<client::Msg>,
+            channel_ledger::ChannelOpenGuard,
+        ),
+        String,
+    >,
     Option<ShellProbe>,
 ) {
     let serial = std::env::var_os(SERIAL_PROBE_ENV).is_some();
@@ -117,15 +123,21 @@ pub(super) async fn open_terminal_channel_ordered(
     clock: &Arc<PhaseClock>,
     serial: bool,
 ) -> (
-    Result<russh::Channel<client::Msg>, russh::Error>,
+    Result<
+        (
+            russh::Channel<client::Msg>,
+            channel_ledger::ChannelOpenGuard,
+        ),
+        russh::Error,
+    >,
     Option<ShellProbe>,
 ) {
     if serial {
-        let opened = handle.channel_open_session().await;
+        let opened = channel_ledger::open_session_guarded(handle, "ssh/pty").await;
         let probe = probe.then(|| ShellProbe::spawn(Arc::clone(handle), Arc::clone(clock)));
         return (opened, probe);
     }
-    let mut open = Box::pin(handle.channel_open_session());
+    let mut open = Box::pin(channel_ledger::open_session_guarded(handle, "ssh/pty"));
     let first = std::future::poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx))).await;
     let probe = probe.then(|| ShellProbe::spawn(Arc::clone(handle), Arc::clone(clock)));
     let opened = match first {

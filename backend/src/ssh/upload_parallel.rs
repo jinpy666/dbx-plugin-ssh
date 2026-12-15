@@ -20,19 +20,20 @@ impl SshRuntime {
     /// pipeline — is what bounds a single channel's upload throughput at
     /// `window / RTT`. A channel that cannot be opened (`MaxSessions`, legacy
     /// servers) just means fewer lanes.
-    async fn open_extra_sftp_on(session: &SessionEntry) -> Result<SftpSession, String> {
-        let channel = session
-            .handle
-            .channel_open_session()
+    async fn open_extra_sftp_on(
+        session: &SessionEntry,
+    ) -> Result<(SftpSession, channel_ledger::ChannelOpenGuard), String> {
+        let (channel, ledger) = channel_ledger::open_session_guarded(&session.handle, "sftp/lane")
             .await
             .map_err(|error| format!("Failed to open SFTP channel: {error}"))?;
         channel
             .request_subsystem(true, "sftp")
             .await
             .map_err(|error| format!("Failed to start SFTP: {error}"))?;
-        SftpSession::new_with_config(channel.into_stream(), sftp_client_config(false))
+        let sftp = SftpSession::new_with_config(channel.into_stream(), sftp_client_config(false))
             .await
-            .map_err(sftp_error)
+            .map_err(sftp_error)?;
+        Ok((sftp, ledger))
     }
 
     /// Pushes the complete local spool to `push_target`. Large files fan out
@@ -96,7 +97,11 @@ impl SshRuntime {
                 None,
             ),
         };
-        let mut lanes = vec![(primary, None)];
+        let mut lanes: Vec<(
+            russh_sftp::client::fs::File,
+            Option<super::leases::LanePermit>,
+            Option<channel_ledger::ChannelOpenGuard>,
+        )> = vec![(primary, None, None)];
         if !compat && expected_size >= PARALLEL_MIN_SIZE {
             let wanted = UPLOAD_LANES.min(expected_size.div_ceil(PARALLEL_SEGMENT) as usize);
             // Opened concurrently: each open is several RTTs (channel open,
@@ -114,14 +119,14 @@ impl SshRuntime {
                         // the server's session allowance (see `lane_capacity`);
                         // none to spare just means one lane fewer.
                         let permit = session.transport_lease.try_take_lane();
-                        let extra = Self::open_extra_sftp_on(&session).await?;
+                        let (extra, ledger) = Self::open_extra_sftp_on(&session).await?;
                         // The primary `create` already made the file, so extra
                         // lanes open it write-only: no truncate, no create race.
                         let file = extra
                             .open_with_flags(target, OpenFlags::WRITE)
                             .await
                             .map_err(sftp_error)?;
-                        Ok::<_, String>((file, permit))
+                        Ok::<_, String>((file, permit, Some(ledger)))
                     })
                 })
                 .collect();
@@ -158,7 +163,7 @@ impl SshRuntime {
             .and_then(|attributes| attributes.as_ref())
             .and_then(preserved_target_permissions);
         let permissions_applied = sole && sole_permissions.is_some();
-        for (target, permit) in lanes {
+        for (target, permit, ledger) in lanes {
             let finish = sole.then(|| SoleFinish {
                 expected_size,
                 permissions: sole_permissions.clone(),
@@ -167,6 +172,7 @@ impl SshRuntime {
                 target,
                 // Held until the lane ends: the channel stays open that long.
                 permit,
+                ledger,
                 local_path.to_path_buf(),
                 expected_size,
                 next_segment.clone(),
@@ -307,6 +313,7 @@ async fn finish_sole_lane(
 async fn push_lane(
     mut target: russh_sftp::client::fs::File,
     permit: Option<super::leases::LanePermit>,
+    ledger: Option<channel_ledger::ChannelOpenGuard>,
     local_path: PathBuf,
     expected_size: u64,
     next_segment: Arc<AtomicU64>,
@@ -324,6 +331,7 @@ async fn push_lane(
 ) -> Result<(), String> {
     // Dropped when the lane returns, which is when its channel closes.
     let _permit = permit;
+    let _ledger = ledger;
     let mut received = tail.as_ref().map(|tail| tail.received.clone());
     let result: Result<(), String> = async {
         let mut source = tokio::fs::File::open(&local_path)

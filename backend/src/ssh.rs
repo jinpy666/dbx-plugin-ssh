@@ -68,6 +68,7 @@ mod approval;
 mod auth;
 mod auth_dial;
 mod auth_key;
+pub(crate) mod channel_ledger;
 mod download_autonomous;
 mod download_chunk;
 mod download_complete;
@@ -294,6 +295,8 @@ impl SshRuntime {
 mod auth_order_tests;
 #[cfg(test)]
 mod channel_error_tests;
+#[cfg(test)]
+mod channel_ledger_tests;
 #[cfg(test)]
 mod connect_perf_tests;
 #[cfg(test)]

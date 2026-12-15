@@ -43,6 +43,8 @@ pub(super) struct SessionEntry {
     pub(super) terminal_tx: mpsc::Sender<TerminalCommand>,
     pub(super) replay: Arc<AsyncMutex<ReplayBuffer>>,
     pub(super) sftp: AsyncMutex<Option<Arc<SharedSftp>>>,
+    /// Primary SFTP channel's ledger guard: dropping it logs CLOSE.
+    pub(super) sftp_ledger: Mutex<Option<channel_ledger::ChannelOpenGuard>>,
     /// Output recorder installed while an agent command runs in this
     /// session's PTY (`exec_in_terminal`); `None` outside such a run. Fed
     /// by the read loop at the same point as the auto-sudo observer.

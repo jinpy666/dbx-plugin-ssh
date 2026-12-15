@@ -289,7 +289,12 @@ async fn run_remote(
     } = job;
     let reason;
     let mut exit_code = None;
-    let mut channel = match handle.channel_open_session().await {
+    let (mut channel, _ledger) = match crate::ssh::channel_ledger::open_session_guarded(
+        &handle,
+        "docker/terminal",
+    )
+    .await
+    {
         Ok(channel) => channel,
         Err(error) => {
             runner.finish("error", None);
