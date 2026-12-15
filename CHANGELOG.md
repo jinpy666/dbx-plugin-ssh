@@ -4,6 +4,17 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.22-beta.3] — 2026-12-15
+
+预发布：修复大文件 SFTP 下载在「智能压缩」下长时间停在 0 B、随后失败且没有文件落盘的问题。
+
+Pre-release: fixes large SFTP downloads that stalled at 0 B under smart compression and then failed without writing a file.
+
+### 修复
+
+- **大文件 SFTP 下载卡在 0 B 后失败（#366）**：默认「智能压缩」下，超过 64 MiB 的 `.tar` 等文件会先在远端整文件 gzip，备份包这类压不动的文件要在零字节状态下等几分钟；随后回退普通传输时，任务因没有本机写入目标而丢字节——进度冲到 100% 后报 `Failed to move the download into '…'`，落盘目录里没有文件。现在下载前先让远端对文件头做一次 64 MiB 取样：头部压不动、或按实测速度整文件压不完的，直接按普通模式启动，首片即有进度；压缩准备中途回退时，本机落盘任务会补建写入目标并正常完成；传输面板重开时，远端压缩中的任务显示为「缓冲中」而不是「传输中 0 B」
+  **Large SFTP downloads stalling at 0 B and then failing (#366).** With the default smart-compression setting, files over 64 MiB such as `.tar` archives were gzipped in full on the remote first, so barely compressible backups spent minutes at zero bytes; the fallback to a plain transfer then discarded the bytes because the task had no local sink, ending at 100 % with `Failed to move the download into '…'` and no file on disk. Downloads now take a 64 MiB head sample on the remote first: files whose head does not compress, or whose full gzip would not finish in time at the measured speed, start on the plain pipeline with progress from the first chunk; if the compressed path falls back mid-way, local-save downloads rebuild their sink and complete normally; and a reopened transfer panel shows a remotely compressing task as buffering instead of “transferring 0 B”.
+
 ## [0.7.22-beta.2] — 2026-12-15
 
 预发布：SFTP 万级大目录列举从永久「加载中」降到亚秒级并修复终端单个 `*` 通配符不回显；GPU 监控新增国产加速卡探测；修复 sz 大文件栈溢出与上传缓冲阶段进度跑两遍。
