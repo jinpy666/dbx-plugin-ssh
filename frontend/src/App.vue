@@ -917,7 +917,7 @@ const {
   t: (key, values) => t(key, values),
   showError,
   session, currentPath, panelSurface,
-  resolveUploadDuplicateName: (name, targetDir) => resolveUploadDuplicateName(name, targetDir),
+  resolveUploadDuplicateName: (name, targetDir, askOptions) => resolveUploadDuplicateName(name, targetDir, askOptions),
   joinRemote, writeU64, syncPrefs,
   refreshTransferHistory: () => refreshTransferHistory(),
   refreshResumableUploads: () => refreshResumableUploads(),

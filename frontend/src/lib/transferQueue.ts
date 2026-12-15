@@ -7,6 +7,11 @@ export interface TransferTask {
   sessionId?: string;
   direction: "upload" | "download";
   fileName: string;
+  // 用户可见名（文件夹整包上传的隐藏归档名的替代，W06）：进度/终态事件带
+  // fileName 时不得覆盖；面板展示仍走 fileName（写入时已取 displayName）。
+  displayName?: string;
+  /** 展示为文件夹而非归档文件（文件夹整包上传的临时 tar 任务卡）。 */
+  displayFolder?: boolean;
   size: number;
   transferred: number;
   status: "queued" | "running" | "completed" | "cancelled" | "failed";
@@ -204,8 +209,15 @@ export function nextRunnable<T extends TransferQueueItem>(queue: readonly T[], r
 /**
  * 按调度策略批量执行传输：并发上限内逐个取 queued 项置 running 并交给
  * runner；runner 抛错视为该项取消（状态 cancelled、槽位释放）并向外传播，
- * 失败后不再派发新项（在途项自然跑完）。用户取消（transfer-cancelled 码，
- * 评审 H-3）只终止当前项，不置 failed、不外抛——剩余项继续派发。
+ * 失败后不再派发新项（在途项自然跑完）。
+ *
+ * W06 两类失败条件的区别（调用方按 uploadBatchFaults.isFatalUploadCause 分类）：
+ * - 致命（会话丢失/断连、鉴权失败）：调用方放行错误 → runner 抛错 → 本函数
+ *   停止派发剩余项，整批结束（错误经 Promise.all 上抛一次）。
+ * - 普通单项失败：调用方在 run 内 catch 并计数（不抛），本函数照常派发后续项
+ *   ——单个文件/文件夹失败不中止整批。
+ * 用户取消（transfer-cancelled 码，评审 H-3）只终止当前项，不置 failed、
+ * 不外抛——剩余项继续派发（与 RX 行为一致）。
  */
 export async function runTransfers<T>(items: readonly T[], limit: number, options: RunTransfersOptions<T>): Promise<void> {
   const directionOf = options.direction ?? (() => "upload" as TransferDirection);
@@ -276,7 +288,11 @@ export async function runTransfers<T>(items: readonly T[], limit: number, option
   };
 
   const workerCount = Math.max(1, Math.min(clampTransferConcurrency(limit), tracked.length));
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  // 失败（致命）时停止派发新项，但仍等待在途 worker 结算完毕再把错误上抛：
+  // 否则在途任务会在调用方收尾清空进度之后继续回写状态（W06 评审 r1 #5）。
+  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+  const rejected = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+  if (rejected) throw rejected.reason;
 }
 
 /** 终态事件自带的收尾明细并入任务行。自主下载的 finish 在 sidecar 里完成，

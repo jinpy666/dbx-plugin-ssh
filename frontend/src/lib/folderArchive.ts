@@ -1,3 +1,4 @@
+// 部分判定参考 apolloqi123/dbx-plugin-remotex（MIT）features/sftp/lib/transfer/folderArchive.ts
 /** 文件夹整包上传车道（folderArchive）：把拖拽/选择器展开的文件清单流式打成
  * 单个 POSIX ustar tar（纯实现，无新运行时依赖），交给既有上传管线——网络腿
  * gzip（M33，sidecar 对 spool 压缩后再推）与 sudo 车道（UploadSudo）都由
@@ -17,9 +18,12 @@ export interface FolderArchiveEntry {
   mtimeSecs?: number;
 }
 
-/** 文件数达到该阈值即自动整包：逐文件上传在 sudo 车道每文件一次 sudo 编排，
- * 大目录下耗时与失败面都线性放大；整包后是 1 次上传 + 1 条远端 tar。 */
-export const FOLDER_ARCHIVE_THRESHOLD = 200;
+/** 文件夹一律整包（W06，按顶层文件夹分卡）：小目录同样受益于「1 次上传 +
+ * 1 条远端解包命令」，每个顶层文件夹一条任务；0 个文件没有可打包内容。
+ * latin-1 连接与整包超过传输上限仍回退逐文件（见 useFolderUpload 的车道判定）。 */
+export function shouldFolderArchive(fileCount: number): boolean {
+  return fileCount > 0;
+}
 
 /** 与 sidecar `MAX_TRANSFER_SIZE` 对齐：整包超过则回退逐文件上传。 */
 const ARCHIVE_SIZE_LIMIT = 16 * 1024 * 1024 * 1024;
@@ -30,10 +34,6 @@ const BLOCK = 512;
 const OCTAL_SIZE_MAX = 8 * 1024 * 1024 * 1024;
 /** 内容分片读取的块大小：流式生成，内存只驻留常数个分片。 */
 const CONTENT_PIECE = 1024 * 1024;
-
-export function shouldFolderArchive(fileCount: number): boolean {
-  return fileCount >= FOLDER_ARCHIVE_THRESHOLD;
-}
 
 /** 归档名取首个条目的顶层目录名；多根拖拽（同批丢多个文件夹）按原布局
  * 打包，解包后与逐文件车道落点一致。 */

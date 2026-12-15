@@ -132,8 +132,10 @@ export function groupDirectoriesByDepth(directories: readonly string[], maxPerBa
   return batches;
 }
 
-/** 相对路径 → 合法段序列；空段与 `.` 跳过，`..` 回弹上一段（栈空则忽略）。 */
-function normalizeRelativeSegments(relativePath: string): string[] {
+/** 相对路径 → 合法段序列；空段与 `.` 跳过，`..` 回弹上一段（栈空则忽略）。
+ * 供 folderUploadGroups / rewriteRootPath 共用，确保根提取、分组与组包
+ * 计划使用同一套归一语义（W06 评审 r1）。 */
+export function normalizeRelativeSegments(relativePath: string): string[] {
   const raw = String(relativePath || "").trim();
   if (!raw) return [];
   // webkitdirectory 在 Windows 上给反斜杠分隔的相对路径；统一归一。
