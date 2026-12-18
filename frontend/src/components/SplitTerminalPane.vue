@@ -6,8 +6,8 @@
  * 本组件只负责 DOM 容器、尺寸观察（ResizeObserver → ssh/terminal/resize）
  * 与窗格壳（标题/状态徽标/关闭）。
  */
-import { onBeforeUnmount, onMounted, ref } from "vue";
-import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ChevronLeft, ChevronRight, MousePointerClick, X } from "@lucide/vue";
 import type { SplitPaneRecord, UseSplitPanes } from "../composables/useSplitPanes";
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const props = defineProps<{
   grid?: boolean;
 }>();
 
-const emit = defineEmits<{ (event: "move", delta: -1 | 1): void }>();
+const emit = defineEmits<{ (event: "move", delta: -1 | 1): void; (event: "pick"): void }>();
 
 const host = ref<HTMLElement>();
 let resizeObserver: ResizeObserver | undefined;
@@ -54,6 +54,25 @@ onMounted(() => {
   resizeObserver.observe(host.value);
 });
 
+// 空窗格填充 / 已绑定窗格替换会话：sessionId 变化后按新会话重建 xterm 实例。
+watch(
+  () => props.pane.sessionId,
+  async (next, previous) => {
+    resizeObserver?.disconnect();
+    resizeObserver = undefined;
+    lastCols = 0;
+    lastRows = 0;
+    if (previous) props.split.unmountPane(props.pane.id);
+    if (!next) return;
+    await nextTick();
+    if (!host.value) return;
+    props.split.mountPane(props.pane.id, host.value);
+    syncSize();
+    resizeObserver = new ResizeObserver(() => syncSize());
+    resizeObserver.observe(host.value);
+  },
+);
+
 onBeforeUnmount(() => {
   resizeObserver?.disconnect();
   resizeObserver = undefined;
@@ -63,7 +82,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="split-pane" :data-state="pane.state">
-    <header class="split-pane-head">
+    <header
+      class="split-pane-head"
+      :title="t('splitPaneHeadHint')"
+      @contextmenu.prevent.stop="emit('pick')"
+    >
       <span class="split-pane-title" :title="pane.subtitle ? `${pane.title} · ${pane.subtitle}` : pane.title">
         <span class="split-pane-dot" aria-hidden="true" />{{ pane.title }}<span v-if="pane.subtitle" class="split-pane-sub mono">{{ pane.subtitle }}</span>
       </span>
@@ -92,6 +115,19 @@ onBeforeUnmount(() => {
         @click="split.closePane(pane.id)"
       ><X /></button>
     </header>
-    <div ref="host" class="split-pane-host" :class="{ 'terminal-h-scroll': noWrap }" />
+    <div v-if="pane.state !== 'empty'" ref="host" class="split-pane-host" :class="{ 'terminal-h-scroll': noWrap }" />
+    <div v-else class="split-pane-empty">
+      <button
+        type="button"
+        class="split-pane-empty-pick"
+        :title="t('splitPanePickSession')"
+        :aria-label="t('splitPanePickSession')"
+        @click="emit('pick')"
+      >
+        <MousePointerClick :size="15" aria-hidden="true" />
+        <span>{{ t('splitPanePickSession') }}</span>
+      </button>
+      <span class="split-pane-empty-hint">{{ t('splitPaneEmptyHint') }}</span>
+    </div>
   </div>
 </template>
