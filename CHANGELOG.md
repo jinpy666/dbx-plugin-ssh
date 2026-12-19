@@ -4,6 +4,19 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.23-beta.1] — 2026-12-19
+
+预发布：修复 sz/ZMODEM 大文件下载在实机宿主上报 "Plugin bridge request is too large" 的问题（#361 复发），并把 GPU deadline 测试按平台门控修复 Windows CI。
+
+Pre-release: fixes large sz/ZMODEM downloads failing with "Plugin bridge request is too large" on the real host bridge (#361 recurrence), and gates the GPU deadline tests to unix to repair the Windows CI job.
+
+### 修复
+
+- **sz/ZMODEM 大文件下载报 "Plugin bridge request is too large"（#361）**：宿主插件桥对插件所有请求的 params JSON 有 2 MiB 上限（报错即宿主原文），0.7.22 的分块落盘按 8 MiB 假设设计——每片 2 MiB 原始字节 base64 后约 2.67 MB，实机宿主上第一片即被拒绝，大文件 sz/tsz 必然失败。现在单次落盘与分片阈值都降为 1 MiB（base64 后约 1.33 MB，留足余量），sz 与 trzsz 共用的落盘通道一并修复，并新增 2 MiB 预算回归单测防再犯
+  **sz/ZMODEM large downloads failing with "Plugin bridge request is too large" (#361).** The host plugin bridge caps every request's JSON params at 2 MiB (the error text is verbatim from the host), while the 0.7.22 chunked save was sized against an 8 MiB assumption — each 2 MiB raw chunk is about 2.67 MB once base64-encoded, so the very first chunk was rejected on the real host and large sz/tsz saves always failed. Both the single-shot threshold and the chunk size are now 1 MiB (about 1.33 MB base64, comfortable margin), fixing the shared save channel for sz and trzsz alike, with a new regression unit test pinning the 2 MiB budget.
+- **Windows CI 回归作业编译失败**：GPU collector 的 deadline 实测用例依赖 POSIX `sh` 与 `std::os::unix`，此前未按平台门控，Windows 作业在 `cargo test` 编译期即失败。现按仓库既有惯例对模块加 `#[cfg(unix)]` 门控；不影响任何平台产物
+  **Windows CI regression job failing to compile.** The GPU collector's real-deadline tests depend on POSIX `sh` and `std::os::unix` but were not platform-gated, so the Windows job failed at `cargo test` compile time. The module is now `#[cfg(unix)]`-gated following the existing repo idiom; no shipped artifacts are affected.
+
 ## [0.7.22] — 2026-12-16
 
 正式版，汇总 beta.1～beta.4：SFTP 批量删除与文件夹分卡上传 · 万级大目录列举提速 · 国产加速卡监控 · 传输块提升至 1 MiB · 编辑器内置语法高亮与查找替换 · 命令历史加固 · 串口高速波特率 · 大文件下载与取消远端流修复。
