@@ -7,7 +7,16 @@ import { SPLIT_GROUP_MAX, SPLIT_PANE_MAX, useSplitPanes, type UseSplitPanesDeps 
 
 type InvokeMock = ReturnType<typeof vi.fn>;
 
-function makeDeps(overrides?: { invoke?: InvokeMock; notify?: InvokeMock }) {
+// 覆盖项按「测试里实际自造的 mock」放宽签名：vi.fn(async () => ...) 的类型是
+// Mock<具体签名>，直接塞进 UseSplitPanesDeps 的泛型 invoke 会 TS2322，所以在
+// 入参处放宽，再在 deps 字面量处统一断言回真实契约。
+type DepOverrides = {
+  invoke?: InvokeMock;
+  notify?: InvokeMock;
+  listConnections?: UseSplitPanesDeps["listConnections"];
+};
+
+function makeDeps(overrides: DepOverrides = {}) {
   const invoke = vi.fn(async () => ({}));
   const notify = vi.fn();
   const deps = {
@@ -27,7 +36,7 @@ function makeDeps(overrides?: { invoke?: InvokeMock; notify?: InvokeMock }) {
     invoke,
     noWrapPrefs: () => ({ enabled: false, columns: 0 }),
     ...overrides,
-  } as UseSplitPanesDeps;
+  } as unknown as UseSplitPanesDeps;
   return {
     deps,
     invoke: (overrides?.invoke ?? invoke) as InvokeMock,
@@ -244,6 +253,219 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       const result = await pane2.openConnectionPanes([{ id: "c7" }, { id: "c9" }, { id: "c8" }]);
       expect(result.opened).toBe(3);
       expect(pane2.panes.value.map((entry) => entry.connectionId).slice(0, 2)).toEqual(["c8", "c9"]);
+    });
+  });
+
+  // —— 跨会话分屏：空窗格占位 + 按窗格定向填充会话 ——
+  describe("跨会话分屏（空窗格 / 定向填充）", () => {
+    const sessionRows = (ids: string[]) =>
+      ids.map((sessionId) => ({
+        sessionId,
+        connectionId: `conn-${sessionId}`,
+        host: "10.0.0.1",
+        username: "root",
+        connected: true,
+        workbenchId: null,
+      }));
+
+    it("addEmptyPanes 只摆空窗格不建会话，配额截断并自动展开", () => {
+      const { deps, invoke } = makeDeps();
+      const pane = useSplitPanes(deps);
+      expect(pane.addEmptyPanes(2)).toBe(2);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(pane.panes.value.length).toBe(2);
+      expect(pane.panes.value.every((entry) => entry.state === "empty" && entry.sessionId === "")).toBe(true);
+      expect(pane.splitOpen.value).toBe(true);
+      expect(pane.addEmptyPanes(99)).toBe(SPLIT_GROUP_MAX - 1 - 2);
+      expect(pane.panes.value.length).toBe(SPLIT_GROUP_MAX - 1);
+    });
+
+    it("已达分屏组上限时 addEmptyPanes 只提示并返回 0", () => {
+      const { deps, invoke, notify } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(SPLIT_GROUP_MAX - 1);
+      invoke.mockClear();
+      notify.mockClear();
+      expect(pane.addEmptyPanes(1)).toBe(0);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0][0]).toContain("splitPaneMaxPanes");
+    });
+
+    it("pickNewPane 先补一格空窗格，再以该窗格为目标开选择器", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) =>
+        method === "ssh/sessions/list" ? { sessions: [] } : {},
+      );
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      await pane.pickNewPane();
+      expect(pane.panes.value.length).toBe(1);
+      expect(pane.pickTarget.value).toBe(pane.panes.value[0].id);
+      expect(pane.pickOpen.value).toBe(true);
+    });
+
+    it("选择器按目标窗格过滤：该窗格已绑定的会话不在候选里", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) =>
+        method === "ssh/sessions/list" ? { sessions: sessionRows(["s1", "s2"]) } : {},
+      );
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      await pane.openPicker(paneId);
+      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["s1", "s2"]);
+      await pane.attachPane({ sessionId: "s1", host: "10.0.0.1", username: "root" });
+      await pane.openPicker(paneId);
+      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["s2"]);
+    });
+
+    it("空窗格填会话：不关旧会话（还没有会话），记录转镜像并回放后置连通", async () => {
+      const { deps, invoke } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      await pane.openPicker(paneId);
+      invoke.mockClear();
+      await pane.attachPane({ sessionId: "mirror-1", connectionId: "conn-9", host: "10.0.0.9", username: "deploy", workbenchId: "wb-2" });
+      const methods = invoke.mock.calls.map((call) => call[0]);
+      expect(methods).not.toContain("ssh/session/close");
+      expect(methods).toContain("ssh/terminal/replay");
+      const entry = pane.panes.value[0];
+      expect(entry.id).toBe(paneId);
+      expect(entry.sessionId).toBe("mirror-1");
+      expect(entry.mirrored).toBe(true);
+      expect(entry.state).toBe("connected");
+      expect(entry.subtitle).toBe("deploy@10.0.0.9");
+    });
+
+    it("已绑定窗格替换会话：旧的随替换关闭、窗格 id 复用、回放新会话", async () => {
+      const { deps, invoke } = makeDeps();
+      const pane = useSplitPanes(deps);
+      await pane.addPanes(1);
+      const target = pane.panes.value[0];
+      await pane.openPicker(target.id);
+      invoke.mockClear();
+      await pane.attachPane({ sessionId: "mirror-2", host: "h2" });
+      const closeCall = invoke.mock.calls.find((call) => call[0] === "ssh/session/close");
+      expect(closeCall?.[1]).toEqual({ sessionId: target.sessionId });
+      const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
+      expect(replayCall?.[1]).toEqual({ sessionId: "mirror-2", afterSequence: 0 });
+      const entry = pane.panes.value[0];
+      expect(entry.id).toBe(target.id);
+      expect(entry.sessionId).toBe("mirror-2");
+      expect(entry.mirrored).toBe(true);
+      expect(entry.state).toBe("connected");
+    });
+
+    it("空窗格关闭不问后端要会话关闭", () => {
+      const { deps, invoke } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      pane.closePane(paneId);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(pane.panes.value.some((entry) => entry.id === paneId)).toBe(false);
+    });
+
+    it("选择器同时载入宿主保存的连接，过滤 readOnly；老宿主没有扩展点则为空", async () => {
+      const listConnections = vi.fn(async () => [
+        { id: "c-222", name: "222", connectionType: "ssh" },
+        { id: "c-221", name: "221", connectionType: "ssh" },
+        { id: "c-ro", name: "只读演示", readOnly: true },
+      ]);
+      const openInvoke = vi.fn(async (method: string, _params?: unknown) =>
+        method === "ssh/sessions/list" ? { sessions: [] } : {},
+      );
+      const withList = makeDeps({ invoke: openInvoke, listConnections });
+      const pane = useSplitPanes(withList.deps);
+      pane.addEmptyPanes(1);
+      await pane.openPicker(pane.panes.value[0].id);
+      expect(pane.pickConnections.value.map((row) => row.name)).toEqual(["222", "221"]);
+
+      const withoutList = makeDeps();
+      const bare = useSplitPanes(withoutList.deps);
+      bare.addEmptyPanes(1);
+      await bare.openPicker(bare.panes.value[0].id);
+      expect(bare.pickConnections.value).toEqual([]);
+    });
+
+    it("点保存的连接：直接 ssh/session/open 并把新会话挂进目标窗格（非镜像，回放补帧）", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "ssh/sessions/list") return { sessions: [] };
+        if (method === "ssh/session/open") return { sessionId: "fresh-1" };
+        return {};
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      await pane.openPicker(paneId);
+      invoke.mockClear();
+      await pane.attachSavedConnection({ id: "conn-222", name: "222", connectionType: "ssh" });
+      const openCall = invoke.mock.calls.find((call) => call[0] === "ssh/session/open");
+      expect(openCall?.[1]).toMatchObject({ connectionId: "conn-222", workbenchId: "wb-1", cols: 80, rows: 24 });
+      const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
+      expect(replayCall?.[1]).toEqual({ sessionId: "fresh-1", afterSequence: 0 });
+      const entry = pane.panes.value[0];
+      expect(entry.id).toBe(paneId);
+      expect(entry.sessionId).toBe("fresh-1");
+      expect(entry.mirrored).toBe(false);
+      expect(entry.connectionId).toBe("conn-222");
+      expect(entry.title).toBe("222");
+      expect(entry.subtitle).toBe("ssh");
+      expect(entry.state).toBe("connected");
+      expect(pane.pickOpen.value).toBe(false);
+    });
+
+    it("没有目标窗格时点保存的连接会先补一格空窗格再拨号", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "ssh/sessions/list") return { sessions: [] };
+        if (method === "ssh/session/open") return { sessionId: "fresh-2" };
+        return {};
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      await pane.openPicker();
+      await pane.attachSavedConnection({ id: "conn-221", name: "221" });
+      expect(pane.panes.value.length).toBe(1);
+      expect(pane.panes.value[0].sessionId).toBe("fresh-2");
+      expect(pane.splitOpen.value).toBe(true);
+    });
+
+    it("保存的连接打不开时窗格落到断开态并带错误文本", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "ssh/sessions/list") return { sessions: [] };
+        if (method === "ssh/session/open") throw new Error("auth failed");
+        return {};
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      await pane.openPicker(pane.panes.value[0].id);
+      await pane.attachSavedConnection({ id: "conn-224", name: "224" });
+      const entry = pane.panes.value[0];
+      expect(entry.state).toBe("closed");
+      expect(entry.error).toContain("auth failed");
+    });
+
+    it("只读连接只提示、不建窗格也不拨号", async () => {
+      const { deps, invoke, notify } = makeDeps();
+      const pane = useSplitPanes(deps);
+      await pane.openPicker();
+      await pane.attachSavedConnection({ id: "conn-ro", name: "只读", readOnly: true });
+      expect(notify.mock.calls[0][0]).toContain("splitPaneConnectionReadOnly");
+      expect(pane.panes.value.length).toBe(0);
+      expect(invoke.mock.calls.some((call) => call[0] === "ssh/session/open")).toBe(false);
+    });
+
+    it("setDirection 直接定轴、重复设置不翻转；toggleDirection 仍按轴翻转", () => {
+      const { deps } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.setDirection("row");
+      expect(pane.splitDirection.value).toBe("row");
+      pane.setDirection("row");
+      expect(pane.splitDirection.value).toBe("row");
+      pane.toggleDirection();
+      expect(pane.splitDirection.value).toBe("column");
     });
   });
 });

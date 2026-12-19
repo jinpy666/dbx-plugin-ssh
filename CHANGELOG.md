@@ -4,6 +4,26 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [未发布]
+
+跨会话分屏：工具条「分屏」菜单用布局图格（格子数＝窗格数、排列＝方向）先摆空窗格，再逐格从存活会话或保存的连接里填上；终端右键菜单新增「左右 / 上下分屏」，一步定向开新窗格并挑会话。
+
+Cross-session split panes: the toolbar split menu lays out empty panes with layout thumbnails (cells = panes, arrangement = direction), then fills each one from the live sessions or a saved connection; the terminal context menu gains "split right" and "split bottom" entries that pick a direction and a session in one step.
+
+### 新功能与增强
+
+- **工具条分屏菜单（布局图示）**：分屏入口在「服务器监控」图标旁，点击弹出的面板不再让用户选数字，而是一片 5 列 × 4 行的小方格矩阵；鼠标滑到哪一格，就从左上角到该格铺出矩形选区（阴影高亮），矩形本身即分屏预览——列×行＝布局，格子数＝含主窗格在内的窗格总数（主窗格占掉左上角一格，所以选 2 格就是「主 + 1 个新窗格」），下方同步显示「N × M · 共几个窗格」，点击即按该矩形摆出 总数 - 1 个空窗格（超过剩余配额时截断并提示）；单行 / 单列矩形沿用贴边分屏（宽＝右侧列、高＝底部横排），多行多列的矩形则铺满整个终端区：主窗格占左上角一格，空窗格行主序填满其余格子，2×2 就是标准「田」字，提示行写出格数与「并排 / 堆叠」，不再让人靠猜。悬停选区收在独立组件 `SplitLayoutPicker` 里，矩阵滑动只重渲染那 20 个格子，不再牵动整棵工作台模板。空窗格标题显示「终端 N」，点窗格里的「选择会话」或右键窗格标题即可填进去（空窗格填充 / 已绑定窗格替换）。已绑定窗格替换时，旧会话若由本工作台创建则随替换关闭，镜像会话只本地摘除。面板另有「挂载其他会话」（先补一格再挑会话）与「显示 / 隐藏分屏窗格」，右键同一个工具条按钮也能打开。窗格总数仍受分屏组上限约束（含主窗格 20 个），达到上限时给出可见提示而不是静默失败。
+  **Toolbar split menu with layout thumbnails.** The split entry sits next to the server-monitor icon; instead of picking a number, the panel now shows a 5-column by 4-row matrix of small cells. Hovering a cell lays a rectangular selection from the top-left corner to that cell (shadow highlight); the rectangle itself is the split preview: columns by rows give the layout and the cell count is the total pane count including the main pane (the main pane occupies the top-left cell, so 2 cells means main + 1 new pane), echoed underneath as "N × M · panes", and clicking lays out that total minus one empty panes (truncated with a notice when it exceeds the remaining quota). Single-row or single-column rectangles keep the edge split (wide = right column, tall = bottom band); multi-row or multi-column rectangles instead cover the whole terminal area, with the main pane in the top-left cell and the empty panes filling the remaining cells in row-major order, so 2×2 gives the classic 田 tile. The hint line spells out the cell count plus "side by side" or "stacked" so the mapping needs no guessing. The hover selection lives in a dedicated `SplitLayoutPicker` component, so sweeping the matrix only re-renders those 20 cells instead of the whole workbench template. An empty pane is titled "Terminal N"; clicking its "Pick session" button or right-clicking its header fills it, either into an empty pane or by replacing the session already bound to that pane. Replacing closes the previous session when this workbench created it and only detaches a mirrored one. The panel also carries "Mount session" (add a placeholder, then pick) and a show/hide toggle, and right-clicking the same toolbar button opens it too. The group cap (20 panes including the main one) still applies, with a visible notice instead of a silent no-op.
+- **会话选择器列出保存的连接**：给窗格挑会话时，面板先列「保存的连接」（宿主 `host.listConnections`，例如用户存过的 222 / 221 / 224），每个连接显示名称与类型，点一下就在该窗格直接拨号（`ssh/session/open` + 回放补帧），不必先回宿主开标签页再镜像；只读连接给出提示不拨号，拨号失败把窗格落到断开态并显示错误文本。下方仍列「当前会话」，可从其他连接 / 其他标签页的存活会话里镜像挂载。两段都为空时提示先打开其他连接。
+  **The session picker lists saved connections.** When picking a session for a pane, the panel first lists the host's saved connections (`host.listConnections`, e.g. the 222 / 221 / 224 the user saved) with their name and type: one click dials that connection straight into the pane (`ssh/session/open` plus a replay to backfill output), so there is no need to open a tab in the host and mirror it first. Read-only connections are refused with a notice, and a failed dial leaves the pane disconnected with the error text. The "Live sessions" section below still mirrors sessions from other connections and tabs, and when both sections are empty the panel explains how to get more.
+- **终端右键定向分屏**：终端右键菜单在原有「快速分屏」之外新增「左右分屏」与「上下分屏」——先按所选方向切换布局，再自动补一格并打开会话选择器，挑中的存活会话直接填进新窗格，不需要先点工具条。窗格标题右键等价于「为该窗格挑会话」（空窗格填充 / 已绑定窗格替换），窗格标题的提示文案随之说明该手势。
+  **Directional split from the terminal context menu.** Alongside the existing "quick split" entry, the terminal context menu now offers "Split left/right" and "Split top/bottom": the layout switches to the chosen direction, one placeholder pane is added, and the session picker opens so the chosen live session lands in that new pane without touching the toolbar first. Right-clicking a pane header is the equivalent "pick a session for this pane" gesture (fill an empty pane, replace a bound one), and the pane header tooltip now says so.
+
+### 修复
+
+- **空窗格不再向后端打空会话 RPC**：`state: "empty"` 的占位窗格在关闭、随分屏栏一起销毁、替换绑定时都不会再调用 `ssh/session/close`（此前会给空 `sessionId` 发请求）；终端输出帧路由对空 `sessionId` 直接早退，避免空窗格在填充前误匹配到别人的帧。
+  **Empty panes no longer send session RPCs.** Placeholder panes in the `state: "empty"` state no longer call `ssh/session/close` when closed, disposed with the split bar, or rebound (previously an empty `sessionId` was still sent); terminal frame routing short-circuits on an empty `sessionId` so a placeholder cannot mis-route another session's frames before it is filled.
+
 ## [0.7.23-beta.1] — 2026-12-19
 
 预发布：修复 sz/ZMODEM 大文件下载在实机宿主上报 "Plugin bridge request is too large" 的问题（#361 复发），并把 GPU deadline 测试按平台门控修复 Windows CI。
@@ -620,6 +640,7 @@ Stable release rolling up beta.1–beta.6: per-command Quick Sudo approval on re
   Rust 重实现，提示变为 `[sudo: authenticate] Password:`，终端自动提权
   因此失灵。现在识别该提示并按经典 sudo 同等策略应答；`Login:` 等非密码
   消息不代答。
+
 ## [0.7.15-beta.1] — 2026-11-19
 
 ### 修复
@@ -1077,6 +1098,7 @@ Stable release rolling up beta.1–beta.6: per-command Quick Sudo approval on re
   **Manual reconnects restore the SSH connection registration first.** When a live workbench outlives its sidecar connection registration (for example after the connection was edited in the sidebar — the host drops the connected flag without notifying the plugin), reconnects kept failing on stale credentials. The first retry for a "Connection is not active" error now asks the host to replay the connection lifecycle from the vault-backed latest configuration (credentials never reach the webview) before the bounded polling resumes; a failed reopen surfaces the error immediately instead of hammering session opens against an empty connection table.
 - **内部：本地任务进程组终止改用 `killpg` 直接系统调用**。本地 Shell/定时任务的进程组清理此前经外部 `kill` 二进制组杀，其负 pid argv 处理在部分环境下有误伤宿主进程的风险；改为 `libc::killpg` 直接系统调用后无外部二进制解析风险，进程组拆除延迟也更低（免一次 fork/exec）。
   **Internal: local task process-group teardown uses the killpg syscall directly.** Local shell/task process-group teardown previously shelled out to the external `kill` binary, whose negative-pid argv handling risks collateral damage to host processes in some environments; the direct `libc::killpg` syscall removes that risk and tears the group down faster (no fork/exec).
+
 ## [0.7.6] — 2026-10-12
 
 - **0.7.6 正式版**。内容与 [0.7.6-beta.1](#076-beta1--2026-10-12) / [0.7.6-beta.2](#076-beta2--2026-10-12) / [0.7.6-beta.3](#076-beta3--2026-10-12) 三个预发布完全一致：关键词高亮显示方式全局可选（#180）、工作台布局/视图偏好跨重启持久化与水合登记修复（#178/#181）、SFTP 自动连接偏好（#179）、本地 Shell 全套增强（右键粘贴修复、复制反馈与选区快照、设置保存、env/cwd 启动参数、「选择 Shell 打开」）、Docker 容器 shell 退出不再接力（#182）与表格横向滚动回流，经 beta 验证后仅版本号转正；manifest 版本从 `0.7.6-beta.3` 提升为 `0.7.6`。调度任务功能声明继续摘除——待 DBX 上游发布宿主侧 task-provider 能力后恢复。
@@ -1323,6 +1345,7 @@ Three bug fixes on top of 0.7.4 as a pre-release (no scheduler feature — that 
 
 - `scripts/sidecar_client.py` Windows 兼容：管道读改线程探活（原 `select()` 在 Windows 管道句柄必然 `WinError 10038`）+ stderr 后台排空（防 sidecar 日志塞满管道缓冲卡死）；`smoke_local_terminal.py` 首次在 Windows 真机全绿。
   **smoke client Windows support:** thread-based readability probing and stderr draining let `smoke_local_terminal.py` pass natively on Windows for the first time.
+
 ## [0.7.1-beta.4] — 2026-09-27
 
 Tabby / NetCatty 五协议对标批（协议处理加固 + 测试面扩容，后端 617 / 前端 646 单测 + 8 个真机 smoke 全绿；对标与决策记录见 `docs/TABBY_PROTOCOL_PARITY.zh-CN.md`、`docs/AUTH_ADVERSARIAL_REVIEW.zh-CN.md`）。
