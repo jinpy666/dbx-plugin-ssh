@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { encodeBytesBase64, saveChunksViaSidecar, sliceChunksToMaxBytes } from "./sidecarLocalSave";
+import {
+  encodeBytesBase64,
+  saveChunksViaSidecar,
+  SIDECAR_SAVE_CHUNK_BYTES,
+  SIDECAR_SINGLE_SHOT_MAX_BYTES,
+  sliceChunksToMaxBytes,
+} from "./sidecarLocalSave";
 
 function decodeB64(text: string): Uint8Array {
   const bin = atob(text);
@@ -7,6 +13,11 @@ function decodeB64(text: string): Uint8Array {
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+/** Host plugin bridge serializes every invoke's params to JSON and rejects
+ * anything over 2 MiB (pluginHostBridge `enforcePayloadLimit`) — the binding
+ * constraint for `local/saveFile` / `local/save/chunk` payloads. */
+const HOST_BRIDGE_PARAM_LIMIT_BYTES = 2 * 1024 * 1024;
 
 describe("sidecarLocalSave (issue #361)", () => {
   it("encodes >256KiB buffers to base64 without overflowing the call stack", () => {
@@ -105,5 +116,37 @@ describe("sidecarLocalSave (issue #361)", () => {
     ).rejects.toThrow("disk full");
 
     expect(invoke).toHaveBeenCalledWith("local/save/cancel", { saveId: "save-err" });
+  });
+
+  it("keeps default single-shot and chunk payloads under the host bridge 2 MiB params budget", async () => {
+    // 2 MiB raw per chunk produced a ~2.67 MB base64 param and the real host
+    // bridge rejected the very first chunk with "Plugin bridge request is too
+    // large" (issue #361 复发) — the defaults must serialize under the cap.
+    const jsonBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const chunkParams: Record<string, unknown>[] = [];
+    let singleShotParams: Record<string, unknown> | undefined;
+    const invoke = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "local/saveFile") {
+        singleShotParams = params;
+        return { localPath: "/dl/a.log", name: "a.log" };
+      }
+      if (method === "local/save/start") return { saveId: "save-bridge" };
+      if (method === "local/save/chunk") {
+        chunkParams.push(params!);
+        return { written: 1, nextOffset: 1 };
+      }
+      if (method === "local/save/finish") return { localPath: "/dl/big.log", name: "big.log" };
+      throw new Error(`Unexpected method ${method}`);
+    });
+
+    await saveChunksViaSidecar({ fileName: "a.log", chunks: [new Uint8Array(SIDECAR_SINGLE_SHOT_MAX_BYTES)], invoke });
+    if (!singleShotParams) throw new Error("single-shot save was not used");
+    expect(jsonBytes(singleShotParams)).toBeLessThanOrEqual(HOST_BRIDGE_PARAM_LIMIT_BYTES);
+
+    await saveChunksViaSidecar({ fileName: "big.log", chunks: [new Uint8Array(3 * SIDECAR_SAVE_CHUNK_BYTES + 7)], invoke });
+    expect(chunkParams.length).toBeGreaterThan(1);
+    for (const params of chunkParams) {
+      expect(jsonBytes(params)).toBeLessThanOrEqual(HOST_BRIDGE_PARAM_LIMIT_BYTES);
+    }
   });
 });
