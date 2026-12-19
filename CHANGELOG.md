@@ -24,6 +24,19 @@ Cross-session split panes: the toolbar split menu lays out empty panes with layo
 - **空窗格不再向后端打空会话 RPC**：`state: "empty"` 的占位窗格在关闭、随分屏栏一起销毁、替换绑定时都不会再调用 `ssh/session/close`（此前会给空 `sessionId` 发请求）；终端输出帧路由对空 `sessionId` 直接早退，避免空窗格在填充前误匹配到别人的帧。
   **Empty panes no longer send session RPCs.** Placeholder panes in the `state: "empty"` state no longer call `ssh/session/close` when closed, disposed with the split bar, or rebound (previously an empty `sessionId` was still sent); terminal frame routing short-circuits on an empty `sessionId` so a placeholder cannot mis-route another session's frames before it is filled.
 
+## [0.7.23-beta.1] — 2026-12-19
+
+预发布：修复 sz/ZMODEM 大文件下载在实机宿主上报 "Plugin bridge request is too large" 的问题（#361 复发），并把 GPU deadline 测试按平台门控修复 Windows CI。
+
+Pre-release: fixes large sz/ZMODEM downloads failing with "Plugin bridge request is too large" on the real host bridge (#361 recurrence), and gates the GPU deadline tests to unix to repair the Windows CI job.
+
+### 修复
+
+- **sz/ZMODEM 大文件下载报 "Plugin bridge request is too large"（#361）**：宿主插件桥对插件所有请求的 params JSON 有 2 MiB 上限（报错即宿主原文），0.7.22 的分块落盘按 8 MiB 假设设计——每片 2 MiB 原始字节 base64 后约 2.67 MB，实机宿主上第一片即被拒绝，大文件 sz/tsz 必然失败。现在单次落盘与分片阈值都降为 1 MiB（base64 后约 1.33 MB，留足余量），sz 与 trzsz 共用的落盘通道一并修复，并新增 2 MiB 预算回归单测防再犯
+  **sz/ZMODEM large downloads failing with "Plugin bridge request is too large" (#361).** The host plugin bridge caps every request's JSON params at 2 MiB (the error text is verbatim from the host), while the 0.7.22 chunked save was sized against an 8 MiB assumption — each 2 MiB raw chunk is about 2.67 MB once base64-encoded, so the very first chunk was rejected on the real host and large sz/tsz saves always failed. Both the single-shot threshold and the chunk size are now 1 MiB (about 1.33 MB base64, comfortable margin), fixing the shared save channel for sz and trzsz alike, with a new regression unit test pinning the 2 MiB budget.
+- **Windows CI 回归作业编译失败**：GPU collector 的 deadline 实测用例依赖 POSIX `sh` 与 `std::os::unix`，此前未按平台门控，Windows 作业在 `cargo test` 编译期即失败。现按仓库既有惯例对模块加 `#[cfg(unix)]` 门控；不影响任何平台产物
+  **Windows CI regression job failing to compile.** The GPU collector's real-deadline tests depend on POSIX `sh` and `std::os::unix` but were not platform-gated, so the Windows job failed at `cargo test` compile time. The module is now `#[cfg(unix)]`-gated following the existing repo idiom; no shipped artifacts are affected.
+
 ## [0.7.22] — 2026-12-16
 
 正式版，汇总 beta.1～beta.4：SFTP 批量删除与文件夹分卡上传 · 万级大目录列举提速 · 国产加速卡监控 · 传输块提升至 1 MiB · 编辑器内置语法高亮与查找替换 · 命令历史加固 · 串口高速波特率 · 大文件下载与取消远端流修复。
@@ -627,6 +640,7 @@ Stable release rolling up beta.1–beta.6: per-command Quick Sudo approval on re
   Rust 重实现，提示变为 `[sudo: authenticate] Password:`，终端自动提权
   因此失灵。现在识别该提示并按经典 sudo 同等策略应答；`Login:` 等非密码
   消息不代答。
+
 ## [0.7.15-beta.1] — 2026-11-19
 
 ### 修复
@@ -1084,6 +1098,7 @@ Stable release rolling up beta.1–beta.6: per-command Quick Sudo approval on re
   **Manual reconnects restore the SSH connection registration first.** When a live workbench outlives its sidecar connection registration (for example after the connection was edited in the sidebar — the host drops the connected flag without notifying the plugin), reconnects kept failing on stale credentials. The first retry for a "Connection is not active" error now asks the host to replay the connection lifecycle from the vault-backed latest configuration (credentials never reach the webview) before the bounded polling resumes; a failed reopen surfaces the error immediately instead of hammering session opens against an empty connection table.
 - **内部：本地任务进程组终止改用 `killpg` 直接系统调用**。本地 Shell/定时任务的进程组清理此前经外部 `kill` 二进制组杀，其负 pid argv 处理在部分环境下有误伤宿主进程的风险；改为 `libc::killpg` 直接系统调用后无外部二进制解析风险，进程组拆除延迟也更低（免一次 fork/exec）。
   **Internal: local task process-group teardown uses the killpg syscall directly.** Local shell/task process-group teardown previously shelled out to the external `kill` binary, whose negative-pid argv handling risks collateral damage to host processes in some environments; the direct `libc::killpg` syscall removes that risk and tears the group down faster (no fork/exec).
+
 ## [0.7.6] — 2026-10-12
 
 - **0.7.6 正式版**。内容与 [0.7.6-beta.1](#076-beta1--2026-10-12) / [0.7.6-beta.2](#076-beta2--2026-10-12) / [0.7.6-beta.3](#076-beta3--2026-10-12) 三个预发布完全一致：关键词高亮显示方式全局可选（#180）、工作台布局/视图偏好跨重启持久化与水合登记修复（#178/#181）、SFTP 自动连接偏好（#179）、本地 Shell 全套增强（右键粘贴修复、复制反馈与选区快照、设置保存、env/cwd 启动参数、「选择 Shell 打开」）、Docker 容器 shell 退出不再接力（#182）与表格横向滚动回流，经 beta 验证后仅版本号转正；manifest 版本从 `0.7.6-beta.3` 提升为 `0.7.6`。调度任务功能声明继续摘除——待 DBX 上游发布宿主侧 task-provider 能力后恢复。
@@ -1330,6 +1345,7 @@ Three bug fixes on top of 0.7.4 as a pre-release (no scheduler feature — that 
 
 - `scripts/sidecar_client.py` Windows 兼容：管道读改线程探活（原 `select()` 在 Windows 管道句柄必然 `WinError 10038`）+ stderr 后台排空（防 sidecar 日志塞满管道缓冲卡死）；`smoke_local_terminal.py` 首次在 Windows 真机全绿。
   **smoke client Windows support:** thread-based readability probing and stderr draining let `smoke_local_terminal.py` pass natively on Windows for the first time.
+
 ## [0.7.1-beta.4] — 2026-09-27
 
 Tabby / NetCatty 五协议对标批（协议处理加固 + 测试面扩容，后端 617 / 前端 646 单测 + 8 个真机 smoke 全绿；对标与决策记录见 `docs/TABBY_PROTOCOL_PARITY.zh-CN.md`、`docs/AUTH_ADVERSARIAL_REVIEW.zh-CN.md`）。

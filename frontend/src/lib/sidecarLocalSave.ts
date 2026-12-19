@@ -1,17 +1,24 @@
 /**
  * Sidecar 本机落盘助手（issue #361）：小文件单次 `local/saveFile`，大文件
- * 自动切分块协议 `local/save/{start,chunk,finish,cancel}`，绕开宿主与插件 SDK
- * 8 MiB 的 JSON 帧上限（单次 base64 在 ~5.9 MiB 原始文件即撞线）。
+ * 自动切分块协议 `local/save/{start,chunk,finish,cancel}`，绕开宿主插件桥
+ * params JSON 2 MiB 的请求上限（单次 base64 超过 ~1.5 MiB 原始字节即撞线；
+ * 宿主桥对插件所有 invoke 生效，见 pluginHostBridge `enforcePayloadLimit`）。
  *
  * 同时内置栈安全的分片 base64 编码，不依赖宿主桥或测试替身的 `encodeBase64`
  * 实现（避免 `String.fromCharCode(...bytes)` 在大数组上抛栈溢出）。
  */
 
-/** 单次 `local/saveFile` 原始字节阈值（2 MiB 原始 ≈ 2.67 MiB base64，远低于 8 MiB JSON 上限）。 */
-export const SIDECAR_SINGLE_SHOT_MAX_BYTES = 2 * 1024 * 1024;
+/** 单次 `local/saveFile` 原始字节阈值。上限受宿主插件桥的 params JSON
+ * 2 MiB 约束（pluginHostBridge `enforcePayloadLimit` 对所有 invoke 生效，
+ * 与 SDK 侧 8 MiB 帧上限是两道门）：1 MiB 原始 ≈ 1.33 MiB base64，留足
+ * 余量。 */
+export const SIDECAR_SINGLE_SHOT_MAX_BYTES = 1024 * 1024;
 
-/** 分块写入每片原始字节上限（2 MiB 原始 ≈ 2.67 MiB base64）。 */
-export const SIDECAR_SAVE_CHUNK_BYTES = 2 * 1024 * 1024;
+/** 分块写入每片原始字节上限：同样按宿主桥 2 MiB params 预算取 1 MiB
+ * （1 MiB 原始 ≈ 1.33 MiB base64 JSON；此前 2 MiB 一片 base64 后 2.67 MB，
+ * 实机宿主桥上第一片即报 "Plugin bridge request is too large"，issue #361）。
+ * 后端 `local/save/chunk` 校验上限为 4 MiB，不构成约束。 */
+export const SIDECAR_SAVE_CHUNK_BYTES = 1024 * 1024;
 
 const BASE64_CHAR_SLICE = 8192;
 

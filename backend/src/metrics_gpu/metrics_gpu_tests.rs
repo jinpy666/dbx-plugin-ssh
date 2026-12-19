@@ -2,6 +2,7 @@ use super::*;
 use serde_json::json;
 
 #[path = "deadline_tests.rs"]
+#[cfg(unix)]
 mod deadline_tests;
 
 /// nvidia-smi CSV fixture: the 3090's model name is quoted (contains a
