@@ -5086,3 +5086,50 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **验证**（2026-12-12）：`vue-tsc --noEmit` 通过；全量 vitest 3268 tests 通过（较 issue360 基线 +8 个 `sftpCheckbox` 纯函数用例；`sftpGrid` 断言先改后实现）；`npm run build` 通过。浏览器走查（vite dev + mock.html?render=dom&rw=1，截图确认）：行复选框勾选/取消、双击不触发打开与导航、普通行点击替换选择且复选框同步、表头三态 none→mixed→true→false 全链路、批量栏 2/7 selected 计数、紧凑行高 28px 下复选框 16px 垂直居中。走查中发现并修复：reka-ui v2 Checkbox 事件是 `update:modelValue` 而非 `update:checked`（v1/radix 旧名）——传错名字不报错、变成透传 attr + reka 内部态假勾选，务必用 `:model-value` + `@update:model-value`。
 
 **剩余风险**：真机（DBX.app 内）未验证；复选框按钮嵌在行 `<button>` 内（Vue 渲染函数创建 DOM，不经 HTML 解析器，点击/键盘均已用 .stop 隔离；若未来做 SSR 需改为非按钮元素）。合并落地：与 #361 线合并后 `structure.spec.ts` 白名单为 App.vue 12836、i18n.ts 5044（+14 #361 +7 本批，三条注释保留）。
+
+## 0.7.22 周期补记：beta.1～beta.4 → 正式版（2026-12-14 ～ 2026-12-16）
+
+本节补记 0.7.22 周期的落地脉络（各能力分支独立开发后合入 `main`；逐项细节以 `CHANGELOG.md` 的 `[0.7.22]` 小节为准，此处不重复）。
+
+**范围**：
+- beta.1（12-14，`f1afc813`）：串口高速预设与自定义波特率（#363）。
+- beta.2（12-15，`9173d5b6`）：SFTP 万级大目录列举提速与终端单个 `*` 回显（#365，`718b4dcc`）、国产加速卡监控（#364，`b530d81e`）、sz 大文件栈溢出（#361，`b48dcfa0`）、上传进度跑两遍与 `No such file`（#352，`7c40d2f1`）。
+- beta.3（12-15，`f02ef326`）：大文件 SFTP 下载卡在 0 B 后失败（#366，`059c4d61`）。
+- beta.4（12-16，`64971699`，借鉴社区 Fork RemoteX 的一批改进）：SFTP 单 RPC 批量删除、文件夹按顶层分卡上传与逐项容错、传输 IPC 块提升至 1 MiB、命令历史与远端导入加固、编辑器内置语法高亮与查找替换、圆角跟随宿主令牌、通道台账诊断日志、取消远端流回收 MaxSessions 槽、中文输入法提交后双打；`engines.host_api` 由 `>=1.0.0` 收紧到 `>=1.5.0`（需 DBX 0.6.72 及以上）。
+- 正式版（12-16，`895ac1c4`）：与 beta.4 代码一致，仅版本与 CHANGELOG 汇总。
+
+**验证**（沿 CHANGELOG `[0.7.22]` 验证条目）：前端 `vue-tsc`、356 文件 / 3623 用例、`build` 全过；后端 `cargo fmt --check`、`cargo clippy --locked --all-targets -D warnings`、1830 用例通过；`validate_repo.py`、vendor lockstep、RDP vendor integrity、connection-forms、mock host registry、`refresh_structure_allowlist.mjs --check` 全过；beta.4 发布管线五平台构建全绿。
+
+**遗留**（2026-12-20 分诊复核）：#365（大目录列举）与 #364（国产卡监控）已随版交付，待报告人复测；#364 未在真实国产卡上验证；#352 报告人 12-15 在 0.7.22-beta.2 上反馈上传「还是不行」（附截图），其后未再跟进，上传链路问题**仍未收口**（见下节「0.7.23 正式版」的遗留）。
+
+## sz 大文件下载报 "Plugin bridge request is too large"（2026-12-19，issue #361 复发，分支 `codex/ssh/issue361-bridge-2mib-chunk`）
+
+**问题**（#361 第四轮反馈，2026-12-18）：0.7.22 正式版上 `sz` 下载文件报 `Plugin bridge request is too large`。
+
+**根因**：0.7.22-beta.2 的分块落盘按「单帧 8 MiB」的旧假设设计——每片 2 MiB 原始字节经 base64 后约 2.67 MB；而宿主插件桥对插件所有请求的 params JSON 有 2 MiB 上限（报错文案即宿主原文），实机宿主上第一片即被拒绝，大文件 sz/tsz 必然失败。前一轮只在本地 mock 上验证（mock 无此上限），没有对齐真实限制。
+
+**修复**（`6cac98bb`）：`frontend/src/lib/sidecarLocalSave.ts` 的单次落盘与分片阈值都降为 1 MiB（base64 后约 1.33 MB，留足余量），sz 与 trzsz 共用的落盘通道一并修复；`sidecarLocalSave.spec.ts` 新增 2 MiB 预算回归单测。
+
+**同批 CI 修复**（`5a5406a4`）：GPU collector 的 deadline 实测用例依赖 POSIX `sh` 与 `std::os::unix`，此前未按平台门控，Windows 回归作业在 `cargo test` 编译期即失败；按仓库既有惯例给 `metrics_gpu_tests.rs` 加 `#[cfg(unix)]` 门控，不影响任何平台产物。
+
+**验证**：
+- beta.1 发布前（2026-12-19）：前端单测（含新增 2 MiB 预算回归用例）与 `vue-tsc` 全过；后端 `cargo test`（metrics_gpu 组）、`cargo clippy -D warnings`、`cargo fmt --check` 全过；`validate_repo.py`、`cargo metadata --locked`、`refresh_structure_allowlist.mjs --check` 全过。
+- 转正复核（2026-12-20）：`vue-tsc` 通过，全量 vitest 356 文件 / 3624 用例通过；后端 `cargo test` 1830 通过 / 0 失败 / 1 ignored；`validate_manifests.py --tag` 通过；beta.1 Release 工作流（run 50451756022）五平台构建与发布全绿。
+
+**剩余风险**：报告人（Windows 11 x64，lrzsz 环境）尚未回报 beta.1 复测结果；三条落盘路径是否全部经过共用模块 `sidecarLocalSave.ts` 未逐条核对。
+
+## 0.7.23 正式版（2026-12-20）
+
+**范围**：汇总 0.7.23-beta.1（sz/ZMODEM 大文件下载修复 #361、Windows CI 回归作业编译修复）。转正沿用历史流程：代码与 beta.1 完全一致，只改版本（`manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`）、`CHANGELOG.md` 的 `[0.7.23]` 小节与本文件；tag `ssh-v0.7.23`。
+
+**发布前核对**：
+- HEAD = `origin/main` = `ssh-v0.7.23-beta.1` = `a4e4b38a`；beta.1 Release 五平台 `.dbxp` + `release-candidates.json` 齐全；自 0.7.22 以来没有关闭未合并的 PR。
+- 单测：后端 1830 通过 / 0 失败 / 1 ignored；前端 `vue-tsc` 通过、356 文件 / 3624 用例通过；`validate_manifests.py ssh --tag ssh-v0.7.23` 与 `cargo metadata --locked` 通过。
+- 未重跑完整 `scripts/test.sh`（会装进真实 DBX）：沿用 beta.1 验证结论与 beta.1 Release CI 五平台构建结果，正式版发布管线再跑一遍 validate 与五平台构建。
+
+**open issue 分诊**（均不阻塞本次转正）：
+- 可关闭（修复已随正式版交付、维护者已答复、报告人无后续反馈）：#365、#364、#362、#360。
+- 待报告人反馈：#361（beta.1 复测）、#350（报告人称 0.7.21 仍复现，待用 beta.1 复测并录屏）、#358（同名主机区分已交付；集中视图 / SFTP 偶发卡住 / 批量建连待报告人补充，批量建连依赖宿主）。
+- 未收口：#352 上传链路（报告人 12-15 反馈仍失败，见上节遗留）；#327 连接列表多选入口依赖宿主；#108 堡垒机多目标自选仍在规划；#368 待 PR #369 修改。
+
+**PR #369 评审**（跨会话分屏，外部贡献者，未合并）：CI 12 项全绿；本地 typecheck、vitest 3653 用例、`cargo test` 1830 用例通过，但需修改后再合——① 移除了工具条「一键分屏」且无等价入口；② 保存连接直拨缺少 #327 的凭据回推与失败重试（sidecar 对未注册连接报 `Connection is not active`），主场景大概率拨号失败；③ 拨号后立即 `ssh/terminal/replay`，此时 xterm 未挂载、回放帧被丢弃，窗格大概率空白；另有保存连接列表未按连接类型过滤（会列到本地 Shell / Telnet / Serial / VNC / RDP）、issue 引用误写 #372、新增本仓库从未用过的 `## [未发布]` 小节等问题。②③ 为代码走读结论，未在真实主机验证。属新功能，并入需先发 0.7.24-beta.1。

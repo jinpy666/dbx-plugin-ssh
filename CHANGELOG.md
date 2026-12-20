@@ -4,6 +4,23 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.23] — 2026-12-20
+
+正式版，汇总 beta.1：sz/ZMODEM 大文件下载修复（适配宿主插件桥 2 MiB 上限）· Windows CI 回归作业编译修复。
+
+Stable release rolling up beta.1: the sz/ZMODEM large-download fix (fitting the host plugin bridge's 2 MiB cap) and a compile fix for the Windows CI regression job.
+
+### 修复（beta.1）
+
+- **sz/ZMODEM 大文件下载报 "Plugin bridge request is too large"（#361）**：宿主插件桥对插件所有请求的 params JSON 有 2 MiB 上限（报错即宿主原文），0.7.22 的分块落盘按 8 MiB 假设设计——每片 2 MiB 原始字节 base64 后约 2.67 MB，实机宿主上第一片即被拒绝，大文件 sz/tsz 必然失败。现在单次落盘与分片阈值都降为 1 MiB（base64 后约 1.33 MB，留足余量），sz 与 trzsz 共用的落盘通道一并修复，并新增 2 MiB 预算回归单测防再犯
+  **sz/ZMODEM large downloads failing with "Plugin bridge request is too large" (#361).** The host plugin bridge caps every request's JSON params at 2 MiB (the error text is verbatim from the host), while the 0.7.22 chunked save was sized against an 8 MiB assumption — each 2 MiB raw chunk is about 2.67 MB once base64-encoded, so the very first chunk was rejected on the real host and large sz/tsz saves always failed. Both the single-shot threshold and the chunk size are now 1 MiB (about 1.33 MB base64, comfortable margin), fixing the shared save channel for sz and trzsz alike, with a new regression unit test pinning the 2 MiB budget.
+- **Windows CI 回归作业编译失败**：GPU collector 的 deadline 实测用例依赖 POSIX `sh` 与 `std::os::unix`，此前未按平台门控，Windows 作业在 `cargo test` 编译期即失败。现按仓库既有惯例对模块加 `#[cfg(unix)]` 门控；不影响任何平台产物
+  **Windows CI regression job failing to compile.** The GPU collector's real-deadline tests depend on POSIX `sh` and `std::os::unix` but were not platform-gated, so the Windows job failed at `cargo test` compile time. The module is now `#[cfg(unix)]`-gated following the existing repo idiom; no shipped artifacts are affected.
+
+### 验证
+
+- 前端 `vue-tsc`、356 文件 / 3624 用例通过；后端 1830 用例通过（0 failed / 1 ignored）；`validate_manifests.py --tag`、`cargo metadata --locked` 通过。beta.1 发布管线五平台构建全绿；本次正式版发布管线跑过 validate 与五平台构建。
+
 ## [0.7.23-beta.1] — 2026-12-19
 
 预发布：修复 sz/ZMODEM 大文件下载在实机宿主上报 "Plugin bridge request is too large" 的问题（#361 复发），并把 GPU deadline 测试按平台门控修复 Windows CI。
