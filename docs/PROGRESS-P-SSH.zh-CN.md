@@ -5161,6 +5161,6 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 
 **回归加固**：新增整场会话级测试——真实 zmodem.js 帧流跑完 ZRQINIT → ZFILE → ZDATA → ZFIN/"OO" → 收尾，断言 `local/reveal` 恰好一次且完成横幅带 revealInFolder 动作（0.7.19 的既有测试只钉了 finishZmodemUpload 幂等，未钉完整收尾流）。
 
-**验证**：前端 `vue-tsc` 通过；vitest 全量 356 文件 / 3630 用例通过（含本轮新增：导出序列化 3 例、落点路径 2 例、sz 整场会话 reveal 单次 1 例；结构守卫行数预算按惯例 +20/+3 注释后通过）；后端 `cargo test` 1830 通过 / 0 失败 / 1 ignored（无后端改动）。新增文案七语全补（#371）；#370/#350 无新增文案（落点路径为无标签 mono 行）。
+**验证**：前端 `vue-tsc` 通过；vitest 全量 356 文件 / 3630 用例通过（含本轮新增：导出序列化 3 例、落点路径 2 例、sz 整场会话 reveal 单次 1 例；结构守卫行数预算按惯例 +20/+3 注释后通过）；后端 `cargo test` 1830 通过 / 0 失败 / 1 ignored（无后端改动）；`scripts/test.sh --skip-host` 全套 all green（release 构建打包 + MCP stdio smoke + 本地终端 smoke；SKIP：live smoke/性能基线——无测试容器、protocol matrix 未 opt-in、mock UI walkthrough——无 playwright-core、host 安装管线按 `--skip-host` 跳过）。新增文案七语全补（#371）；#370/#350 无新增文案（落点路径为无标签 mono 行）。
 
 **PR #369 评审**（跨会话分屏，外部贡献者，未合并）：CI 12 项全绿；本地 typecheck、vitest 3653 用例、`cargo test` 1830 用例通过，但需修改后再合——① 移除了工具条「一键分屏」且无等价入口；② 保存连接直拨缺少 #327 的凭据回推与失败重试（sidecar 对未注册连接报 `Connection is not active`），主场景大概率拨号失败；③ 拨号后立即 `ssh/terminal/replay`，此时 xterm 未挂载、回放帧被丢弃，窗格大概率空白；另有保存连接列表未按连接类型过滤（会列到本地 Shell / Telnet / Serial / VNC / RDP）、issue 引用误写 #372、新增本仓库从未用过的 `## [未发布]` 小节等问题。②③ 为代码走读结论，未在真实主机验证。属新功能，并入需先发 0.7.24-beta.1。
