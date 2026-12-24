@@ -380,6 +380,8 @@ const emit = defineEmits<{
   (e: "save-quick-command", command: { id?: string; name: string; command: string; groupId?: string; groupName?: string }): void;
   (e: "delete-quick-command", id: string): void;
   (e: "import-quick-commands", items: Array<{ name: string; command: string }>): void;
+  /** 导出（issue #371）：序列化与落盘在 App（宿主 saveFile/fileTransfer 通道）。 */
+  (e: "export-quick-commands"): void;
   /** 分组改名 / 删除分组（删除 = 组内命令移回未分组）：数据面在 App。 */
   (e: "rename-quick-command-group", payload: { groupId: string; name: string }): void;
   (e: "dissolve-quick-command-group", groupId: string): void;
@@ -1703,6 +1705,7 @@ defineExpose({ consumeInlineEsc, setDownloadDirDraft, setDownloadUseDefaultDraft
               @save="(command) => emit('save-quick-command', command)"
               @delete="(id) => emit('delete-quick-command', id)"
               @import="(items) => emit('import-quick-commands', items)"
+              @export="emit('export-quick-commands')"
               @rename-group="(payload) => emit('rename-quick-command-group', payload)"
               @dissolve-group="(groupId) => emit('dissolve-quick-command-group', groupId)"
               @error="(cause) => emit('error', cause)"

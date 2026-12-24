@@ -218,6 +218,8 @@ import { sanitizeNameEncoding, type SftpNameEncoding } from "./lib/sftpName";
 import { batchUploadPercent, clampTransferConcurrency, clampTransferDownloadLimit, clampTransferMaxActive, runTransfers, sanitizeTransferDuplicatePolicy, type TransferDuplicatePolicy, type TransferTask,
 } from "./lib/transferQueue";
 import { filterQuickCommands, groupQuickCommands, quickCommandGroupCount, type QuickCommandGroupView, QUICK_COMMANDS_LIMIT } from "./lib/quickCommands";
+import { serializeQuickCommandExport } from "./lib/quickCommandImport";
+import { exportSanitizedJson } from "./lib/sanitizedDownload";
 import { flippedOverlayBottom, overlayBelowTop, type SuggestionAnchor } from "./lib/overlayPlacement";
 import { choosePromptHintsPlacement, PROMPT_HINTS_FALLBACK_BAR_HEIGHT } from "./lib/terminalPromptHints";
 import { registerWatch } from "./lib/watchEdits";
@@ -1140,6 +1142,19 @@ const {
 
 // —— 快速命令数据面（M32-A3）：RPC 全部留在 App，编辑器/导入视图在
 // QuickCommandsSection（设置·终端），经 SettingsDialog 上抛意图。 ——
+
+// 导出（issue #371）：序列化为导入可回读的 JSON（[{name,command}]）后经宿主
+// saveFile / fileTransfer / 浏览器兜底落盘——复用 ImportWizard 的导出通道
+// （lib/sanitizedDownload.ts，沙箱内不尝试浏览器下载）。
+async function exportQuickCommands() {
+  try {
+    const bytes = new TextEncoder().encode(serializeQuickCommandExport(quickCommands.value));
+    const result = await exportSanitizedJson(bytes, "quick-commands.json");
+    if (result !== "cancelled") showNotice(t("quickCommandsExportDone", { count: quickCommands.value.length }));
+  } catch (cause) {
+    showError(cause);
+  }
+}
 
 
 
@@ -11998,6 +12013,7 @@ function flagHintsSource(command: string): string {
       @save-quick-command="saveQuickCommand"
       @delete-quick-command="deleteQuickCommand"
       @import-quick-commands="importQuickCommands"
+      @export-quick-commands="exportQuickCommands"
       @rename-quick-command-group="renameQuickCommandGroupById"
       @dissolve-quick-command-group="dissolveQuickCommandGroupById"
       @browse-download-dir="folderPickerTarget = 'settings'"

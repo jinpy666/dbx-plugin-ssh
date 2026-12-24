@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeQuickCommandImport, parseQuickCommandImport } from "./quickCommandImport";
+import { mergeQuickCommandImport, parseQuickCommandImport, serializeQuickCommandExport } from "./quickCommandImport";
 import { QUICK_COMMANDS_LIMIT } from "./quickCommands";
 import type { QuickCommand } from "./quickCommands";
 
@@ -102,5 +102,37 @@ describe("mergeQuickCommandImport", () => {
     const merge = mergeQuickCommandImport(full, plan);
     expect(merge.accepted).toEqual([]);
     expect(merge.overflow).toBe(1);
+  });
+});
+
+describe("serializeQuickCommandExport", () => {
+  it("serializes to the plain array format the importer reads back (round-trip)", () => {
+    const commands: QuickCommand[] = [
+      { id: "a", name: "磁盘", command: "df -h" },
+      { id: "b", name: "uptime", command: "uptime" },
+    ];
+    const plan = parseQuickCommandImport(serializeQuickCommandExport(commands));
+    expect(plan.invalid).toBe(0);
+    expect(plan.duplicates).toBe(0);
+    expect(plan.items).toEqual([
+      { name: "磁盘", command: "df -h" },
+      { name: "uptime", command: "uptime" },
+    ]);
+  });
+
+  it("escapes special characters so they survive a round-trip", () => {
+    const commands: QuickCommand[] = [
+      { id: "a", name: '引号"与\\斜杠', command: 'grep -e "a\\b" <<< "x\ny" && echo \'\'' },
+      { id: "b", name: "emoji 🚀 / tab\t键", command: "printf '%s\\n' \"制表\t换行\n结束\"" },
+    ];
+    const plan = parseQuickCommandImport(serializeQuickCommandExport(commands));
+    expect(plan.items).toEqual(commands.map(({ name, command }) => ({ name, command })));
+  });
+
+  it("drops group fields (import schema has no groups) and serializes an empty set as []", () => {
+    const grouped: QuickCommand[] = [{ id: "a", name: "n", command: "ls", groupId: "g1", groupName: "运维" }];
+    expect(JSON.parse(serializeQuickCommandExport(grouped))).toEqual([{ name: "n", command: "ls" }]);
+    expect(serializeQuickCommandExport([])).toBe("[]\n");
+    expect(parseQuickCommandImport(serializeQuickCommandExport([])).items).toEqual([]);
   });
 });
