@@ -4,7 +4,10 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
-## [Unreleased]
+## [0.7.24-beta.1] — 2026-12-24
+
+预发布：快速命令导出 · 上传任务卡落点路径显示（#371、#370），sz 下载单次定位回归测试（#350）。
+Pre-release: quick command export · upload task-card landing path (#371, #370), single-reveal regression test for sz downloads (#350).
 
 ### 新功能与增强
 
