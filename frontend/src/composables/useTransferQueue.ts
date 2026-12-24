@@ -152,6 +152,8 @@ function updateTransfer(params: Record<string, unknown>) {
     currentFile: currentFile || undefined,
     // 事件从不携带批次键（issue #165）：透传首见记录上的 batchId。
     batchId: existing?.batchId,
+    // 上传落点路径（issue #370）同为前端一次性写入，事件透传首见值。
+    remotePath: existing?.remotePath,
     // 事件从不携带确认滞后键（issue #237）：透传 ACK 兜底轮询的实时标记。
     ackLagging: existing?.ackLagging,
   };
@@ -413,7 +415,7 @@ async function uploadSource(name: string, size: number, readChunk: (offset: numb
   delete transferTasks[pendingKey];
   // 只继承仍在途行：reconcile 标出的 failed 等终态旧行会让 completionWatch 立刻判死新任务。
   const prev = transferTasks[info.taskId], live = prev && isLiveTransferStatus(prev.status) ? prev : undefined;
-  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: options?.displayName ?? uploadName, displayName: options?.displayName, displayFolder: options?.displayFolder, size, transferred: live?.transferred ?? 0, staged: live?.staged ?? startOffset, phase: live?.phase ?? "staging", compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : live?.compression, status: live?.status ?? (startOffset > 0 ? "running" : "queued"), joinedAt: pendingJoinedAt, batchId: options?.batchId };
+  transferTasks[info.taskId] = { taskId: info.taskId, sessionId: targetSessionId, direction: "upload", fileName: options?.displayName ?? uploadName, displayName: options?.displayName, displayFolder: options?.displayFolder, size, transferred: live?.transferred ?? 0, staged: live?.staged ?? startOffset, phase: live?.phase ?? "staging", compression: info.compression === "gzip" ? "gzip" : options?.lzpack ? "lzpack" : live?.compression, status: live?.status ?? (startOffset > 0 ? "running" : "queued"), joinedAt: pendingJoinedAt, batchId: options?.batchId, remotePath: resume?.remotePath ?? joinRemote(dir, uploadName) };
   uploadAckWait.begin(info.taskId, startOffset);
   try {
     let offset = startOffset;

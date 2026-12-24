@@ -18,6 +18,10 @@ export interface TransferTask {
   error?: string;
   // saveToLocal 下载完成后的本机落盘路径（用于展示与在文件管理器中定位）。
   localPath?: string;
+  // 上传落点的完整远端路径（issue #370）：同名让位改名后用户能看到文件
+  // 究竟落在哪、叫什么。start 落地时一次性写入，进度事件从不携带该键，
+  // updateTransfer 透传已有记录上的值。
+  remotePath?: string;
   // 上传分两阶段计数（issue #60）：staging=字节缓存进本地 spool（快），
   // uploading=字节真正推到 SFTP 服务器（慢）。transferred 只反映 uploading，
   // staged 单独记录 staging 字节，面板不再出现"3G→100M"回跳与假速度。

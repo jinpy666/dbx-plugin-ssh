@@ -19,6 +19,23 @@ import {
   type QuickCommand,
 } from "./quickCommands";
 
+// —— 导出（issue #371）：与导入对称的同一 JSON 格式 ——
+// 序列化为通用数组格式 `[{ name, command }]`，parseQuickCommandImport 可直接
+// 回读（字段映射的 title/cmd 别名、snippets 包装均为读侧兼容，写侧不需要）。
+// 分组字段不导出：导入 schema 无组字段，写进文件也会被读侧丢弃，保持严格对称。
+
+export interface QuickCommandExportItem {
+  name: string;
+  command: string;
+}
+
+/** 序列化快速命令集合为导入可回读的 JSON 文本（2 空格缩进 + 结尾换行，
+ *  与 ImportWizard 导出惯例一致）。 */
+export function serializeQuickCommandExport(commands: readonly QuickCommand[]): string {
+  const items: QuickCommandExportItem[] = commands.map((item) => ({ name: item.name, command: item.command }));
+  return `${JSON.stringify(items, null, 2)}\n`;
+}
+
 export interface QuickCommandImportItem {
   name: string;
   command: string;

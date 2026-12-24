@@ -4,6 +4,18 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [Unreleased]
+
+### 新功能与增强
+
+- **快速命令导出（#371）**：设置 → 终端 → 快速命令的管理视图新增「导出」（导入旁，空清单禁用）——把现有快速命令集合序列化为导入可回读的 JSON 文件（`[{name, command}]` 通用数组格式），经宿主保存通道落盘（沙箱内不弹浏览器下载），导入的去重/上限策略对导出文件照常生效
+  **Quick command export (#371).** The quick commands manager (Settings → Terminal) gains an "Export" action next to Import (disabled when the list is empty) — it serializes the current command set into the same JSON shape the importer reads back (`[{name, command}]`) and saves it through the host save channel (no browser download inside the sandbox). Import's dedup/limit policies apply to exported files as usual.
+
+### 改进
+
+- **上传任务卡显示落点路径（#370）**：上传开始后任务卡直接显示完整远端落点路径——同名让位改名（默认策略）后能立刻看到文件落在哪个目录、叫什么名字，不再需要猜
+  **Upload task cards show the landing path (#370).** Upload task cards now display the full remote destination path as soon as the transfer starts — after a same-name rename (the default collision policy) you can immediately see which directory the file landed in and under which name.
+
 ## [0.7.23] — 2026-12-20
 
 正式版，汇总 beta.1：sz/ZMODEM 大文件下载修复（适配宿主插件桥 2 MiB 上限）· Windows CI 回归作业编译修复。

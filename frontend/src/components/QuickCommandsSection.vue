@@ -24,6 +24,7 @@ const emit = defineEmits<{
   (e: "save", command: { id?: string; name: string; command: string; groupId?: string; groupName?: string }): void;
   (e: "delete", id: string): void;
   (e: "import", items: Array<{ name: string; command: string }>): void;
+  (e: "export"): void;
   (e: "rename-group", payload: { groupId: string; name: string }): void;
   (e: "dissolve-group", groupId: string): void;
   (e: "error", cause: unknown): void;
@@ -286,6 +287,7 @@ function confirmImport() {
       <footer class="quick-manage-actions">
         <button class="link-button" type="button" :disabled="commands.length >= limit" @click="openEditor()">{{ t("quickCommandsNew") }}</button>
         <button class="link-button" type="button" :disabled="commands.length >= limit" @click="openImport()">{{ t("quickCommandsImport") }}</button>
+        <button class="link-button" type="button" :disabled="!commands.length" @click="emit('export')">{{ t("quickCommandsExport") }}</button>
       </footer>
     </template>
   </div>

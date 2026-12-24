@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useTransferQueue } from "./useTransferQueue";
 
 /** 挂载最小上传队列：invoke 桩按方法分发，未注册方法一律 resolve(undefined)。 */
-function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {}, overrides?: { duplicateProceed?: boolean; duplicateError?: string }) {
+function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unknown>> = {}, overrides?: { duplicateProceed?: boolean; duplicateError?: string; duplicateName?: string }) {
   const invoke = vi.fn((method: string, ...rest: unknown[]) => {
     const handler = handlers[method];
     if (!handler) return Promise.resolve(undefined);
@@ -23,7 +23,7 @@ function mountQueue(handlers: Record<string, (...args: unknown[]) => Promise<unk
     panelSurface: ref(false),
     resolveUploadDuplicateName: async () => {
       if (overrides?.duplicateError) throw new Error(overrides.duplicateError);
-      return { proceed: overrides?.duplicateProceed ?? true, name: "a.bin" };
+      return { proceed: overrides?.duplicateProceed ?? true, name: overrides?.duplicateName ?? "a.bin" };
     },
     joinRemote: (parent: string, name: string) => `${parent}/${name}`,
     writeU64: () => {},
@@ -89,6 +89,32 @@ describe("uploadSource 占位卡 (#272)", () => {
     const queue = mountQueue({}, { duplicateError: "stat failed" });
     await expect(queue.uploadSource("a.bin", 10, async () => new Uint8Array(0))).rejects.toThrow("stat failed");
     expect(pendingKeyOf(queue)).toBeUndefined();
+  });
+
+  it("start 落地后任务卡带上传落点路径且事件透传不丢（issue #370）", async () => {
+    const queue = mountQueue({
+      "sftp/upload/start": async () => ({ taskId: "t-rp", chunkSize: 512 }),
+      "sftp/upload/finish": async () => undefined,
+    });
+    const pending = queue.uploadSource("a.bin", 0, async () => new Uint8Array(0), undefined, "/srv/dist");
+    await flush();
+    expect(queue.transferTasks["t-rp"]).toMatchObject({ fileName: "a.bin", remotePath: "/srv/dist/a.bin" });
+    // 进度/终态事件从不携带 remotePath：透传首见值，改名与目录不因事件被抹掉。
+    queue.updateTransfer({ taskId: "t-rp", status: "completed", transferred: 0, fileName: "renamed.bin" });
+    expect(queue.transferTasks["t-rp"].remotePath).toBe("/srv/dist/a.bin");
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it("同名让位改名后落点路径反映让位后的名字（issue #370）", async () => {
+    const queue = mountQueue({
+      "sftp/upload/start": async () => ({ taskId: "t-yw", chunkSize: 512 }),
+      "sftp/upload/finish": async () => undefined,
+    }, { duplicateName: "a(1).bin" });
+    const pending = queue.uploadSource("a.bin", 0, async () => new Uint8Array(0), undefined, "/root");
+    await flush();
+    expect(queue.transferTasks["t-yw"]).toMatchObject({ fileName: "a(1).bin", remotePath: "/root/a(1).bin" });
+    queue.updateTransfer({ taskId: "t-yw", status: "completed", transferred: 0 });
+    await expect(pending).resolves.toBe(true);
   });
 
   it("displayName 替代隐藏归档名展示在任务卡上（文件夹整包，W06）", async () => {
