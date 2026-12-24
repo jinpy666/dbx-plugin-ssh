@@ -12,7 +12,6 @@ import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
 import type {
   SplitPaneInternal,
   SplitPaneRecord,
-  SplitPaneSavedConnection,
   SplitPaneSessionSummary,
   UseSplitPanesDeps,
 } from "./useSplitPanes";
@@ -30,8 +29,6 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
   const pickOpen = ref(false);
   const pickLoading = ref(false);
   const pickRows = ref<SplitPaneSessionSummary[]>([]);
-  /** 宿主保存的连接（点击即拨号并挂到目标窗格）：老宿主没有扩展点时为空。 */
-  const pickConnections = ref<SplitPaneSavedConnection[]>([]);
   /** 会话选择器的目标窗格：null = 新建窗格；窗格 id = 把会话挂到该窗格（空窗格填充 / 已绑定窗格替换）。 */
   const pickTarget = ref<string | null>(null);
 
@@ -93,18 +90,11 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     pickOpen.value = true;
     pickLoading.value = true;
     pickRows.value = [];
-    pickConnections.value = [];
     const targetSessionId = pickTarget.value ? internals.get(pickTarget.value)?.record.sessionId ?? "" : "";
-    // 两个来源并行加载：存活会话（镜像）与宿主保存的连接（直接拨号）。
-    // 连接列表失败只降级隐藏该分区，不影响会话列表（老宿主没有扩展点）。
-    const connectionLoad = deps.listConnections
-      ? deps.listConnections().catch((): SplitPaneSavedConnection[] => [])
-      : Promise.resolve<SplitPaneSavedConnection[]>([]);
+    // 连接编排归宿主（#327 结论：插件不提供一键式连接分屏入口），选择器只列
+    // 存活会话做镜像挂载；列表失败按原有错误链路提示。
     try {
-      const [result, connections] = await Promise.all([
-        deps.invoke<{ sessions?: SplitPaneSessionSummary[] }>("ssh/sessions/list", {}, { timeoutMs: 10_000 }),
-        connectionLoad,
-      ]);
+      const result = await deps.invoke<{ sessions?: SplitPaneSessionSummary[] }>("ssh/sessions/list", {}, { timeoutMs: 10_000 });
       const ownWorkbenchId = deps.workbenchId();
       pickRows.value = (result?.sessions ?? []).filter(
         (session) =>
@@ -113,13 +103,6 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
           session.connected !== false &&
           session.sessionId !== targetSessionId &&
           session.workbenchId !== ownWorkbenchId,
-      );
-      pickConnections.value = (connections ?? []).filter(
-        (connection) =>
-          connection &&
-          typeof connection.id === "string" &&
-          connection.id !== "" &&
-          connection.readOnly !== true,
       );
     } catch (cause) {
       deps.showError(cause, "terminal");
@@ -131,70 +114,6 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
   function closePicker(): void {
     pickOpen.value = false;
     pickTarget.value = null;
-  }
-
-  /**
-   * 点击一个保存的连接：直接 `ssh/session/open` 拨号，把拿到的新会话挂进目标
-   * 窗格（没有目标窗格就补一格）。与镜像不同，这个会话归本工作台所有，关闭
-   * 副屏即关闭会话；旧会话按「替换」语义先释放（镜像会话只摘除）。
-   */
-  async function attachSavedConnection(connection: SplitPaneSavedConnection): Promise<void> {
-    if (connection.readOnly) {
-      deps.notify(deps.t("splitPaneConnectionReadOnly"));
-      return;
-    }
-    const targetId = pickTarget.value && internals.has(pickTarget.value) ? pickTarget.value : "";
-    let internal = targetId ? internals.get(targetId) : undefined;
-    if (!internal) {
-      addEmptyPanes(1);
-      const last = panes.value[panes.value.length - 1];
-      internal = last ? internals.get(last.id) : undefined;
-      if (!internal) return;
-    }
-    const pane = internal;
-    pickOpen.value = false;
-    pickTarget.value = null;
-    splitOpen.value = true;
-    // 逐格替换：老会话若是镜像只摘视图，是本工作台的会话则一并关闭。
-    if (!pane.record.mirrored && pane.record.sessionId && pane.record.state !== "closed") {
-      void deps.invoke("ssh/session/close", { sessionId: pane.record.sessionId }).catch(() => undefined);
-    }
-    pane.runtime.pending.clear();
-    pane.runtime.lastSequence = 0;
-    pane.runtime.replayInFlight = false;
-    pane.record.sessionId = "";
-    pane.record.connectionId = connection.id;
-    pane.record.ownerWorkbenchId = deps.workbenchId() ?? "";
-    pane.record.title = connection.name || deps.t("splitPanePaneTitle", { n: panes.value.length + 1 });
-    pane.record.subtitle = connection.connectionType || connection.providerId || "";
-    pane.record.mirrored = false;
-    pane.record.state = "connecting";
-    pane.record.error = "";
-    syncRecord(pane.record);
-    const dimensions = deps.spawnDimensions();
-    try {
-      const info = await deps.invoke<{ sessionId: string }>(
-        "ssh/session/open",
-        {
-          connectionId: connection.id,
-          workbenchId: deps.workbenchId() ?? "",
-          requestedSessionId: randomUUID(),
-          cols: dimensions.cols,
-          rows: dimensions.rows,
-        },
-        { timeoutMs: 120_000 },
-      );
-      if (!info?.sessionId) throw new Error("ssh/session/open returned no session");
-      pane.record.sessionId = info.sessionId;
-      // 会话在 open 返回前就开始出帧：绑定后回放一次补上这段输出。
-      await deps.invoke("ssh/terminal/replay", { sessionId: info.sessionId, afterSequence: 0 }, { timeoutMs: 30_000 });
-      if (pane.record.state === "connecting") {
-        pane.record.state = "connected";
-        syncRecord(pane.record);
-      }
-    } catch (cause) {
-      markPaneClosed(pane.record.id, cause instanceof Error ? cause.message : String(cause));
-    }
   }
 
   async function attachPane(summary: SplitPaneSessionSummary): Promise<void> {
@@ -287,14 +206,12 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     pickOpen,
     pickLoading,
     pickRows,
-    pickConnections,
     pickTarget,
     addEmptyPanes,
     pickNewPane,
     openPicker,
     closePicker,
     attachPane,
-    attachSavedConnection,
   };
 }
 

@@ -13,7 +13,6 @@ type InvokeMock = ReturnType<typeof vi.fn>;
 type DepOverrides = {
   invoke?: InvokeMock;
   notify?: InvokeMock;
-  listConnections?: UseSplitPanesDeps["listConnections"];
 };
 
 function makeDeps(overrides: DepOverrides = {}) {
@@ -42,6 +41,17 @@ function makeDeps(overrides: DepOverrides = {}) {
     invoke: (overrides?.invoke ?? invoke) as InvokeMock,
     notify: (overrides?.notify ?? notify) as InvokeMock,
   };
+}
+
+/** acceptFrame 的线格式：[stream:u8][sequence:u64 BE][data]。 */
+function frameBytes(seq: number, text: string): Uint8Array {
+  const data = new TextEncoder().encode(text);
+  const payload = new Uint8Array(9 + data.length);
+  payload[0] = 1; // 数据流（CONTROL_STREAM = 2 是控制流）
+  const view = new DataView(payload.buffer);
+  view.setBigUint64(1, BigInt(seq), false);
+  payload.set(data, 9);
+  return payload;
 }
 
 describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
@@ -366,95 +376,55 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(pane.panes.value.some((entry) => entry.id === paneId)).toBe(false);
     });
 
-    it("选择器同时载入宿主保存的连接，过滤 readOnly；老宿主没有扩展点则为空", async () => {
-      const listConnections = vi.fn(async () => [
-        { id: "c-222", name: "222", connectionType: "ssh" },
-        { id: "c-221", name: "221", connectionType: "ssh" },
-        { id: "c-ro", name: "只读演示", readOnly: true },
-      ]);
-      const openInvoke = vi.fn(async (method: string, _params?: unknown) =>
-        method === "ssh/sessions/list" ? { sessions: [] } : {},
+    it("选择器只列存活会话：不读宿主连接清单，也没有直接拨号入口（#369 review）", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) =>
+        method === "ssh/sessions/list"
+          ? { sessions: [{ sessionId: "live-1", workbenchId: "wb-other" }] }
+          : {},
       );
-      const withList = makeDeps({ invoke: openInvoke, listConnections });
-      const pane = useSplitPanes(withList.deps);
-      pane.addEmptyPanes(1);
-      await pane.openPicker(pane.panes.value[0].id);
-      expect(pane.pickConnections.value.map((row) => row.name)).toEqual(["222", "221"]);
-
-      const withoutList = makeDeps();
-      const bare = useSplitPanes(withoutList.deps);
-      bare.addEmptyPanes(1);
-      await bare.openPicker(bare.panes.value[0].id);
-      expect(bare.pickConnections.value).toEqual([]);
-    });
-
-    it("点保存的连接：直接 ssh/session/open 并把新会话挂进目标窗格（非镜像，回放补帧）", async () => {
-      const invoke = vi.fn(async (method: string, _params?: unknown) => {
-        if (method === "ssh/sessions/list") return { sessions: [] };
-        if (method === "ssh/session/open") return { sessionId: "fresh-1" };
-        return {};
-      });
       const { deps } = makeDeps({ invoke });
       const pane = useSplitPanes(deps);
       pane.addEmptyPanes(1);
+      await pane.openPicker(pane.panes.value[0].id);
+      expect(invoke.mock.calls.every((call) => call[0] !== "host.listConnections")).toBe(true);
+      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["live-1"]);
+      expect((pane as unknown as Record<string, unknown>).attachSavedConnection).toBeUndefined();
+      expect((pane as unknown as Record<string, unknown>).pickConnections).toBeUndefined();
+    });
+
+    it("xterm 挂载前到达的帧先攒在 pending，mountPane 后按序补写（#369 review：首帧不丢）", async () => {
+      const written: string[] = [];
+      const fakeTerminal = {
+        options: { scrollback: 1000 },
+        cols: 80,
+        rows: 24,
+        buffer: { active: { type: "normal" } },
+        parser: { registerCsiHandler: vi.fn() },
+        onData: vi.fn(),
+        open: vi.fn(),
+        resize: vi.fn(),
+        write: (data: Uint8Array) => written.push(new TextDecoder().decode(data)),
+        dispose: vi.fn(),
+      };
+      const { deps } = makeDeps({
+        invoke: vi.fn(async (method: string) =>
+          method === "ssh/sessions/list" ? { sessions: [{ sessionId: "live-9", workbenchId: "wb-other" }] } : {},
+        ),
+      });
+      (deps as unknown as { createPaneTerminal: () => unknown }).createPaneTerminal = () => ({
+        terminal: fakeTerminal,
+        fit: { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 24 }) },
+      });
+      const pane = useSplitPanes(deps);
+      await pane.attachPane({ sessionId: "live-9", workbenchId: "wb-other" });
       const paneId = pane.panes.value[0].id;
-      await pane.openPicker(paneId);
-      invoke.mockClear();
-      await pane.attachSavedConnection({ id: "conn-222", name: "222", connectionType: "ssh" });
-      const openCall = invoke.mock.calls.find((call) => call[0] === "ssh/session/open");
-      expect(openCall?.[1]).toMatchObject({ connectionId: "conn-222", workbenchId: "wb-1", cols: 80, rows: 24 });
-      const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
-      expect(replayCall?.[1]).toEqual({ sessionId: "fresh-1", afterSequence: 0 });
-      const entry = pane.panes.value[0];
-      expect(entry.id).toBe(paneId);
-      expect(entry.sessionId).toBe("fresh-1");
-      expect(entry.mirrored).toBe(false);
-      expect(entry.connectionId).toBe("conn-222");
-      expect(entry.title).toBe("222");
-      expect(entry.subtitle).toBe("ssh");
-      expect(entry.state).toBe("connected");
-      expect(pane.pickOpen.value).toBe(false);
-    });
-
-    it("没有目标窗格时点保存的连接会先补一格空窗格再拨号", async () => {
-      const invoke = vi.fn(async (method: string, _params?: unknown) => {
-        if (method === "ssh/sessions/list") return { sessions: [] };
-        if (method === "ssh/session/open") return { sessionId: "fresh-2" };
-        return {};
-      });
-      const { deps } = makeDeps({ invoke });
-      const pane = useSplitPanes(deps);
-      await pane.openPicker();
-      await pane.attachSavedConnection({ id: "conn-221", name: "221" });
-      expect(pane.panes.value.length).toBe(1);
-      expect(pane.panes.value[0].sessionId).toBe("fresh-2");
-      expect(pane.splitOpen.value).toBe(true);
-    });
-
-    it("保存的连接打不开时窗格落到断开态并带错误文本", async () => {
-      const invoke = vi.fn(async (method: string, _params?: unknown) => {
-        if (method === "ssh/sessions/list") return { sessions: [] };
-        if (method === "ssh/session/open") throw new Error("auth failed");
-        return {};
-      });
-      const { deps } = makeDeps({ invoke });
-      const pane = useSplitPanes(deps);
-      pane.addEmptyPanes(1);
-      await pane.openPicker(pane.panes.value[0].id);
-      await pane.attachSavedConnection({ id: "conn-224", name: "224" });
-      const entry = pane.panes.value[0];
-      expect(entry.state).toBe("closed");
-      expect(entry.error).toContain("auth failed");
-    });
-
-    it("只读连接只提示、不建窗格也不拨号", async () => {
-      const { deps, invoke, notify } = makeDeps();
-      const pane = useSplitPanes(deps);
-      await pane.openPicker();
-      await pane.attachSavedConnection({ id: "conn-ro", name: "只读", readOnly: true });
-      expect(notify.mock.calls[0][0]).toContain("splitPaneConnectionReadOnly");
-      expect(pane.panes.value.length).toBe(0);
-      expect(invoke.mock.calls.some((call) => call[0] === "ssh/session/open")).toBe(false);
+      // 组件还没挂载（mountPane 未跑）：帧必须只进 pending，不写 xterm。
+      pane.acceptFrame("live-9", frameBytes(1, "first"));
+      pane.acceptFrame("live-9", frameBytes(2, "second"));
+      expect(written).toEqual([]);
+      // 挂载后一次性按序补写。
+      pane.mountPane(paneId, document.createElement("div"));
+      expect(written).toEqual(["first", "second"]);
     });
 
     it("setDirection 直接定轴、重复设置不翻转；toggleDirection 仍按轴翻转", () => {

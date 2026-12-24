@@ -685,13 +685,15 @@ Xshell/Termius/SecureCRT 全部不存在，维持不立项；Telnet/Serial 维�
 需要在同一工作台里并排查看**不同连接 / 不同标签页**的会话。两条入口按用户描述一并落地：
 工具条「分屏」菜单（服务器监控图标旁）用布局图格摆空窗格、再逐格挑会话；终端右键菜单
 「左右 / 上下分屏」一步定向补格并挑会话。第二轮（同日）按用户反馈优化界面体验：数量选择
-改成**图示小格子**（每格一份布局预览），选择器除存活会话外再列**宿主保存的连接**（点一下
-直接拨号进窗格）。
+改成**图示小格子**（每格一份布局预览）。第三轮（#369 review）：选择器不再列宿主保存的
+连接、也不提供一键拨号——连接编排归宿主（#327 结论：宿主桥只回脱敏 id/name，插件侧
+拿不到 host/port/凭据，直拨路径连不通也不该由插件承担），镜像挂载只认存活会话；
+回放帧在 xterm 实例挂载前先攒在 pending、挂载后按序补写，首帧不再丢失。
 
 | 能力 | 插件状态 | 说明 |
 | --- | --- | --- |
 | 工具条分屏菜单（布局图示） | ✅ 本期新增（二轮改版） | 入口在「服务器监控」图标旁，点击/右键弹出面板：**5 列 × 4 行方格矩阵**（`splitLayoutCells` 行优先展开，CSS grid 渲染；`previewSplitLayout(row,col)` 记录左上角起的矩形，`splitLayoutRegionCount` 按配额截断），悬停即从左上角到该格铺出矩形阴影选区（`.in-region` + `box-shadow`，终点格 `.is-end` 加深），下方 `split-layout-preview-hint` 显示「列 × 行 · N 个窗格（含主窗格）」，格子数＝含主窗格的窗格总数，点击 `onSplitLayoutCreate(rows, cols)` 摆出 `min(rows*cols, 剩余配额+1) - 1` 个空窗格；方向换算在纯函数 `planSplitLayout`（`lib/splitLayout.ts`，`lib/splitLayout.spec.ts` 7 例覆盖）：`cols >= rows` 走右侧列并排（列数＝矩形列数，`setGroupColumns` 封顶 4），`rows > cols` 走底部横排堆叠；多行多列的矩形另走「田」字平铺（`tileGeometry(cols, paneCount)`：列数＝矩形列数，行数＝至少 2 且装得下「主窗格 + 全部副窗格」，主窗格用 right/bottom 百分比占左上角一格，`.split-column.split-tile` 铺满终端区并将 `pointer-events` 交还主终端），2×2 即标准「田」字，不再把副屏挤进右侧窄条；悬停选区在 `components/SplitLayoutPicker.vue` 内闭环（`@vitest-environment happy-dom` 单测覆盖计数/截断/点击），不触发 App.vue 重渲染 → 摆 `state:"empty"` 空窗格（只建 DOM + 标题「终端 N」，不建会话、不发 RPC）；另有「挂载其他会话」「显示/隐藏分屏窗格」 |
-| 空窗格逐格挑会话 | ✅ 本期新增（二轮加保存连接） | 空窗格内「选择会话」按钮或右键窗格标题 → `openPicker(paneId)`，`Promise.all` 并行加载两段：**保存的连接** `host.listConnections`（过滤 `readOnly`；点击 `attachSavedConnection` → `ssh/session/open{connectionId, workbenchId, requestedSessionId, cols, rows}` 后 `ssh/terminal/replay afterSequence:0`，窗格 `mirrored:false` 归本工作台，失败落断开态）与**存活会话** `ssh/sessions/list`（过滤 `connected !== false && sessionId !== 目标窗格自己的会话 && workbenchId !== 本工作台`，选中后转 `mirrored` 并回放）；已绑定窗格替换时旧会话若由本工作台创建则 `ssh/session/close`，镜像只本地摘除 |
+| 空窗格逐格挑会话 | ✅ 本期新增 | 空窗格内「选择会话」按钮或右键窗格标题 → `openPicker(paneId)`，加载**存活会话** `ssh/sessions/list`（过滤 `connected !== false && sessionId !== 目标窗格自己的会话 && workbenchId !== 本工作台`，选中后转 `mirrored` 并回放）；已绑定窗格替换时旧会话若由本工作台创建则 `ssh/session/close`，镜像只本地摘除。**不做保存连接直拨**（#369 review）：宿主桥对 `host.listConnections` 只回脱敏 id/name、无凭据可回推，插件内一键拨号连不通且越界到宿主的连接编排能力 |
 | 终端右键定向分屏 | ✅ 本期新增 | 终端右键菜单在「快速分屏」（`addPanes(3)`，复制会话，仍受 `SPLIT_PANE_MAX = 3` 约束）之后新增「左右分屏」「上下分屏」：`setDirection(...)` 后 `pickNewPane()` 自动补一格并开选择器 |
 | 分屏组上限 | ✅ 沿用 #327 | 含主窗格最多 20 个连接（`frontend/src/lib/splitGroup.ts` 的 `SPLIT_GROUP_MAX`）：空窗格配额与 picker 挂载共用该上限，到顶给出 `splitPaneMaxPanes` 提示；「复制会话」入口仍只允许 3 个副屏 |
 | 多标签分屏（宿主级） | ⛔ 不做（宿主承担） | 宿主工作台接口不提供标签页右键菜单挂载点（`docs/HOST_UI_SPEC.zh-CN.md:160` 把「标签右键菜单」列为延后能力），插件无法把菜单挂到会话 tab 上；因此本批的「右键分屏」落在插件自有界面（终端右键菜单、窗格标题右键、工具条按钮右键），跨标签仍通过「其它标签页的存活会话」间接达成 |

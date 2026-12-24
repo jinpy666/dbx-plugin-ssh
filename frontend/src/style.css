@@ -1634,8 +1634,6 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
-.split-picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.split-picker-type { margin-left: auto; color: var(--muted-foreground, #8a8f98); font-size: 10px; }
 /* 空窗格占位：尚未绑定会话时给出明确落点（点击 = 打开会话选择器）。 */
 .split-pane-empty {
   display: flex;

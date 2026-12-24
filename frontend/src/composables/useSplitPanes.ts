@@ -63,21 +63,6 @@ export interface SplitPaneSessionSummary {
   createdAt?: number;
 }
 
-/**
- * 宿主 `host.listConnections` 返回的保存连接（无凭据）。
- *
- * 选择器除了列「当前存活的会话」，还要能直接点一个保存过的连接去拨号
- * （用户保存了 222/221/224 就想看到并按需连上去），所以这里把宿主连接摘要
- * 也作为窗格填充的一个来源。
- */
-export interface SplitPaneSavedConnection {
-  id: string;
-  name: string;
-  providerId?: string;
-  connectionType?: string;
-  readOnly?: boolean;
-}
-
 export interface SplitPaneRuntime {
   terminal?: Terminal;
   fit?: FitAddon;
@@ -104,11 +89,6 @@ export interface UseSplitPanesDeps {
   noWrapPrefs: () => { enabled: boolean; columns: number };
   /** #327 回推宿主连接凭据（未连接的目标连接开会话前使用）；缺省则不重试。 */
   reopenConnection?: (connectionId: string) => Promise<boolean>;
-  /**
-   * 宿主 `host.listConnections`（无凭据的保存连接列表）；缺省=老宿主没有该
-   * 扩展点，选择器只列存活会话。
-   */
-  listConnections?: () => Promise<SplitPaneSavedConnection[]>;
 }
 
 export interface SplitPaneInternal {
@@ -199,14 +179,12 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickOpen,
     pickLoading,
     pickRows,
-    pickConnections,
     pickTarget,
     addEmptyPanes,
     pickNewPane,
     openPicker,
     closePicker,
     attachPane,
-    attachSavedConnection,
   } = fill;
 
   function runtimeFor(paneId: string): SplitPaneRuntime | undefined {
@@ -389,6 +367,11 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   }
 
   function drainPane(runtime: SplitPaneRuntime): void {
+    // #369 review：xterm 实例尚未挂载（sessionId 变化 → SplitTerminalPane watch
+    // → nextTick 重建实例的窗口期）时不能落屏——直接 write 会丢掉挂载前到达的
+    // 回放/广播帧（首帧丢失、白屏）。帧先留在 pending，mountPane 挂好实例后再
+    // 统一按序回放。
+    if (!runtime.terminal) return;
     let frame = runtime.pending.get(runtime.lastSequence + 1);
     while (frame) {
       runtime.pending.delete(runtime.lastSequence + 1);
@@ -439,6 +422,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       const runtime = internal.runtime;
       if (runtime.terminal) resizePane(paneId, runtime.terminal.cols, runtime.terminal.rows);
     });
+    // #369 review：实例就绪后补写挂载间隙攒下的帧（回放与广播输出按序落屏）。
+    drainPane(internal.runtime);
   }
 
   /** 组件卸载（窗格关闭/工作台拆除）时释放 xterm 实例；会话关闭由 closePane 负责。 */
@@ -549,7 +534,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickOpen,
     pickLoading,
     pickRows,
-    pickConnections,
     pickTarget,
     toggleSplit,
     togglePane,
@@ -563,7 +547,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     openPicker,
     closePicker,
     attachPane,
-    attachSavedConnection,
     closePane,
     acceptFrame,
     handlePaneInput,

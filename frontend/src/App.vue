@@ -1864,14 +1864,6 @@ const splitPane = useSplitPanes({
   invoke: <T,>(method: string, params?: unknown, options?: { timeoutMs?: number }) => window.dbxPlugin.invoke<T>(method, params, options),
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
   reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
-  // 选择器要同时列出宿主保存的连接（点一下直接拨号），老宿主没有该扩展点。
-  listConnections: async () => {
-    const listed = await window.dbxPlugin.request<
-      | Array<{ id: string; name: string; providerId?: string; connectionType?: string; readOnly?: boolean }>
-      | { connections?: Array<{ id: string; name: string; providerId?: string; connectionType?: string; readOnly?: boolean }> }
-    >("host.listConnections");
-    return Array.isArray(listed) ? listed : (listed?.connections ?? []);
-  },
 });
 const {
   panes: splitPaneRecords,
@@ -1887,9 +1879,7 @@ const {
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
-  pickConnections: splitPanePickConnections,
   pickTarget: splitPanePickTarget,
-  attachSavedConnection: splitPaneAttachSavedConnection,
 } = splitPane;
 // —— 跨会话分屏菜单（工具条「服务器监控」旁的一级入口 + 右键）——
 const splitPaneMenuOpen = ref(false);
@@ -10594,23 +10584,8 @@ function flagHintsSource(command: string): string {
               </header>
               <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
               <template v-else>
-                <!-- 保存的连接：用户保存过 222/221/224 就直接列出来，点一下即拨号
-                     并把新会话挂进目标窗格（不再需要先回宿主开 tab 再镜像）。 -->
-                <section v-if="splitPanePickConnections.length" class="split-picker-section">
-                  <span class="split-picker-section-label">{{ t("splitPaneSavedLabel") }}</span>
-                  <button
-                    v-for="connection in splitPanePickConnections"
-                    :key="connection.id"
-                    type="button"
-                    class="session-menu-item split-picker-row"
-                    :title="t('splitPaneSavedConnect', { name: connection.name })"
-                    @click="splitPaneAttachSavedConnection(connection)"
-                  >
-                    <Link2 /><span class="mono split-picker-name">{{ connection.name }}</span>
-                    <span v-if="connection.connectionType || connection.providerId" class="split-picker-type">{{ connection.connectionType || connection.providerId }}</span>
-                  </button>
-                </section>
-                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。 -->
+                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。连接编排归宿主
+                     （#327 结论：插件不提供保存连接的一键式拨号入口），这里只做镜像。 -->
                 <section v-if="splitPanePickRows.length" class="split-picker-section">
                   <span class="split-picker-section-label">{{ t("splitPaneActiveLabel") }}</span>
                   <button
@@ -10623,7 +10598,7 @@ function flagHintsSource(command: string): string {
                     <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
                   </button>
                 </section>
-                <p v-if="!splitPanePickRows.length && !splitPanePickConnections.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
+                <p v-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               </template>
             </div>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区
