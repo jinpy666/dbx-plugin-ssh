@@ -1625,6 +1625,89 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .split-picker-head h3 { font-size: 12px; margin: 0; }
 .split-picker-empty { font-size: 12px; }
 .split-picker-row { width: 100%; }
+.split-picker-section { display: flex; flex-direction: column; gap: 1px; }
+.split-picker-section + .split-picker-section { margin-top: 4px; }
+.split-picker-section-label {
+  padding: 2px 2px 3px;
+  color: var(--muted-foreground, #8a8f98);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+/* 空窗格占位：尚未绑定会话时给出明确落点（点击 = 打开会话选择器）。 */
+.split-pane-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
+  color: var(--muted-foreground, #8a8f98);
+  font-size: 11px;
+  text-align: center;
+}
+.split-pane-empty-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px dashed var(--border, rgb(128 128 132 / 45%));
+  border-radius: var(--radius-control, 6px);
+  background: transparent;
+  padding: 4px 9px;
+  color: var(--foreground, inherit);
+  font-size: 11px;
+  cursor: pointer;
+}
+.split-pane-empty-pick:hover {
+  border-color: var(--primary, #10b981);
+  color: var(--primary, #10b981);
+}
+.split-pane-empty-hint { opacity: 0.75; }
+.split-pane[data-state="empty"] .split-pane-dot { background: var(--muted-foreground, #8a8f98); }
+
+/* 分屏菜单（工具条一级入口的弹层）：布局图格 + 空窗格/镜像入口。 */
+.split-menu-popover { width: 304px; }
+.split-menu-section { display: flex; flex-direction: column; gap: 5px; padding: 4px 0; }
+.split-menu-label { color: var(--muted-foreground, #8a8f98); font-size: 11px; }
+/* 布局选择器（对标 Windows 贴边 / iTerm2）：一整片小方格，鼠标滑过时从左上角
+   铺到当前格形成矩形选区（阴影高亮）；矩形的列×行＝窗格数与排列，点一下生效。 */
+.split-layout-picker {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+}
+.split-layout-picker-cell {
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 1px solid var(--border, rgb(255 255 255 / 12%));
+  border-radius: 3px;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease, box-shadow 0.1s ease;
+}
+.split-layout-picker-cell:hover { border-color: var(--primary, #10b981); }
+.split-layout-picker-cell.in-region {
+  border-color: color-mix(in srgb, var(--primary, #10b981) 70%, transparent);
+  background: color-mix(in srgb, var(--primary, #10b981) 20%, transparent);
+  /* 只用内描边，不用外发光：20 个格子同时改阴影在弱机器上会掉帧。 */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary, #10b981) 40%, transparent);
+}
+.split-layout-picker-cell.is-end { background: color-mix(in srgb, var(--primary, #10b981) 34%, transparent); }
+.split-layout-preview-hint {
+  margin: 2px 0 0;
+  color: var(--muted-foreground, #8a8f98);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.split-layout-preview-hint .split-layout-clamp { color: var(--warning, #d97706); margin-left: 4px; }
+.split-menu-hint {
+  margin: 2px 0 0;
+  color: var(--muted-foreground, #8a8f98);
+  font-size: 11px;
+  line-height: 1.4;
+}
 .workbench.panel-surface .split-pane-head { height: 22px; flex-basis: 22px; }
 
 /* —— 分屏 row 模式（上下排列，对标 CRT 上下 tiled）：副屏区贴底横排，
@@ -1673,6 +1756,40 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 @media (max-width: 499px) {
   .split-column.split-grid { width: 100% !important; grid-template-columns: minmax(0, 1fr) !important; }
 }
+/* 田字形平铺：选择器选了多行多列的矩形时，副屏铺满整个终端区，主窗格占左上角
+   一格（主 terminal-host 由 splitHostStyle 用 right/bottom 百分比留白），副窗格
+   行主序占其余格子。列/行由 --dbx-tile-cols/--dbx-tile-rows 给出
+   （lib/splitLayout.tileGeometry：格数＝行×列，含主窗格）。 */
+.split-column.split-tile {
+  inset: 0;
+  width: auto !important;
+  height: auto !important;
+  display: grid;
+  /* !important：窄窗媒体查询把 .split-grid 压成单列，田字形必须保住列数。 */
+  grid-template-columns: repeat(var(--dbx-tile-cols, 2), minmax(0, 1fr)) !important;
+  grid-template-rows: repeat(var(--dbx-tile-rows, 2), minmax(0, 1fr)) !important;
+  gap: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  overflow: hidden;
+  /* 覆盖层铺满整个终端区，但主窗格就在下面一格：容器本身不接管点击，
+     只有副窗格接收事件，主终端照常输入/选中。 */
+  pointer-events: none;
+}
+.split-column.split-tile .split-pane { pointer-events: auto; }
+.split-column.split-tile .split-picker { pointer-events: auto; }
+/* 田字形：主窗格的底部状态条只铺主窗格那一格，不横跨到副窗格下面。 */
+.terminal-pane:has(.split-column.split-tile) .batch-bar,
+.terminal-pane:has(.split-column.split-tile) .terminal-command-marker { right: var(--dbx-tile-right, 0%); }
+.terminal-pane:has(.split-column.split-tile) .zmodem-status { right: calc(var(--dbx-tile-right, 0%) + 8px); }
+.split-column.split-tile .split-pane {
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 0;
+}
+.split-tile-main-slot { pointer-events: none; }
 /* 分屏组工具条：列数选择（auto/1..4），网格滚动时吸顶。 */
 .split-grid-bar {
   grid-column: 1 / -1;

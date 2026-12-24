@@ -410,7 +410,9 @@ import {
 } from "./lib/historyPanel";
 import TerminalGutter from "./components/TerminalGutter.vue";
 import SplitTerminalPane from "./components/SplitTerminalPane.vue";
-import { useSplitPanes } from "./composables/useSplitPanes";
+import SplitLayoutPicker from "./components/SplitLayoutPicker.vue";
+import { planSplitLayout, tileGeometry } from "./lib/splitLayout";
+import { SPLIT_GROUP_MAX, SPLIT_PANE_MAX, useSplitPanes } from "./composables/useSplitPanes";
 import CommandSuggestions from "./components/CommandSuggestions.vue";
 import CompletionMenu from "./components/CompletionMenu.vue";
 import ConnectingCard from "./components/ConnectingCard.vue";
@@ -1877,7 +1879,34 @@ const {
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
+  pickTarget: splitPanePickTarget,
 } = splitPane;
+// —— 跨会话分屏菜单（工具条「服务器监控」旁的一级入口 + 右键）——
+const splitPaneMenuOpen = ref(false);
+/** 还能再开几个窗格（含主窗格上限 SPLIT_GROUP_MAX）。 */
+const splitPaneCountMax = computed(() => Math.max(1, SPLIT_GROUP_MAX - 1 - splitPaneRecords.value.length));
+/**
+ * 布局选择器里还能选到的「窗格总数」上限（含主窗格）：剩余配额 + 1。
+ * 选择器的悬停状态在 SplitLayoutPicker 组件内部，父级只在这一只 computed
+ * 上随分屏组变化更新（旧实现把 hover 放在 App.vue，鼠标每动一次整棵模板
+ * 就重渲染，用户反馈「卡卡的」）。
+ */
+const splitLayoutMaxTotal = computed(() =>
+  Math.max(1, Math.min(SPLIT_GROUP_MAX, SPLIT_GROUP_MAX - splitPaneRecords.value.length)),
+);
+/**
+ * 「田」字形平铺模式：选择器选了多行多列的矩形时，副屏不再挤在右侧窄条里，
+ * 而是铺满整个终端区、主窗格占左上角一格的网格（用户反馈 2×2 被显示成
+ * 「左一列 + 右一列三行」）。0 = 关闭，回到右侧列 / 底部横排。
+ */
+const splitTileCols = ref(0);
+const splitTileMode = computed(() => splitTileCols.value > 1 && splitPaneRecords.value.length > 0);
+const splitTile = computed(() => tileGeometry(splitTileCols.value, splitPaneRecords.value.length));
+watch(splitPaneRecords, (panes) => {
+  if (panes.length < 2) splitTileCols.value = 0;
+});
+// 网格行列变化会改主终端尺寸，重新 fit 一次（等布局稳定后再算）。
+watch([splitTileCols, () => splitPaneRecords.value.length], () => scheduleFit());
 // RDP 会话生命周期与证书确认：收口在 composables/useRdpSession（rdpSession/
 // rdpState/rdpSurface 等模板共享态留守 App.vue，经 options 注入）。
 const {
@@ -3842,6 +3871,73 @@ function onSplitDirectionToggle() {
   scheduleFit();
 }
 
+/** 分屏菜单与其他工具条弹层互斥：开自己的层之前先收别人的层。 */
+function toggleSplitPaneMenu(): void {
+  const next = !splitPaneMenuOpen.value;
+  closeToolbarPopovers();
+  splitPaneMenuOpen.value = next;
+}
+
+function openSplitPaneMenu(): void {
+  closeToolbarPopovers();
+  splitPaneMenuOpen.value = true;
+}
+
+/**
+ * 布局选择器回传的矩形（行 × 列，含主窗格）：格子数＝含主窗格的窗格总数，
+ * 主窗格占掉左上角一格，所以真正新增的空窗格是 总数 - 1。方向与视觉一致
+ * （宽/正方 → 左右并排 `column`，高 → 上下堆叠 `row`），换算收在
+ * lib/splitLayout.planSplitLayout 里，单测覆盖。
+ */
+function onSplitLayoutCreate(rows: number, cols: number): void {
+  const plan = planSplitLayout(rows, cols, splitLayoutMaxTotal.value);
+  const remaining = Math.max(0, SPLIT_GROUP_MAX - 1 - splitPaneRecords.value.length);
+  const count = Math.min(plan.count, remaining);
+  if (count < 1) {
+    showNotice(t("splitPaneMaxPanes", { max: SPLIT_GROUP_MAX - 1 }));
+    return;
+  }
+  splitPaneMenuOpen.value = false;
+  // 多行多列（田）或一行多列（横排铺满）都走网格；2 格的窄条仍用贴边分屏。
+  const tile = (rows > 1 || cols > 1) && rows * cols >= 3;
+  splitTileCols.value = tile ? Math.min(cols, 5) : 0;
+  splitPane.setDirection(plan.direction);
+  if (!tile && plan.columns > 1 && count > 1) splitPaneSetGroupColumns(plan.columns);
+  const created = splitPane.addEmptyPanes(count);
+  if (created > 0) {
+    showNotice(t("splitPaneCreated", { count: created }));
+    scheduleFit();
+  }
+}
+
+/** 打开会话选择器：paneId=null 走「新建窗格」，否则填充/替换该窗格。 */
+function openSplitPanePicker(paneId: string | null): void {
+  splitPaneMenuOpen.value = false;
+  void splitPane.openPicker(paneId);
+}
+
+/** 工具条「挂载其他会话」：新建一格空窗格作为落点后挑会话。 */
+function onSplitPanePickNew(): void {
+  splitPaneMenuOpen.value = false;
+  void splitPane.pickNewPane();
+}
+
+/** 分屏栏显示开关（菜单项；与工具条按钮同语义）。 */
+function onSplitPanelToggle(): void {
+  splitPaneMenuOpen.value = false;
+  if (splitPaneOpen.value) splitPane.toggleSplit();
+  else splitPane.splitOpen.value = true;
+  scheduleFit();
+}
+
+/** 选择器标题：带目标窗格时提示「为某窗格挑选会话」。 */
+const splitPanePickTitle = computed(() => {
+  const targetId = splitPanePickTarget.value;
+  if (!targetId) return t("splitPaneMirrorPick");
+  const pane = splitPaneRecords.value.find((entry) => entry.id === targetId);
+  return pane ? t("splitPanePickFor", { title: pane.title }) : t("splitPaneMirrorPick");
+});
+
 /** 镜像会话选择行的展示文本：user@host:port，缺字段时逐级回落。 */
 function splitPaneRowLabel(row: { username?: string; host?: string; port?: number }): string {
   const user = typeof row.username === "string" && row.username ? row.username : "";
@@ -3855,9 +3951,27 @@ function splitPaneRowLabel(row: { username?: string; host?: string; port?: numbe
 const splitHostStyle = computed<Record<string, string>>(() => {
   const style: Record<string, string> = {};
   if (!splitPaneOpen.value || !splitPaneRecords.value.length) return style;
+  // 田字形：主窗格只占左上角一格，其余交给铺满终端区的网格。
+  // 注意：只把百分比作为 CSS 变量下发（由 terminal-host 的内联样式消费），
+  // 不能把 right/bottom 直接写到 .terminal-pane 上——那是相对定位的整块主窗格，
+  // 写 right/bottom 会把整块主窗格连同分屏网格一起往左上挪出屏幕（黑屏/溢出）。
+  if (splitTileMode.value) {
+    style["--dbx-tile-right"] = `${splitTile.value.mainRightPercent}%`;
+    style["--dbx-tile-bottom"] = `${splitTile.value.mainBottomPercent}%`;
+    return style;
+  }
   if (splitPaneDirection.value === "row") style["--dbx-split-height"] = `${splitPaneHeight.value}px`;
   else style["--dbx-split-width"] = `${splitPaneEffectiveWidth.value}px`;
   return style;
+});
+
+/** 田字形：只收窄主终端宿主（xterm 画布）到左上角一格，分屏网格仍铺满整个终端区。 */
+const splitTileHostStyle = computed<Record<string, string> | undefined>(() => {
+  if (!splitTileMode.value) return undefined;
+  return {
+    right: `${splitTile.value.mainRightPercent}%`,
+    bottom: `${splitTile.value.mainBottomPercent}%`,
+  };
 });
 
 function scheduleFit() {
@@ -8937,6 +9051,7 @@ function closeToolbarPopovers() {
   batchTargetsOpen.value = false;
   uploadFilesOpen.value = false;
   sessionMenuOpen.value = false;
+  splitPaneMenuOpen.value = false;
   sessionMenuShellOpen.value = false;
   sessionMenuShellPickOpen.value = false;
   localShellSurfaceOpen.value = false;
@@ -9934,19 +10049,7 @@ function flagHintsSource(command: string): string {
           :aria-label="t('copySessionTab')"
           @click="openCopiedSessionTab()"
         ><Copy /></button>
-        <!-- 分屏副终端（SecureCRT tiled sessions 对标）：点击开启右侧分屏栏
-             并自动开第一个副屏（复用已认证 transport）；再点继续加窗格至上限。
-             开启后可用「镜像会话」挂载其他连接/其他 tab 的存活会话。 -->
-        <button
-          v-if="!localUiMode && !isRdpConnection && toolbarButtonVisible('splitPane')"
-          class="icon-button icon-emerald"
-          :class="{ 'is-active': splitPaneOpen }"
-          :disabled="!connectionId || !connected"
-          :title="t('splitPaneToggle')"
-          :aria-label="t('splitPaneToggle')"
-          :aria-expanded="splitPaneOpen"
-          @click="splitPane.togglePane()"
-        ><Columns3 /></button>
+        <!-- 分屏入口移驻「服务器监控」旁（见下），会话菜单保持原位置。 -->
         <!-- 会话下拉：新建 / 复制 / 命令会话 / 本地终端 / Shell 选项收敛为单入口，
              工具条不再平铺五个会话类按钮（视觉走查）。Shell 选项为同弹层视图切换
              （数据与 local/shells/list 懒加载逻辑不变）。 -->
@@ -10100,6 +10203,42 @@ function flagHintsSource(command: string): string {
         <button v-if="!localUiMode && toolbarButtonVisible('forwards')" class="icon-button icon-cyan" :title="t('forwards.title')" :aria-label="t('forwards.title')" :disabled="!connectionId" @click="forwardsOpen = true"><Network /></button>
         <!-- 监控面板入口（多服务器 dashboard 独立 tab，与连接右键 manage-monitor 同一落点）：SSH 专属，本地模式隐藏。 -->
         <button v-if="!localUiMode && canOpenMonitorPanel && toolbarButtonVisible('monitor')" class="icon-button icon-cyan" :title="t('monitor.title')" :aria-label="t('monitor.title')" :disabled="!connectionId" @click="openMonitorPanel"><Activity /></button>
+        <!-- 分屏一级入口：服务器监控图标旁。点击弹出分屏面板——方向（右列/上下）
+             + 数量（2/4/6 或自定义），先摆空窗格、再逐格点标题挑会话；右键同一按钮也开此面板。
+             窗格标题右键 = 为该窗格挑选会话（空窗格填充 / 已绑定窗格替换）。 -->
+        <div v-if="!localUiMode && !isRdpConnection && toolbarButtonVisible('splitPane')">
+          <Popover :open="splitPaneMenuOpen" @update:open="(open) => { if (!open) splitPaneMenuOpen = false; }">
+            <PopoverAnchor as-child>
+              <button
+                class="icon-button icon-emerald"
+                :class="{ 'is-active': splitPaneOpen }"
+                :disabled="!connectionId || !connected"
+                :title="t('splitPaneMenuTitle')"
+                :aria-label="t('splitPaneMenuTitle')"
+                :aria-expanded="splitPaneOpen"
+                @click.stop="toggleSplitPaneMenu"
+                @contextmenu.prevent.stop="openSplitPaneMenu"
+              ><Columns3 /></button>
+            </PopoverAnchor>
+            <PopoverContent class="popover split-menu-popover" align="start" :side-offset="5">
+              <h3>{{ t("splitPaneMenuTitle") }}</h3>
+              <!-- 布局选择器（对标 Windows 贴边 / iTerm2 的网格示意）：一整片小方格，
+                   鼠标滑到哪一格，就从左上角到该格形成一个矩形选区（阴影高亮）；
+                   矩形的列×行就是分屏预览，点一下按该矩形摆空窗格。 -->
+              <section class="split-menu-section">
+                <span class="split-menu-label">{{ t("splitPaneLayoutLabel") }}</span>
+                <div v-if="splitPaneCountMax <= 1" class="split-menu-hint">{{ t("splitPaneMaxPanes", { max: SPLIT_GROUP_MAX - 1 }) }}</div>
+                <template v-else>
+                  <SplitLayoutPicker :max-total="splitLayoutMaxTotal" :t="t" @create="onSplitLayoutCreate" />
+                </template>
+              </section>
+              <hr class="session-menu-separator" />
+              <button type="button" class="session-menu-item" @click="onSplitPanePickNew()"><TerminalIcon /><span>{{ t("splitPaneMirror") }}</span></button>
+              <button type="button" class="session-menu-item" @click="onSplitPanelToggle()"><LayoutGrid /><span>{{ splitPaneOpen ? t("splitPaneHide") : t("splitPaneShow") }}</span></button>
+              <p class="split-menu-hint">{{ t("splitPaneMenuHint") }}</p>
+            </PopoverContent>
+          </Popover>
+        </div>
         <!-- 鲸鱼按钮独立开合 Docker 浮窗；不占用监控工作台 tab。 -->
         <button v-if="toolbarButtonVisible('docker')" class="icon-button icon-blue" :class="{ 'is-active': dockerOpen }" :title="t('docker.toolbarTitle')" :aria-label="t('docker.toolbarTitle')" :aria-pressed="dockerOpen" @click.stop="toggleDockerPanel"><DockerWhaleLogo /></button>
         <label v-if="!localUiMode" class="follow-directory-control" :title="t('followTerminal')">
@@ -10397,20 +10536,25 @@ function flagHintsSource(command: string): string {
              低于浮层 z-index 2），xterm 左 padding 随 --dbx-gutter-width 加宽，
              不遮文本；drop-overlay/搜索面板/诊断浮层定位不受影响。 -->
         <TerminalGutter v-if="gutterVisible" :rows="gutterRows" :width="gutterWidth" />
-        <div ref="terminalHost" class="terminal-host" :class="{ 'bell-flash': terminalBellFlash, 'terminal-h-scroll': terminalBehavior.noWrap }" @mousedown.middle="handleTerminalMiddleClick" />
+        <div ref="terminalHost" class="terminal-host" :class="{ 'bell-flash': terminalBellFlash, 'terminal-h-scroll': terminalBehavior.noWrap }" :style="splitTileHostStyle" @mousedown.middle="handleTerminalMiddleClick" />
         <!-- 分屏副终端列（对标 CRT tiled sessions）：绝对定位贴右缘，宽度可拖
              分隔条调整（偏好落 ssh-split-pane-width）；主 terminal-host 经
              .split-active 收窄右缘让位。窗格纵向堆叠，副屏各自独立 xterm。 -->
         <template v-if="splitPaneOpen && splitPaneRecords.length">
-          <div class="split-divider" :class="{ 'split-divider-row': splitPaneDirection === 'row' }" :aria-orientation="splitPaneDirection === 'row' ? 'horizontal' : 'vertical'" role="separator" @pointerdown.prevent="onSplitDividerPointerDown" />
+          <div v-if="!splitTileMode" class="split-divider" :class="{ 'split-divider-row': splitPaneDirection === 'row' }" :aria-orientation="splitPaneDirection === 'row' ? 'horizontal' : 'vertical'" role="separator" @pointerdown.prevent="onSplitDividerPointerDown" />
           <div
             class="split-column"
-            :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid, 'split-grid-fixed': splitPaneGrid && splitPaneGroupColumns > 0 }"
-            :style="splitPaneDirection === 'row'
-              ? { height: `${splitPaneHeight}px` }
-              : { width: `${splitPaneEffectiveWidth}px`, '--dbx-split-grid-cols': splitPaneGroupColumns || undefined }"
+            :class="{ 'split-row': splitPaneDirection === 'row', 'split-grid': splitPaneGrid, 'split-grid-fixed': splitPaneGrid && splitPaneGroupColumns > 0, 'split-tile': splitTileMode }"
+            :style="splitTileMode
+              ? { '--dbx-tile-cols': splitTile.columns, '--dbx-tile-rows': splitTile.rows }
+              : splitPaneDirection === 'row'
+                ? { height: `${splitPaneHeight}px` }
+                : { width: `${splitPaneEffectiveWidth}px`, '--dbx-split-grid-cols': splitPaneGroupColumns || undefined }"
           >
-            <div v-if="splitPaneGrid" class="split-grid-bar">
+            <!-- 田字形：第一格留给主窗格（主 terminal-host 用 right/bottom 留白占住），
+                 从第二格开始行主序铺副窗格。 -->
+            <div v-if="splitTileMode" class="split-tile-main-slot" aria-hidden="true" />
+            <div v-if="splitPaneGrid && !splitTileMode" class="split-grid-bar">
               <span class="split-grid-bar-label">{{ t("splitGroupColumns") }}</span>
               <button
                 v-for="choice in SPLIT_GROUP_COLUMN_CHOICES"
@@ -10431,24 +10575,30 @@ function flagHintsSource(command: string): string {
               :no-wrap="terminalBehavior.noWrap"
               :grid="splitPaneGrid"
               @move="(delta) => splitPaneMovePane(entry.id, delta)"
+              @pick="openSplitPanePicker(entry.id)"
             />
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">
-                <h3>{{ t("splitPaneMirrorPick") }}</h3>
+                <h3>{{ splitPanePickTitle }}</h3>
                 <button type="button" class="icon-button compact" :title="t('cancel')" :aria-label="t('cancel')" @click="splitPane.closePicker()"><X /></button>
               </header>
               <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
-              <p v-else-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               <template v-else>
-                <button
-                  v-for="row in splitPanePickRows"
-                  :key="row.sessionId"
-                  type="button"
-                  class="session-menu-item split-picker-row"
-                  @click="splitPane.attachPane(row)"
-                >
-                  <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
-                </button>
+                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。连接编排归宿主
+                     （#327 结论：插件不提供保存连接的一键式拨号入口），这里只做镜像。 -->
+                <section v-if="splitPanePickRows.length" class="split-picker-section">
+                  <span class="split-picker-section-label">{{ t("splitPaneActiveLabel") }}</span>
+                  <button
+                    v-for="row in splitPanePickRows"
+                    :key="row.sessionId"
+                    type="button"
+                    class="session-menu-item split-picker-row"
+                    @click="splitPane.attachPane(row)"
+                  >
+                    <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
+                  </button>
+                </section>
+                <p v-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               </template>
             </div>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区
@@ -11202,6 +11352,9 @@ function flagHintsSource(command: string): string {
           <!-- #304 快速分屏入口下沉到右键菜单：一次动作并行开满窗格（SSH 模式专属），
                分屏未开时首个成功会话会把分屏栏带出来，无需先点工具条按钮。 -->
           <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.addPanes(3)"><LayoutGrid />{{ t("splitPaneQuickFill") }}</ContextMenuItem>
+          <!-- 右键分屏（跨会话）：先定方向，再挑一格存活会话填进新窗格。 -->
+          <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.setDirection('column'); onSplitPanePickNew()"><Columns3 />{{ t("splitPaneDirectionRight") }}</ContextMenuItem>
+          <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.setDirection('row'); onSplitPanePickNew()"><Rows3 />{{ t("splitPaneDirectionBottom") }}</ContextMenuItem>
           <ContextMenuItem :disabled="!connected" @select="sendSudoRefresh"><ShieldCheck />{{ t("sudoRefresh.title") }}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem :disabled="!connected || terminalTransferBusy || !canWrite" @select="chooseZmodem"><FileUp />{{ t("zmodemUpload") }}</ContextMenuItem>
