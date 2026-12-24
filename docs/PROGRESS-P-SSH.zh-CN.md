@@ -5132,4 +5132,35 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 - 待报告人反馈：#361（beta.1 复测）、#350（报告人称 0.7.21 仍复现，待用 beta.1 复测并录屏）、#358（同名主机区分已交付；集中视图 / SFTP 偶发卡住 / 批量建连待报告人补充，批量建连依赖宿主）。
 - 未收口：#352 上传链路（报告人 12-15 反馈仍失败，见上节遗留）；#327 连接列表多选入口依赖宿主；#108 堡垒机多目标自选仍在规划；#368 待 PR #369 修改。
 
+## 快速命令导出 · 上传同名策略与落点可见性 · sz 双开目录复查（2026-12-24，issues #371 / #370 / #350，分支 `followup/ssh/issue371-370-350`）
+
+### #371 快速命令导出（feature）
+
+**问题**（2026-12-23）：快速命令只有新建与导入，无导出，逐条重建费时费力。
+
+**实施**：`lib/quickCommandImport.ts` 新增 `serializeQuickCommandExport`——序列化为导入可回读的通用数组格式 `[{name, command}]`（分组字段不导出：导入 schema 无组字段，写进文件也会被读侧丢弃，保持严格对称）；落盘复用 `lib/sanitizedDownload.ts` 的 `exportSanitizedJson`（saveFile → fileTransfer → 顶层窗口浏览器下载兜底，与 ImportWizard 同通道）；入口在设置·终端快速命令管理节的导入按钮旁（空清单禁用），事件链 QuickCommandsSection `export` → SettingsDialog `export-quick-commands` → App `exportQuickCommands`（成功 notice 计数、失败 showError）。单测：round-trip / 特殊字符（引号、反斜杠、换行、tab、emoji）/ 空集合 / 分组字段丢弃。文案 `quickCommandsExport` / `quickCommandsExportDone` 七语全补。
+
+### #370 上传同名策略与上传路径（audit + 增量）
+
+**调查结论**（报告人 2026-12-21 在 0.7.23 上提出，两项均已有能力、无缓存类 bug）：
+
+1. **「不会覆盖文件 / 没有覆盖上传模式」**：重名冲突策略在前端层决定（`resolveUploadDuplicateName`，composables/useUploadDuplicatePolicy.ts，#284 / 0.7.14），三策略齐备且持久化——`rename`（默认，服务端 rename-unique 让位）/ `ask`（弹窗覆盖/重命名/取消跳过 + 应用到本批，App.vue 传输面板弹窗）/ `overwrite`（直接覆盖免探测）；设置入口在 设置 → 传输 → 上传设置 → 远端同名策略（SettingsTransferPane，#337 / 0.7.17）。默认 rename 会静默让位改名（防数据丢失——#337 曾修复 rename-unique 探测极性反转导致的静默覆盖数据丢失），报告人看到「不会覆盖」即此默认行为；「没有覆盖模式」实为设置项未被发现。sidecar 无需新参数（前端解析最终文件名后传 remotePath），无协议改动。
+2. **「上传路径不随当前目录自动更新」**：SFTP 面板上传目标 = 发起上传时刻的 SFTP 当前浏览目录（useTransferQueue.ts `dir = targetDir ?? currentPath.value`，响应式读取，无缓存/初始值问题）；终端 cwd 跟踪能力已存在——`terminalCwd`（OSC 7/633/1337 上报 + 插件注入 shell 集成 hook，跨重连存活）、「跟随终端」开关（面板目录持续同步终端 cwd，默认关）、「定位到终端目录」一次性按钮、终端拖拽落点询问默认选中 cwd；终端右键上传走 zmodem/trzsz（rz 协议原生落在 shell cwd）。报告人遇到的是「跟随终端」默认关闭时面板目录只在面板导航时变化——by design。
+
+**残余缺口与实施**：默认 rename 让位改名后「文件去了哪、叫什么名」在传输卡上不可见（同名让位的文件名只在卡标题体现、目标目录完全不显示）。已补：`TransferTask` 新增 `remotePath`（start 落地一次性写入、进度事件透传首见值），上传任务卡新增落点路径行（文件夹整包卡不外显隐藏归档路径）；让位改名后卡上直接可见 `…/a(1).bin`。单测：落点写入 / 事件透传不丢 / 让位改名后路径反映新名。
+
+### #350 sz 下载双开目录（残余路径复查，audit）
+
+**复查结论**：未发现自动双开的残余代码路径。单次 sz 正常收尾只可能触发一次 `local/reveal`，三层守卫覆盖全部竞态：
+
+- `receiveZmodemSession`（lib/terminalZmodem.ts）`settled` 单次结算——session promise 只 settle 一次；
+- `finishZmodemUpload` `wasActive` / 完成回调 `finalized` 守卫（0.7.19 `cd286987`）——容错收尾与正常收尾互斥，二次完成事件返回 false 不再播报/reveal；
+- `.then` 回调头部 `session.aborted()` 早退——容错分支已 abort 的会话不再进入完成回调。
+
+**调用点清单**（`local/reveal` 全量）：自动触发仅 useZmodem.ts 两处（正常收尾 L402 / 容错收尾 L255，互斥）；手动触发：完成横幅「在文件夹中显示」按钮（useZmodem L257/L404、useSftpDownload L258）、传输卡/历史/录制按钮（revealTransferTarget）、外部编辑定位（useExternalEdits L292）。维护者两个怀疑点均排除：横幅出现不会自动 reveal（reveal 在 showNotice 之前独立触发一次）；reka-ui Toast 视口仅在配置热键时自聚焦（ToastViewport.js `onKeyStroke(hotkey)`），横幅按钮不会获得焦点，回车不可能误触。0.7.21 上的复现最可能是自动定位 + 手动横幅按钮的叠加（按钮在自动定位已开窗后仍保留 8s，点击即第二个窗口）——属显式用户意图，非残余代码路径。
+
+**回归加固**：新增整场会话级测试——真实 zmodem.js 帧流跑完 ZRQINIT → ZFILE → ZDATA → ZFIN/"OO" → 收尾，断言 `local/reveal` 恰好一次且完成横幅带 revealInFolder 动作（0.7.19 的既有测试只钉了 finishZmodemUpload 幂等，未钉完整收尾流）。
+
+**验证**：前端 `vue-tsc` 通过；vitest 全量 356 文件 / 3630 用例通过（含本轮新增：导出序列化 3 例、落点路径 2 例、sz 整场会话 reveal 单次 1 例；结构守卫行数预算按惯例 +20/+3 注释后通过）；后端 `cargo test` 1830 通过 / 0 失败 / 1 ignored（无后端改动）。新增文案七语全补（#371）；#370/#350 无新增文案（落点路径为无标签 mono 行）。
+
 **PR #369 评审**（跨会话分屏，外部贡献者，未合并）：CI 12 项全绿；本地 typecheck、vitest 3653 用例、`cargo test` 1830 用例通过，但需修改后再合——① 移除了工具条「一键分屏」且无等价入口；② 保存连接直拨缺少 #327 的凭据回推与失败重试（sidecar 对未注册连接报 `Connection is not active`），主场景大概率拨号失败；③ 拨号后立即 `ssh/terminal/replay`，此时 xterm 未挂载、回放帧被丢弃，窗格大概率空白；另有保存连接列表未按连接类型过滤（会列到本地 Shell / Telnet / Serial / VNC / RDP）、issue 引用误写 #372、新增本仓库从未用过的 `## [未发布]` 小节等问题。②③ 为代码走读结论，未在真实主机验证。属新功能，并入需先发 0.7.24-beta.1。

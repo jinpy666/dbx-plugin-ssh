@@ -33,7 +33,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   //      onDeleted 接线 + reconcileSftpDeletion（列表/选中/侧栏树三处摘除）。
   // +58：W09 命令历史四项加固接线（resolveEnterCommand/lineReplaced 接线、远端
   //      历史导入合并与时间戳、times/meta 容量跟环上限、面板开启期间就地刷新）。
-  "./App.vue": 12917,
+  // +20：issue #371 快速命令导出接线（serializeQuickCommandExport +
+  //      exportSanitizedJson 落盘 handler）+ issue #370 上传任务卡落点路径行。
+  "./App.vue": 12937,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -45,7 +47,8 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +31：W03 批量删除单 RPC mock（sftp/deleteMany / sudo/removeMany 逐路径
   //      摘除 + {deleted, failed} 契约 + 段边界助手 isMockPathAtOrUnder）。
   "./mockDbxHost.ts": 2455,
-  "./components/SettingsDialog.vue": 1880,
+  // +3：issue #371 export-quick-commands 事件透传（emit 类型 + 转发）。
+  "./components/SettingsDialog.vue": 1883,
   "./composables/useCommandSuggestions.ts": 652,
 };
 
