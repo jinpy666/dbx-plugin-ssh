@@ -143,6 +143,38 @@ describe("useZmodem completion is one-shot (issue #350)", () => {
     // 否则同一次 sz 下载会把下载目录打开两次。
     expect(composable.finishZmodemUpload()).toBe(false);
   });
+
+  it("a full sz download auto-reveals the saved folder exactly once (issue #350)", async () => {
+    // 整场会话级回归锚点：正常收尾（session settle）路径的 local/reveal
+    // 必须恰好一次——0.7.19 修的是「容错收尾 × 正常收尾」双路径，这里把
+    // 「单次 sz = 单次自动定位」钉在真实 zmodem.js 帧流上。完成横幅仍带
+    // 「在文件夹中显示」动作按钮（手动二次定位是显式用户意图，不属于
+    // 自动双开）。
+    let revealCount = 0;
+    const invoke = vi.fn(async (method: string) => {
+      if (method === "local/reveal") revealCount += 1;
+      if (method === "local/saveFile") return { localPath: "/tmp/dl/a.log", name: "a.log" };
+      return {};
+    });
+    const { composable, sentToRemote, showNotice } = mountZmodem({
+      invoke,
+      probeLocalCapabilities: vi.fn(async () => ({ canSaveLocal: true, downloadsDir: "/tmp/dl" })),
+    });
+
+    await feedOfferedFile(composable, sentToRemote);
+    composable.consumeFrameViaZmodem(new Uint8Array(bin32Header(0x0b, u32le(3))));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("local/saveFile", expect.anything(), { timeoutMs: ZMODEM_SAVE_TIMEOUT_MS }));
+    composable.consumeFrameViaZmodem(new Uint8Array(hexHeader(0x08)));
+    composable.consumeFrameViaZmodem(new Uint8Array(bytes("OO")));
+    await vi.waitFor(() => expect(composable.zmodemState.value).toBe("idle"));
+
+    expect(showNotice).toHaveBeenCalledWith("zmodemReceiveComplete", expect.any(Array));
+    const bannerActions = showNotice.mock.calls.find(([message]) => message === "zmodemReceiveComplete")?.[1] ?? [];
+    expect(bannerActions.some((action) => action.label === "revealInFolder")).toBe(true);
+    // 关键断言：收尾尘埃落定后再给一个事件循环余量，自动 reveal 仍只有一次。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(revealCount).toBe(1);
+  });
 });
 
 // issue #361：sz 下载失败后的三个现象同源——失败提示不可见、结束帧
