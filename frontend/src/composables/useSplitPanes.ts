@@ -69,6 +69,13 @@ export interface SplitPaneRuntime {
   lastSequence: number;
   pending: Map<number, SplitPaneFrame>;
   replayInFlight: boolean;
+  /**
+   * 待对当前 sessionId 做一次 `ssh/terminal/replay` 回填（镜像/替换会话后置位）。
+   * 真正的 replay 调用时机不在绑定时，而是 SplitTerminalPane 里 xterm 挂载
+   * （ready）之后由 markPaneReady 触发——回放帧在 xterm 就绪前写不进去，早于
+   * 挂载调用会把首屏内容丢光（白屏）。
+   */
+  replayPending: boolean;
 }
 
 export interface UseSplitPanesDeps {
@@ -289,7 +296,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false, replayPending: false } });
     panes.value = [...panes.value, record];
     try {
       const info = await deps.invoke<{ sessionId?: string }>("ssh/session/open", {
@@ -319,22 +326,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
       deps.showError(cause, "terminal");
     }
-  }
-
-  /**
-   * #304 快速多窗格：一次动作并行开 `count` 个副屏（截断到剩余配额）。
-   * 与用户快速连点 addPane 完全同一条会话管线，只是并行触发——addPane 在
-   * 首个 await 前同步登记窗格记录，并行调用因此互不抢占配额、标题唯一；
-   * 单个会话打开失败只影响该窗格（落断开态），不回滚其余窗格。
-   */
-  async function addPanes(count: number): Promise<void> {
-    if (panes.value.length >= SPLIT_PANE_MAX) {
-      deps.notify(deps.t("splitPaneMaxPanes", { max: SPLIT_PANE_MAX }));
-      return;
-    }
-    const quota = Math.min(Math.max(Math.floor(count), 0), SPLIT_PANE_MAX - panes.value.length);
-    if (quota <= 0) return;
-    await Promise.all(Array.from({ length: quota }, () => addPane()));
   }
 
   /** #327 多连接分屏组（逻辑见 useSplitGroup）。 */
@@ -367,11 +358,14 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   }
 
   function drainPane(runtime: SplitPaneRuntime): void {
-    // #369 review：xterm 实例尚未挂载（sessionId 变化 → SplitTerminalPane watch
-    // → nextTick 重建实例的窗口期）时不能落屏——直接 write 会丢掉挂载前到达的
-    // 回放/广播帧（首帧丢失、白屏）。帧先留在 pending，mountPane 挂好实例后再
-    // 统一按序回放。
-    if (!runtime.terminal) return;
+    // xterm 尚未挂载（ready 之前）：帧留在 pending 里等 markPaneReady 再按序
+    // 落屏——此前这里会直接消费掉帧（terminal 为 undefined 写不进去），早到
+    // 的首屏输出因此丢失。积压超上限时整批丢弃，由 ready 后的 replay 从环形
+    // 缓冲补回（lastSequence 未推进）。
+    if (!runtime.terminal) {
+      if (runtime.pending.size > PENDING_FRAME_LIMIT) runtime.pending.clear();
+      return;
+    }
     let frame = runtime.pending.get(runtime.lastSequence + 1);
     while (frame) {
       runtime.pending.delete(runtime.lastSequence + 1);
@@ -422,8 +416,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       const runtime = internal.runtime;
       if (runtime.terminal) resizePane(paneId, runtime.terminal.cols, runtime.terminal.rows);
     });
-    // #369 review：实例就绪后补写挂载间隙攒下的帧（回放与广播输出按序落屏）。
-    drainPane(internal.runtime);
   }
 
   /** 组件卸载（窗格关闭/工作台拆除）时释放 xterm 实例；会话关闭由 closePane 负责。 */
@@ -437,6 +429,43 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     }
     internal.runtime.terminal = undefined;
     internal.runtime.fit = undefined;
+  }
+
+  /**
+   * 副屏 xterm ready 之后由 SplitTerminalPane 调用（对齐主会话终端的挂载时序）：
+   * 1) 先把挂载前缓冲的帧按序写进刚建好的 xterm（drainPane 在无 terminal 时
+   *    不再消费帧，所以这些帧还在 pending 里）；
+   * 2) 若本窗格有待回填的 replay（镜像/替换会话），此刻才发
+   *    `ssh/terminal/replay`——回放帧经二进制广播回到 acceptFrame 落屏，成功后
+   *    把窗格从 connecting 置为 connected。早于 xterm ready 调用回放会把首屏
+   *    内容丢光（白屏）。
+   */
+  function markPaneReady(paneId: string): Promise<void> {
+    const internal = internals.get(paneId);
+    if (!internal) return Promise.resolve();
+    const { runtime, record } = internal;
+    drainPane(runtime);
+    if (!runtime.replayPending || !record.sessionId) return Promise.resolve();
+    runtime.replayPending = false;
+    runtime.replayInFlight = true;
+    const sessionId = record.sessionId;
+    return deps.invoke("ssh/terminal/replay", { sessionId, afterSequence: runtime.lastSequence }, { timeoutMs: 30_000 })
+      .then(() => {
+        // 回放期间窗格可能被关闭或替换成别的会话：只认仍绑定同一会话的记录。
+        if (internals.get(paneId) !== internal || record.sessionId !== sessionId) return;
+        if (record.state === "connecting") {
+          record.state = "connected";
+          const index = panes.value.findIndex((entry) => entry.id === paneId);
+          if (index >= 0) panes.value[index] = { ...panes.value[index], state: "connected" };
+        }
+      })
+      .catch((cause) => {
+        if (internals.get(paneId) !== internal || record.sessionId !== sessionId) return;
+        markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        runtime.replayInFlight = false;
+      });
   }
 
   function handlePaneInput(paneId: string, data: Uint8Array): void {
@@ -540,7 +569,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     toggleDirection,
     setDirection,
     addPane,
-    addPanes,
     addEmptyPanes,
     pickNewPane,
     openConnectionPanes,
@@ -554,6 +582,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     runtimeFor,
     mountPane,
     unmountPane,
+    markPaneReady,
     setWidth,
     setHeight,
     disposeAll,

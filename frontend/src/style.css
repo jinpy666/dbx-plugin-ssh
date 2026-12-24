@@ -1625,15 +1625,6 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .split-picker-head h3 { font-size: 12px; margin: 0; }
 .split-picker-empty { font-size: 12px; }
 .split-picker-row { width: 100%; }
-.split-picker-section { display: flex; flex-direction: column; gap: 1px; }
-.split-picker-section + .split-picker-section { margin-top: 4px; }
-.split-picker-section-label {
-  padding: 2px 2px 3px;
-  color: var(--muted-foreground, #8a8f98);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
 /* 空窗格占位：尚未绑定会话时给出明确落点（点击 = 打开会话选择器）。 */
 .split-pane-empty {
   display: flex;

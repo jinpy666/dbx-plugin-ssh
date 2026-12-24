@@ -35,19 +35,18 @@ const LINE_ALLOWLIST: Record<string, number> = {
   //      历史导入合并与时间戳、times/meta 容量跟环上限、面板开启期间就地刷新）。
   // +20：issue #371 快速命令导出接线（serializeQuickCommandExport +
   //      exportSanitizedJson 落盘 handler）+ issue #370 上传任务卡落点路径行。
-  // +154：#372 跨会话分屏接线（工具条一级分屏菜单、空窗格创建与定向选择、
-  //      右键定向分屏、窗格替换选择器入口）+ 布局图格菜单；
-  //      -25：#369 review 移除保存连接直拨（选择器只列存活会话）。
-  "./App.vue": 13090,
+  // +143：#372 跨会话分屏接线（工具条分屏布局菜单、空窗格、右键定向分屏、
+  //      按窗格挑会话与 replay 就绪时序；已按评审移除快速分屏/保存连接直拨）。
+  "./App.vue": 13080,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
   // +14：sz/ZMODEM 零保存提示与保存超时兜底文案（每语 2 个 key，issue #361）。
   // +7：issue #360 续作 sftpBatch.selectEntry 七语（每语 1 个 key）。
   // +9：W03 sftpBatch.deleteFailed 七语（每语 1 个 key + 2 条注释）。
-  // +118：#372 分屏菜单 / 空窗格 / 定向选择 / 布局图格 / 保存连接七语；
-  //       -21：#369 review 移除保存连接三键 ×7 语。
-  "./lib/i18n.ts": 5150,
+  // +83：#372 跨会话分屏七语文案（布局菜单 / 空窗格 / 定向填充 / 显示隐藏；
+  //      已删已移除入口对应的保存连接与快速分屏文案）。
+  "./lib/i18n.ts": 5136,
   // +4：issue #361 分块本机落盘 local/save/{start,chunk,finish,cancel} mock 分支。
   // +31：W03 批量删除单 RPC mock（sftp/deleteMany / sudo/removeMany 逐路径
   //      摘除 + {deleted, failed} 契约 + 段边界助手 isMockPathAtOrUnder）。

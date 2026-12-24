@@ -5,6 +5,11 @@
  * 从 useSplitPanes 抽出（单文件体积守卫）：这里只做「会话 → 窗格」的绑定决策，
  * 不碰 xterm 实例与帧队列——挂载/帧路由仍由 useSplitPanes + SplitTerminalPane
  * 负责，两者按 sessionId 变化对齐。
+ *
+ * 回放时机：绑定/替换会话时只把 `runtime.replayPending` 置位并落 connecting
+ * 态，真正的 `ssh/terminal/replay` 由 SplitTerminalPane 在 xterm ready 之后
+ * 调 useSplitPanes.markPaneReady 触发（与主会话终端挂载时序一致）。早于 xterm
+ * 挂载调用 replay 时回放帧没有人接，挂载后首屏会白屏。
  */
 import { ref, type Ref } from "vue";
 import { randomUUID } from "../lib/uuid";
@@ -43,6 +48,17 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     if (index >= 0) panes.value[index] = { ...record };
   }
 
+  /** 释放旧 xterm（若有）：替换会话时先摘掉旧实例，新帧只进 pending 等新实例 ready。 */
+  function detachTerminal(internal: SplitPaneInternal): void {
+    try {
+      internal.runtime.terminal?.dispose();
+    } catch {
+      /* 已释放则忽略 */
+    }
+    internal.runtime.terminal = undefined;
+    internal.runtime.fit = undefined;
+  }
+
   /**
    * 先摆布局、后挑会话：新建 `count` 个空窗格占位（不连接任何会话），用户再
    * 逐个点窗格标题从存活会话里挑一个填进去。数量截断到剩余配额，创建后自动
@@ -69,7 +85,10 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
         state: "empty",
         error: "",
       };
-      internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+      internals.set(paneId, {
+        record,
+        runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false, replayPending: false },
+      });
       created.push(record);
     }
     panes.value = [...panes.value, ...created];
@@ -91,8 +110,6 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     pickLoading.value = true;
     pickRows.value = [];
     const targetSessionId = pickTarget.value ? internals.get(pickTarget.value)?.record.sessionId ?? "" : "";
-    // 连接编排归宿主（#327 结论：插件不提供一键式连接分屏入口），选择器只列
-    // 存活会话做镜像挂载；列表失败按原有错误链路提示。
     try {
       const result = await deps.invoke<{ sessions?: SplitPaneSessionSummary[] }>("ssh/sessions/list", {}, { timeoutMs: 10_000 });
       const ownWorkbenchId = deps.workbenchId();
@@ -141,30 +158,22 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    // replayPending：xterm ready 后由 SplitTerminalPane → markPaneReady 请求回放。
+    internals.set(paneId, {
+      record,
+      runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false, replayPending: true },
+    });
     panes.value = [...panes.value, record];
     pickOpen.value = false;
     pickTarget.value = null;
     splitOpen.value = true;
-    try {
-      // 历史回放：帧经 ssh/terminal/out/{id} 广播回来，acceptFrame 按序去重落屏。
-      await deps.invoke("ssh/terminal/replay", { sessionId: summary.sessionId, afterSequence: 0 }, { timeoutMs: 30_000 });
-      const target = internals.get(paneId);
-      if (target && target.record.state === "connecting") {
-        target.record.state = "connected";
-        const index = panes.value.findIndex((entry) => entry.id === paneId);
-        if (index >= 0) panes.value[index] = { ...panes.value[index], state: "connected" };
-      }
-    } catch (cause) {
-      // 会话可能在挂载间隙退出：保持窗格并给出错误文本，不自动移除。
-      markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
-    }
   }
 
   /**
    * 把会话绑定到既有窗格：空窗格直接填充，已绑定窗格按「替换」处理——旧会话
    * 属于本工作台的随替换关闭，镜像会话只摘除。终端实例由 SplitTerminalPane
-   * 按 sessionId 变化重建，这里只重置运行时序号并重新回放。
+   * 按 sessionId 变化重建；这里重置运行时序号、摘掉旧 xterm 并置 replayPending，
+   * 等新 xterm ready 后由 markPaneReady 回放。
    */
   async function rebindPane(paneId: string, summary: SplitPaneSessionSummary): Promise<void> {
     const internal = internals.get(paneId);
@@ -176,6 +185,9 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     internal.runtime.pending.clear();
     internal.runtime.lastSequence = 0;
     internal.runtime.replayInFlight = false;
+    // 旧 xterm 属于被替换掉的旧会话：立刻释放，避免新会话在重建完成前把帧
+    // 写进旧实例（帧路由只按 sessionId 找 runtime，不认终端归属）。
+    detachTerminal(internal);
     if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
       void deps.invoke("ssh/session/close", { sessionId: previous.sessionId }).catch(() => undefined);
     }
@@ -190,16 +202,8 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     internal.record.mirrored = true;
     internal.record.state = "connecting";
     internal.record.error = "";
+    internal.runtime.replayPending = true;
     syncRecord(internal.record);
-    try {
-      await deps.invoke("ssh/terminal/replay", { sessionId: summary.sessionId, afterSequence: 0 }, { timeoutMs: 30_000 });
-      if (internal.record.state === "connecting") {
-        internal.record.state = "connected";
-        syncRecord(internal.record);
-      }
-    } catch (cause) {
-      markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
-    }
   }
 
   return {

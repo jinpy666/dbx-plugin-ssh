@@ -1,9 +1,8 @@
 // @vitest-environment happy-dom
-// issue #304：「希望能快速创建几个分屏子窗口」——addPanes(count) 一次动作
-// 并行开多个副屏窗格（与用户快速连点 addPane 走完全相同的会话管线，只是
-// 并行触发），并把上限/失败语义钉进回归锚点。
+// 分屏副终端（#304 / #327 / 跨会话分屏）单测：空窗格占位、按窗格定向填充会话、
+// 回放时机（xterm ready 后再 replay）、镜像/替换语义与 RPC 边界。
 import { describe, expect, it, vi } from "vitest";
-import { SPLIT_GROUP_MAX, SPLIT_PANE_MAX, useSplitPanes, type UseSplitPanesDeps } from "./useSplitPanes";
+import { SPLIT_GROUP_MAX, useSplitPanes, type UseSplitPanesDeps } from "./useSplitPanes";
 
 type InvokeMock = ReturnType<typeof vi.fn>;
 
@@ -13,6 +12,7 @@ type InvokeMock = ReturnType<typeof vi.fn>;
 type DepOverrides = {
   invoke?: InvokeMock;
   notify?: InvokeMock;
+  createPaneTerminal?: UseSplitPanesDeps["createPaneTerminal"];
 };
 
 function makeDeps(overrides: DepOverrides = {}) {
@@ -43,88 +43,7 @@ function makeDeps(overrides: DepOverrides = {}) {
   };
 }
 
-/** acceptFrame 的线格式：[stream:u8][sequence:u64 BE][data]。 */
-function frameBytes(seq: number, text: string): Uint8Array {
-  const data = new TextEncoder().encode(text);
-  const payload = new Uint8Array(9 + data.length);
-  payload[0] = 1; // 数据流（CONTROL_STREAM = 2 是控制流）
-  const view = new DataView(payload.buffer);
-  view.setBigUint64(1, BigInt(seq), false);
-  payload.set(data, 9);
-  return payload;
-}
-
-describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
-  it("一次动作开出请求数量的窗格", async () => {
-    const { deps, invoke } = makeDeps();
-    const pane = useSplitPanes(deps);
-    await pane.addPanes(2);
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(pane.panes.value.length).toBe(2);
-    expect(pane.splitOpen.value).toBe(true);
-    for (const call of invoke.mock.calls) {
-      expect(call[0]).toBe("ssh/session/open");
-    }
-  });
-
-  it("并行触发全部会话打开（不等前一个完成才开下一个）", async () => {
-    const gates: Array<(value: unknown) => void> = [];
-    const invoke = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          gates.push(resolve);
-        }),
-    );
-    const { deps } = makeDeps({ invoke });
-    const pane = useSplitPanes(deps);
-    const done = pane.addPanes(3);
-    // 同一轮微任务前 invoke 必须已被调用 3 次（串行 await 会在这里只看到 1 次）。
-    expect(invoke).toHaveBeenCalledTimes(3);
-    expect(pane.panes.value.length).toBe(3);
-    for (const resolve of gates) resolve({});
-    await done;
-    expect(pane.panes.value.every((entry) => entry.state === "connected")).toBe(true);
-  });
-
-  it("请求数超过上限时截断到 SPLIT_PANE_MAX 且标题唯一", async () => {
-    const { deps, invoke } = makeDeps();
-    const pane = useSplitPanes(deps);
-    await pane.addPanes(10);
-    expect(invoke).toHaveBeenCalledTimes(SPLIT_PANE_MAX);
-    expect(pane.panes.value.length).toBe(SPLIT_PANE_MAX);
-    const titles = new Set(pane.panes.value.map((entry) => entry.title));
-    expect(titles.size).toBe(SPLIT_PANE_MAX);
-  });
-
-  it("已达上限时只提示不再开新会话", async () => {
-    const { deps, invoke, notify } = makeDeps();
-    const pane = useSplitPanes(deps);
-    await pane.addPanes(SPLIT_PANE_MAX);
-    invoke.mockClear();
-    notify.mockClear();
-    await pane.addPanes(2);
-    expect(invoke).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(pane.panes.value.length).toBe(SPLIT_PANE_MAX);
-  });
-
-  it("单个会话打开失败不影响其余窗格（失败窗格落断开态）", async () => {
-    const invoke = vi
-      .fn()
-      .mockImplementationOnce(async () => {
-        throw new Error("channel open failed");
-      })
-      .mockImplementation(async () => ({}));
-    const { deps } = makeDeps({ invoke });
-    const pane = useSplitPanes(deps);
-    await pane.addPanes(3);
-    expect(pane.panes.value.length).toBe(3);
-    const closed = pane.panes.value.filter((entry) => entry.state === "closed");
-    const connected = pane.panes.value.filter((entry) => entry.state === "connected");
-    expect(closed.length).toBe(1);
-    expect(connected.length).toBe(2);
-    expect(closed[0].error).toContain("channel open failed");
-  });
+describe("useSplitPanes 分屏", () => {
 
   // —— #327 多连接分屏组 ——
   describe("openConnectionPanes（#327）", () => {
@@ -328,7 +247,7 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["s2"]);
     });
 
-    it("空窗格填会话：不关旧会话（还没有会话），记录转镜像并回放后置连通", async () => {
+    it("空窗格填会话：不关旧会话；replay 等 xterm ready（markPaneReady）才触发", async () => {
       const { deps, invoke } = makeDeps();
       const pane = useSplitPanes(deps);
       pane.addEmptyPanes(1);
@@ -336,27 +255,36 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       await pane.openPicker(paneId);
       invoke.mockClear();
       await pane.attachPane({ sessionId: "mirror-1", connectionId: "conn-9", host: "10.0.0.9", username: "deploy", workbenchId: "wb-2" });
+      // 绑定时 xterm 还没挂载：不发 replay，窗格停在 connecting。
+      expect(invoke.mock.calls.map((call) => call[0])).not.toContain("ssh/terminal/replay");
+      expect(pane.panes.value[0].state).toBe("connecting");
+      expect(pane.panes.value[0].subtitle).toBe("deploy@10.0.0.9");
+      // xterm ready 后才回放，回放成功置 connected。
+      await pane.markPaneReady(paneId);
       const methods = invoke.mock.calls.map((call) => call[0]);
       expect(methods).not.toContain("ssh/session/close");
-      expect(methods).toContain("ssh/terminal/replay");
+      const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
+      expect(replayCall?.[1]).toEqual({ sessionId: "mirror-1", afterSequence: 0 });
       const entry = pane.panes.value[0];
       expect(entry.id).toBe(paneId);
       expect(entry.sessionId).toBe("mirror-1");
       expect(entry.mirrored).toBe(true);
       expect(entry.state).toBe("connected");
-      expect(entry.subtitle).toBe("deploy@10.0.0.9");
     });
 
-    it("已绑定窗格替换会话：旧的随替换关闭、窗格 id 复用、回放新会话", async () => {
+    it("已绑定窗格替换会话：旧的随替换关闭、窗格 id 复用、等新 xterm ready 再回放", async () => {
       const { deps, invoke } = makeDeps();
       const pane = useSplitPanes(deps);
-      await pane.addPanes(1);
+      await pane.addPane();
       const target = pane.panes.value[0];
       await pane.openPicker(target.id);
       invoke.mockClear();
       await pane.attachPane({ sessionId: "mirror-2", host: "h2" });
       const closeCall = invoke.mock.calls.find((call) => call[0] === "ssh/session/close");
       expect(closeCall?.[1]).toEqual({ sessionId: target.sessionId });
+      expect(invoke.mock.calls.map((call) => call[0])).not.toContain("ssh/terminal/replay");
+      expect(pane.panes.value[0].state).toBe("connecting");
+      await pane.markPaneReady(target.id);
       const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
       expect(replayCall?.[1]).toEqual({ sessionId: "mirror-2", afterSequence: 0 });
       const entry = pane.panes.value[0];
@@ -364,6 +292,72 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(entry.sessionId).toBe("mirror-2");
       expect(entry.mirrored).toBe(true);
       expect(entry.state).toBe("connected");
+    });
+
+    it("xterm 挂载前到达的帧不丢：留在 pending，ready 后按序写入并接着回放剩余", async () => {
+      const written: string[] = [];
+      const terminal = {
+        options: { scrollback: 0 },
+        cols: 80,
+        rows: 24,
+        open: vi.fn(),
+        onData: vi.fn(),
+        dispose: vi.fn(),
+        resize: vi.fn(),
+        write: (data: Uint8Array) => {
+          written.push(new TextDecoder().decode(data));
+        },
+        buffer: { active: { type: "normal" } },
+        parser: { registerCsiHandler: vi.fn() },
+      };
+      const fit = { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 24 }) };
+      const { deps, invoke } = makeDeps({
+        createPaneTerminal: () => ({ terminal, fit }) as unknown as ReturnType<UseSplitPanesDeps["createPaneTerminal"]>,
+      });
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      await pane.openPicker(paneId);
+      await pane.attachPane({ sessionId: "m1", host: "h" });
+      invoke.mockClear();
+      const frame = (seq: number, text: string) => {
+        const body = new TextEncoder().encode(text);
+        const out = new Uint8Array(9 + body.length);
+        out[0] = 1;
+        new DataView(out.buffer).setBigUint64(1, BigInt(seq), false);
+        out.set(body, 9);
+        return out;
+      };
+      // xterm 尚未 ready：帧只进 pending，不写、不消费、也不提前触发 replay。
+      pane.acceptFrame("m1", frame(1, "hello "));
+      pane.acceptFrame("m1", frame(2, "world"));
+      expect(written).toEqual([]);
+      expect(invoke).not.toHaveBeenCalled();
+      expect(pane.panes.value[0].state).toBe("connecting");
+      // SplitTerminalPane 挂 xterm 并 ready：先落屏缓冲帧，再从已消费序号之后回放。
+      pane.mountPane(paneId, document.createElement("div"));
+      await pane.markPaneReady(paneId);
+      expect(written).toEqual(["hello ", "world"]);
+      const replayCall = invoke.mock.calls.find((call) => call[0] === "ssh/terminal/replay");
+      expect(replayCall?.[1]).toEqual({ sessionId: "m1", afterSequence: 2 });
+      expect(pane.panes.value[0].state).toBe("connected");
+    });
+
+    it("回放失败时窗格落到断开态并带错误文本", async () => {
+      const invoke = vi.fn(async (method: string) => {
+        if (method === "ssh/terminal/replay") throw new Error("session gone");
+        return {};
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(1);
+      const paneId = pane.panes.value[0].id;
+      await pane.openPicker(paneId);
+      await pane.attachPane({ sessionId: "m2", host: "h" });
+      await pane.markPaneReady(paneId);
+      const entry = pane.panes.value[0];
+      expect(entry.state).toBe("closed");
+      expect(entry.error).toContain("session gone");
     });
 
     it("空窗格关闭不问后端要会话关闭", () => {
@@ -374,57 +368,6 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       pane.closePane(paneId);
       expect(invoke).not.toHaveBeenCalled();
       expect(pane.panes.value.some((entry) => entry.id === paneId)).toBe(false);
-    });
-
-    it("选择器只列存活会话：不读宿主连接清单，也没有直接拨号入口（#369 review）", async () => {
-      const invoke = vi.fn(async (method: string, _params?: unknown) =>
-        method === "ssh/sessions/list"
-          ? { sessions: [{ sessionId: "live-1", workbenchId: "wb-other" }] }
-          : {},
-      );
-      const { deps } = makeDeps({ invoke });
-      const pane = useSplitPanes(deps);
-      pane.addEmptyPanes(1);
-      await pane.openPicker(pane.panes.value[0].id);
-      expect(invoke.mock.calls.every((call) => call[0] !== "host.listConnections")).toBe(true);
-      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["live-1"]);
-      expect((pane as unknown as Record<string, unknown>).attachSavedConnection).toBeUndefined();
-      expect((pane as unknown as Record<string, unknown>).pickConnections).toBeUndefined();
-    });
-
-    it("xterm 挂载前到达的帧先攒在 pending，mountPane 后按序补写（#369 review：首帧不丢）", async () => {
-      const written: string[] = [];
-      const fakeTerminal = {
-        options: { scrollback: 1000 },
-        cols: 80,
-        rows: 24,
-        buffer: { active: { type: "normal" } },
-        parser: { registerCsiHandler: vi.fn() },
-        onData: vi.fn(),
-        open: vi.fn(),
-        resize: vi.fn(),
-        write: (data: Uint8Array) => written.push(new TextDecoder().decode(data)),
-        dispose: vi.fn(),
-      };
-      const { deps } = makeDeps({
-        invoke: vi.fn(async (method: string) =>
-          method === "ssh/sessions/list" ? { sessions: [{ sessionId: "live-9", workbenchId: "wb-other" }] } : {},
-        ),
-      });
-      (deps as unknown as { createPaneTerminal: () => unknown }).createPaneTerminal = () => ({
-        terminal: fakeTerminal,
-        fit: { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 24 }) },
-      });
-      const pane = useSplitPanes(deps);
-      await pane.attachPane({ sessionId: "live-9", workbenchId: "wb-other" });
-      const paneId = pane.panes.value[0].id;
-      // 组件还没挂载（mountPane 未跑）：帧必须只进 pending，不写 xterm。
-      pane.acceptFrame("live-9", frameBytes(1, "first"));
-      pane.acceptFrame("live-9", frameBytes(2, "second"));
-      expect(written).toEqual([]);
-      // 挂载后一次性按序补写。
-      pane.mountPane(paneId, document.createElement("div"));
-      expect(written).toEqual(["first", "second"]);
     });
 
     it("setDirection 直接定轴、重复设置不翻转；toggleDirection 仍按轴翻转", () => {

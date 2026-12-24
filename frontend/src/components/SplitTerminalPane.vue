@@ -50,6 +50,8 @@ onMounted(() => {
   if (!host.value) return;
   props.split.mountPane(props.pane.id, host.value);
   syncSize();
+  // xterm 此刻才 ready：镜像/替换会话的 replay 与挂载前缓冲的帧都在这里按序落屏。
+  void props.split.markPaneReady(props.pane.id);
   resizeObserver = new ResizeObserver(() => syncSize());
   resizeObserver.observe(host.value);
 });
@@ -68,6 +70,7 @@ watch(
     if (!host.value) return;
     props.split.mountPane(props.pane.id, host.value);
     syncSize();
+    void props.split.markPaneReady(props.pane.id);
     resizeObserver = new ResizeObserver(() => syncSize());
     resizeObserver.observe(host.value);
   },

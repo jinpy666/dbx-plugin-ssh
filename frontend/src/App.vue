@@ -412,7 +412,7 @@ import TerminalGutter from "./components/TerminalGutter.vue";
 import SplitTerminalPane from "./components/SplitTerminalPane.vue";
 import SplitLayoutPicker from "./components/SplitLayoutPicker.vue";
 import { planSplitLayout, tileGeometry } from "./lib/splitLayout";
-import { SPLIT_GROUP_MAX, SPLIT_PANE_MAX, useSplitPanes } from "./composables/useSplitPanes";
+import { SPLIT_GROUP_MAX, useSplitPanes } from "./composables/useSplitPanes";
 import CommandSuggestions from "./components/CommandSuggestions.vue";
 import CompletionMenu from "./components/CompletionMenu.vue";
 import ConnectingCard from "./components/ConnectingCard.vue";
@@ -10583,22 +10583,18 @@ function flagHintsSource(command: string): string {
                 <button type="button" class="icon-button compact" :title="t('cancel')" :aria-label="t('cancel')" @click="splitPane.closePicker()"><X /></button>
               </header>
               <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
+              <p v-else-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               <template v-else>
-                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。连接编排归宿主
-                     （#327 结论：插件不提供保存连接的一键式拨号入口），这里只做镜像。 -->
-                <section v-if="splitPanePickRows.length" class="split-picker-section">
-                  <span class="split-picker-section-label">{{ t("splitPaneActiveLabel") }}</span>
-                  <button
-                    v-for="row in splitPanePickRows"
-                    :key="row.sessionId"
-                    type="button"
-                    class="session-menu-item split-picker-row"
-                    @click="splitPane.attachPane(row)"
-                  >
-                    <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
-                  </button>
-                </section>
-                <p v-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
+                <!-- 当前会话：跨 tab / 跨连接的存活会话，点击即镜像挂载（只读复用源会话 PTY）。 -->
+                <button
+                  v-for="row in splitPanePickRows"
+                  :key="row.sessionId"
+                  type="button"
+                  class="session-menu-item split-picker-row"
+                  @click="splitPane.attachPane(row)"
+                >
+                  <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
+                </button>
               </template>
             </div>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区
@@ -10608,9 +10604,6 @@ function flagHintsSource(command: string): string {
               <button type="button" class="split-footer-button" :title="t('splitPaneLayout')" :aria-label="t('splitPaneLayout')" @click="onSplitDirectionToggle">
                 <Rows3 v-if="splitPaneDirection === 'column'" /><Columns3 v-else />
               </button>
-              <!-- #304 快速多窗格：一次并行开满剩余窗格（对标 xterminal 的一键多分屏），
-                   会话打开与逐个 + 完全同管线（复用已认证 transport），只是并行触发。 -->
-              <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneQuickFill')" :aria-label="t('splitPaneQuickFill')" @click="splitPane.addPanes(3)"><LayoutGrid /></button>
               <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneAdd')" :aria-label="t('splitPaneAdd')" @click="splitPane.addPane()"><Plus /></button>
               <button type="button" class="split-footer-button" :title="t('splitPaneMirror')" :aria-label="t('splitPaneMirror')" @click="splitPane.openPicker()"><TerminalIcon /></button>
             </div>
@@ -11349,9 +11342,6 @@ function flagHintsSource(command: string): string {
           <ContextMenuItem @select="selectAllTerminal"><TextSelect />{{ t("terminalSelectAll") }}</ContextMenuItem>
           <ContextMenuItem @select="openTerminalSearch"><Search />{{ t("terminalSearch.open") }}</ContextMenuItem>
           <ContextMenuItem @select="clearTerminal"><Eraser />{{ t("terminalClear") }}</ContextMenuItem>
-          <!-- #304 快速分屏入口下沉到右键菜单：一次动作并行开满窗格（SSH 模式专属），
-               分屏未开时首个成功会话会把分屏栏带出来，无需先点工具条按钮。 -->
-          <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.addPanes(3)"><LayoutGrid />{{ t("splitPaneQuickFill") }}</ContextMenuItem>
           <!-- 右键分屏（跨会话）：先定方向，再挑一格存活会话填进新窗格。 -->
           <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.setDirection('column'); onSplitPanePickNew()"><Columns3 />{{ t("splitPaneDirectionRight") }}</ContextMenuItem>
           <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.setDirection('row'); onSplitPanePickNew()"><Rows3 />{{ t("splitPaneDirectionBottom") }}</ContextMenuItem>

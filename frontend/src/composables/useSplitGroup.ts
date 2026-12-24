@@ -74,7 +74,7 @@ export async function openSplitGroupPanes(ctx: SplitGroupContext, targets: Split
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false, replayPending: false } });
     return { target, record, paneId, sessionId };
   });
   panes.value = [...panes.value, ...jobs.map((job) => job.record)];
