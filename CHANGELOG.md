@@ -4,11 +4,10 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
-## [未发布]
+## [0.7.25-beta.1] — 2026-12-25
 
-跨会话分屏：工具条「分屏」菜单用布局图格（格子数＝窗格数、排列＝方向）先摆空窗格，再逐格从存活会话里填上；终端右键菜单新增「左右 / 上下分屏」，一步定向开新窗格并挑会话。
-
-Cross-session split panes: the toolbar split menu lays out empty panes with layout thumbnails (cells = panes, arrangement = direction), then fills each one from the live sessions; the terminal context menu gains "split right" and "split bottom" entries that pick a direction and a session in one step.
+预发布：同一工作台跨会话分屏——布局图格选布局 · 田字形平铺 · 存活会话镜像填充（#369）。
+Pre-release: cross-session split panes within one workbench — layout thumbnails, 田 tiling, live-session mirror fill (#369).
 
 ### 新功能与增强
 

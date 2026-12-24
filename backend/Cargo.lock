@@ -884,7 +884,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-plugin-ssh"
-version = "0.7.24-beta.1"
+version = "0.7.25-beta.1"
 dependencies = [
  "aes",
  "aes-gcm",
