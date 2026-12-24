@@ -10312,6 +10312,10 @@ function flagHintsSource(command: string): string {
               <!-- 目录下载：在传文件相对路径，让长传输有可感知的推进。 -->
               <p v-if="task.currentFile" class="transfer-path mono" :title="task.currentFile">{{ task.currentFile }}</p>
               <p v-if="task.localPath" class="transfer-path mono" :title="task.localPath">{{ task.localPath }}</p>
+              <!-- 上传落点路径（issue #370）：默认改名让位/非当前目录落点在卡上
+                   直接可见，用户不用再猜文件传去了哪、叫什么名。文件夹整包上传
+                   的卡展示的是可见目录名，隐藏归档路径不外显。 -->
+              <p v-if="task.remotePath && !task.displayFolder" class="transfer-path mono" :title="task.remotePath">{{ task.remotePath }}</p>
               <!-- 目录下载部分失败的汇总由完成 toast 承担：failedCount 与终态
                    同拍赋值，终态卡随即转入历史区，活跃卡上的失败行永远渲染
                    不到（UI 回归确认），故不再放置死分支。 -->
