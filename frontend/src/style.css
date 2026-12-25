@@ -1608,32 +1608,9 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .split-footer-button svg { width: 14px; height: 14px; }
 .split-footer-button:hover:not(:disabled) { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 10%, transparent); }
 .split-footer-button:disabled { opacity: 0.5; cursor: default; }
-.split-picker {
-  position: absolute;
-  inset: 2px;
-  z-index: 8;
-  background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  display: flex;
-  flex-direction: column;
-  padding: 6px;
-  gap: 2px;
-  overflow: auto;
-}
-.split-picker-head { display: flex; align-items: center; justify-content: space-between; }
-.split-picker-head h3 { font-size: 12px; margin: 0; }
+/* 选择会话弹层：session-menu 同款紧凑列表，钉在目标窗格上（不再铺满分屏区）。 */
+.split-pick-popover { width: min(260px, calc(100vw - 24px)); max-height: min(320px, 50vh); }
 .split-picker-empty { font-size: 12px; }
-.split-picker-row { width: 100%; }
-.split-picker-section { display: flex; flex-direction: column; gap: 1px; }
-.split-picker-section + .split-picker-section { margin-top: 4px; }
-.split-picker-section-label {
-  padding: 2px 2px 3px;
-  color: var(--muted-foreground, #8a8f98);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
 /* 空窗格占位：尚未绑定会话时给出明确落点（点击 = 打开会话选择器）。 */
 .split-pane-empty {
   display: flex;
@@ -1734,7 +1711,6 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
   border-top: 1px solid var(--border);
 }
 .split-column.split-row .split-pane { min-height: 0; min-width: 220px; }
-.split-column.split-row .split-picker { inset: 2px; }
 /* #327 分屏组（>3 个副屏，监控面板「分屏打开」）：网格平铺 + 纵向滚动，列数随宽度自适应；
    每格保底 240×150，20 个连接也不会被压成不可读的细条。 */
 .split-column.split-grid {
@@ -1778,7 +1754,6 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
   pointer-events: none;
 }
 .split-column.split-tile .split-pane { pointer-events: auto; }
-.split-column.split-tile .split-picker { pointer-events: auto; }
 /* 田字形：主窗格的底部状态条只铺主窗格那一格，不横跨到副窗格下面。 */
 .terminal-pane:has(.split-column.split-tile) .batch-bar,
 .terminal-pane:has(.split-column.split-tile) .terminal-command-marker { right: var(--dbx-tile-right, 0%); }

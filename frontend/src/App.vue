@@ -1876,7 +1876,6 @@ const {
   groupColumns: splitPaneGroupColumns,
   setGroupColumns: splitPaneSetGroupColumns,
   movePane: splitPaneMovePane,
-  pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
   pickTarget: splitPanePickTarget,
@@ -3910,13 +3909,14 @@ function onSplitLayoutCreate(rows: number, cols: number): void {
   }
 }
 
-/** 打开会话选择器：paneId=null 走「新建窗格」，否则填充/替换该窗格。 */
+/** 打开会话选择器：paneId=null 走「新建窗格」，否则填充/替换该窗格。
+ *  选择器弹层锚定在目标窗格上（SplitTerminalPane），null 目标仅防御路径。 */
 function openSplitPanePicker(paneId: string | null): void {
   splitPaneMenuOpen.value = false;
   void splitPane.openPicker(paneId);
 }
 
-/** 工具条「挂载其他会话」：新建一格空窗格作为落点后挑会话。 */
+/** 工具条/分屏栏「挂载其他会话」：新建一格空窗格作为落点后挑会话。 */
 function onSplitPanePickNew(): void {
   splitPaneMenuOpen.value = false;
   void splitPane.pickNewPane();
@@ -3928,22 +3928,6 @@ function onSplitPanelToggle(): void {
   if (splitPaneOpen.value) splitPane.toggleSplit();
   else splitPane.splitOpen.value = true;
   scheduleFit();
-}
-
-/** 选择器标题：带目标窗格时提示「为某窗格挑选会话」。 */
-const splitPanePickTitle = computed(() => {
-  const targetId = splitPanePickTarget.value;
-  if (!targetId) return t("splitPaneMirrorPick");
-  const pane = splitPaneRecords.value.find((entry) => entry.id === targetId);
-  return pane ? t("splitPanePickFor", { title: pane.title }) : t("splitPaneMirrorPick");
-});
-
-/** 镜像会话选择行的展示文本：user@host:port，缺字段时逐级回落。 */
-function splitPaneRowLabel(row: { username?: string; host?: string; port?: number }): string {
-  const user = typeof row.username === "string" && row.username ? row.username : "";
-  const host = typeof row.host === "string" && row.host ? row.host : "";
-  const endpoint = user && host ? `${user}@${host}` : host || "?";
-  return typeof row.port === "number" && row.port > 0 ? `${endpoint}:${row.port}` : endpoint;
 }
 
 /** 主终端容器让位样式：column 模式供 --dbx-split-width 收窄右缘；row 模式
@@ -10574,33 +10558,14 @@ function flagHintsSource(command: string): string {
               :t="t"
               :no-wrap="terminalBehavior.noWrap"
               :grid="splitPaneGrid"
+              :pick-open="splitPanePickTarget === entry.id"
+              :pick-loading="splitPanePickLoading"
+              :pick-rows="splitPanePickRows"
               @move="(delta) => splitPaneMovePane(entry.id, delta)"
               @pick="openSplitPanePicker(entry.id)"
+              @close-pick="splitPane.closePicker()"
+              @attach="(row) => splitPane.attachPane(row)"
             />
-            <div v-if="splitPanePickOpen" class="split-picker">
-              <header class="split-picker-head">
-                <h3>{{ splitPanePickTitle }}</h3>
-                <button type="button" class="icon-button compact" :title="t('cancel')" :aria-label="t('cancel')" @click="splitPane.closePicker()"><X /></button>
-              </header>
-              <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
-              <template v-else>
-                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。连接编排归宿主
-                     （#327 结论：插件不提供保存连接的一键式拨号入口），这里只做镜像。 -->
-                <section v-if="splitPanePickRows.length" class="split-picker-section">
-                  <span class="split-picker-section-label">{{ t("splitPaneActiveLabel") }}</span>
-                  <button
-                    v-for="row in splitPanePickRows"
-                    :key="row.sessionId"
-                    type="button"
-                    class="session-menu-item split-picker-row"
-                    @click="splitPane.attachPane(row)"
-                  >
-                    <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
-                  </button>
-                </section>
-                <p v-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
-              </template>
-            </div>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区
                  右下角，不再作为 flex 项挤占窗格空间（此前 row 模式下带文字按钮
                  会吃掉一整列宽度并换行成高条）。平时半透明，悬停/聚焦显形。 -->
@@ -10612,7 +10577,7 @@ function flagHintsSource(command: string): string {
                    会话打开与逐个 + 完全同管线（复用已认证 transport），只是并行触发。 -->
               <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneQuickFill')" :aria-label="t('splitPaneQuickFill')" @click="splitPane.addPanes(3)"><LayoutGrid /></button>
               <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneAdd')" :aria-label="t('splitPaneAdd')" @click="splitPane.addPane()"><Plus /></button>
-              <button type="button" class="split-footer-button" :title="t('splitPaneMirror')" :aria-label="t('splitPaneMirror')" @click="splitPane.openPicker()"><TerminalIcon /></button>
+              <button type="button" class="split-footer-button" :title="t('splitPaneMirror')" :aria-label="t('splitPaneMirror')" @click="onSplitPanePickNew"><TerminalIcon /></button>
             </div>
           </div>
         </template>

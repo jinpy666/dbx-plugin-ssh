@@ -37,8 +37,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   //      exportSanitizedJson 落盘 handler）+ issue #370 上传任务卡落点路径行。
   // +154：#372 跨会话分屏接线（工具条一级分屏菜单、空窗格创建与定向选择、
   //      右键定向分屏、窗格替换选择器入口）+ 布局图格菜单；
-  //      -25：#369 review 移除保存连接直拨（选择器只列存活会话）。
-  "./App.vue": 13090,
+  //      -25：#369 review 移除保存连接直拨（选择器只列存活会话）；
+  //      -35：选择会话弹层紧凑化（全区覆盖层下放 SplitTerminalPane 锚定 Popover）。
+  "./App.vue": 13055,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -46,8 +47,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +7：issue #360 续作 sftpBatch.selectEntry 七语（每语 1 个 key）。
   // +9：W03 sftpBatch.deleteFailed 七语（每语 1 个 key + 2 条注释）。
   // +118：#372 分屏菜单 / 空窗格 / 定向选择 / 布局图格 / 保存连接七语；
-  //       -21：#369 review 移除保存连接三键 ×7 语。
-  "./lib/i18n.ts": 5150,
+  //       -21：#369 review 移除保存连接三键 ×7 语；
+  //       -7：移除不再使用的 splitPaneMirrorPick ×7 语。
+  "./lib/i18n.ts": 5143,
   // +4：issue #361 分块本机落盘 local/save/{start,chunk,finish,cancel} mock 分支。
   // +31：W03 批量删除单 RPC mock（sftp/deleteMany / sudo/removeMany 逐路径
   //      摘除 + {deleted, failed} 契约 + 段边界助手 isMockPathAtOrUnder）。
