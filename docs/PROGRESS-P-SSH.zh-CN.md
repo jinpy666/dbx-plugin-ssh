@@ -5164,3 +5164,15 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 **验证**：前端 `vue-tsc` 通过；vitest 全量 356 文件 / 3630 用例通过（含本轮新增：导出序列化 3 例、落点路径 2 例、sz 整场会话 reveal 单次 1 例；结构守卫行数预算按惯例 +20/+3 注释后通过）；后端 `cargo test` 1830 通过 / 0 失败 / 1 ignored（无后端改动）；`scripts/test.sh --skip-host` 全套 all green（release 构建打包 + MCP stdio smoke + 本地终端 smoke；SKIP：live smoke/性能基线——无测试容器、protocol matrix 未 opt-in、mock UI walkthrough——无 playwright-core、host 安装管线按 `--skip-host` 跳过）。新增文案七语全补（#371）；#370/#350 无新增文案（落点路径为无标签 mono 行）。
 
 **PR #369 评审**（跨会话分屏，外部贡献者，未合并）：CI 12 项全绿；本地 typecheck、vitest 3653 用例、`cargo test` 1830 用例通过，但需修改后再合——① 移除了工具条「一键分屏」且无等价入口；② 保存连接直拨缺少 #327 的凭据回推与失败重试（sidecar 对未注册连接报 `Connection is not active`），主场景大概率拨号失败；③ 拨号后立即 `ssh/terminal/replay`，此时 xterm 未挂载、回放帧被丢弃，窗格大概率空白；另有保存连接列表未按连接类型过滤（会列到本地 Shell / Telnet / Serial / VNC / RDP）、issue 引用误写 #372、新增本仓库从未用过的 `## [未发布]` 小节等问题。②③ 为代码走读结论，未在真实主机验证。属新功能，并入需先发 0.7.24-beta.1。
+
+## 0.7.24-beta.1 / 0.7.25-beta.1 预发与 0.7.25 正式版（2026-12-24 ～ 2026-12-25）
+
+**范围**：0.7.24-beta.1（`ssh-v0.7.24-beta.1` = 17cdb486，#371 快速命令导出、#370 上传任务卡落点路径、#350 sz 单次定位回归加固）与 0.7.25-beta.1（`ssh-v0.7.25-beta.1` = 325c51e6，#369 跨会话分屏：布局图格选布局 · 田字平铺 · 存活会话镜像填充，按评审意见重做后经 `followup/ssh/pr369-cross-session-split` 合并）。0.7.24 未发正式版，其内容随 0.7.25 一并转正。
+
+**0.7.25 转正**（2026-12-25）：沿用历史流程，插件代码与 `ssh-v0.7.25-beta.1` 完全一致，只改版本（`manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`）、`CHANGELOG.md` 的 `[0.7.25]` 小节（汇总两个 beta，条目逐条保留并标注来源 beta）与本文件；tag `ssh-v0.7.25`。
+
+**发布前核对**：
+- HEAD = `origin/main` = `ssh-v0.7.25-beta.1` = `325c51e6`；beta.1 Release 五平台 `.dbxp` + `release-candidates.json` 齐全。
+- `validate_manifests.py ssh --tag ssh-v0.7.25` 通过。
+- 沿用 beta.1 验证结论：前端 `vue-tsc`、vitest 3656 用例、`pnpm run build`、`validate_repo.py`、结构白名单 `--check` 通过；beta.1 发布管线五平台构建全绿。未重跑完整 `scripts/test.sh`（会装进真实 DBX）；正式版发布管线再跑一遍 validate 与五平台构建。
+
