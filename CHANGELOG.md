@@ -4,6 +4,17 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [未发布]
+
+分屏「选择会话」改为钉在目标窗格上的紧凑弹层（session-menu 同款列表，约 260px），不再铺满整个分屏区。
+
+The split-pane "pick session" popup is now a compact session-menu-style popover anchored to the target pane (~260px wide) instead of covering the whole split area.
+
+### 改进
+
+- **选择会话弹层紧凑化**：给窗格挑会话时弹层不再整块盖住分屏区，而是跟随目标窗格弹出的紧凑 Popover（复用 `session-menu-popover` / `session-menu-item` 既有规范，约 260px 宽、超长列表弹层内滚动）；空窗格「选择会话」按钮、窗格标题右键、工具条/分屏栏「挂载其他会话」与终端右键定向分屏的入口行为不变，分屏栏「镜像」按钮改为先补一格空窗格再开选择器（与其他入口同语义）
+  **Compact session picker for split panes.** Picking a session for a pane no longer covers the entire split area: the picker is a compact popover anchored to the target pane, reusing the existing `session-menu-popover` / `session-menu-item` conventions (~260px wide, long lists scroll inside the popup). All entry points keep their behavior — the empty-pane "Pick session" button, pane-header right-click, the toolbar/split-bar "Mount session" entry and the terminal context-menu directional splits; the split-bar mirror button now creates a placeholder pane first, matching the other entries.
+
 ## [0.7.25-beta.1] — 2026-12-25
 
 预发布：同一工作台跨会话分屏——布局图格选布局 · 田字形平铺 · 存活会话镜像填充（#369）。
