@@ -29,7 +29,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // 保留一条旧提示词的迁移 redirect 与目录尺寸实测输出。
     // +1：#108 StoredConnection 新增 disable_auto_input 字段，MCP 构造字面量补 false。
     // +1：只读连接 Quick Sudo 的 allow_read_only_sudo 字段（MCP 构造字面量补 false）。
-    ("mcp.rs", 9135),
+    // +74：#374 终端/文件名编码家族——MCP 裸包车道 helper 增 encoding 参数、
+    // 门判定改 is_wire()、upload/download 门注释扩展。
+    ("mcp.rs", 9209),
     // +363：只读连接 Quick Sudo 逐条确认——审批态机/拒绝抑制/事件/单测。
     // +23：W02 取消收尾升级——已启动 exec 的 abort 与预启动取消臂统一先逐级
     // SSH signal（HUP→TERM→KILL）再关闭（预启动臂兜「exec 请求已发出未回执」
@@ -52,7 +54,7 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
     // +51：allow_read_only_sudo 字段/解析/清单对账/默认关闭用例。
     // +13：#363 serial_baud_custom 字段清单对账 + serial 免 TCP host/port 强校验。
-    ("model.rs", 3639),
+    ("model.rs", 3647),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
@@ -66,7 +68,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     //     backend/src/delete_plan.rs、backend/src/sudo_remove_many.rs、
     //     backend/src/ssh/sftp_delete_many.rs）。
     // +2：mcp_manifest_tests 模块接线（manifest mcp 贡献契约测试，cfg(test)）。
-    ("main.rs", 3533),
+    // +7：#374 ssh/terminal/encodeText 分派臂 + sftp/read 车道注释扩展。
+    ("main.rs", 3540),
     ("local_terminal.rs", 2826),
     // +16：W02 任务脚本取消/超时——非 PTY 已启动脚本先逐级 SSH signal 再
     // 关闭（exec_cancel::signal_and_close），PTY 保持 EOF+CLOSE。
@@ -74,9 +77,12 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("task_provider.rs", 2724),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
-    ("sftp_ext.rs", 1890),
+    // +5：#374 车道门 is_wire() 泛化 + encode_display/write_path_bytes
+    // 编码参数线程（unique_name_raw_path/raw_push_upload_file 签名）。
+    ("sftp_ext.rs", 1895),
     ("telnet_session.rs", 1839),
-    ("preferences.rs", 1651),
+    // +21：#374 sftp_name_encoding 白名单扩 gbk/gb18030 的用例分支。
+    ("preferences.rs", 1672),
     ("sftp_raw.rs", 1635),
     ("serial_session.rs", 1574),
     // +8：W02 monitor 停流/watchdog 重开——先逐级 SSH signal 再关闭远端
@@ -121,7 +127,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("lzpack.rs", 674),
     // -13：提交序列改由 commit_remote_file_probed 承担（投机 aside ∥ 最终
     // rename 单往返），本文件只做编排。
-    ("ssh/upload_finish.rs", 648),
+    // +1：#374 裸包上传 raw_push_upload_file 调用补 encoding 参数。
+    ("ssh/upload_finish.rs", 649),
     ("local_downloads.rs", 614),
 ];
 

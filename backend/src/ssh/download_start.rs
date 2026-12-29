@@ -56,7 +56,7 @@ impl SshRuntime {
         // auto 一律走高层（M28-B 修 D-7）：auto 列表 uri 字面 `%` 未经
         // `%25` 自转义，wire 串里的 `%XX` 是文件名字面量而非转义，不能
         // 还原；车道判定统一收口在 `has_wire_lane`。
-        let latin1 = encoding == NameEncoding::Latin1;
+        let wire_lane = encoding.is_wire();
         let size = if sftp_name::has_wire_lane(&remote_path, encoding) {
             let mut client = self.raw_sftp_client(session_id).await?;
             // 整条 wire 还原为服务器字节再 LSTAT——探测点曾漏掉这一步（把
@@ -113,7 +113,7 @@ impl SshRuntime {
                 Some(decided_name),
                 false,
                 read_only,
-                latin1,
+                wire_lane,
             )
             .await
         };
@@ -181,7 +181,7 @@ impl SshRuntime {
                 throttle_enabled: throttle.enabled(),
                 compat_mode: crate::preferences::sftp_compat_mode(&self.data_dir),
                 eligible: compression == CompressionMode::None
-                    && !(latin1 && sftp_name::has_wire_escapes(&remote_path)),
+                    && !(wire_lane && sftp_name::has_wire_escapes(&remote_path)),
             });
         // 并行车道（多 SFTP 通道各读不相交的段）优先：它覆盖多流窗口的目标
         // 场景且无逐片 seek 过读；两者同开会双倍打服务端。
@@ -190,7 +190,7 @@ impl SshRuntime {
             compression,
             throttle.enabled(),
             crate::preferences::sftp_compat_mode(&self.data_dir),
-            latin1 && sftp_name::has_wire_escapes(&remote_path),
+            wire_lane && sftp_name::has_wire_escapes(&remote_path),
         )
         .then(|| DownloadLanes::start(self, session_id, &remote_path, size, offset));
         let multistream = (lanes.is_none() && multistream_depth > 1)
@@ -239,7 +239,7 @@ impl SshRuntime {
                     sink,
                     tree: None,
                     sudo_tmp: None,
-                    latin1,
+                    wire_lane,
                     throttle,
                     progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
                     compression,

@@ -501,6 +501,8 @@ onMounted(() => {
                   <SelectItem value="follow">{{ t("connNameEncoding.follow") }}</SelectItem>
                   <SelectItem value="auto">{{ t("transferCfg.encoding.auto") }}</SelectItem>
                   <SelectItem value="latin-1">{{ t("transferCfg.encoding.latin-1") }}</SelectItem>
+                  <SelectItem value="gbk">{{ t("transferCfg.encoding.gbk") }}</SelectItem>
+                  <SelectItem value="gb18030">{{ t("transferCfg.encoding.gb18030") }}</SelectItem>
                 </SelectContent>
               </Select>
             </label>

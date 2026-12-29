@@ -193,11 +193,11 @@ impl SshRuntime {
                         files_done: 0,
                         skipped,
                         failures: scan.failures,
-                        latin1: encoding == NameEncoding::Latin1,
+                        wire_lane: encoding.is_wire(),
                     }),
                     sudo_tmp: None,
-                    // 树任务的逐文件读取按 TreeDownloadState.latin1 判分支。
-                    latin1: false,
+                    // 树任务的逐文件读取按 TreeDownloadState.wire_lane 判分支。
+                    wire_lane: false,
                     throttle,
                     progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
                     compression,

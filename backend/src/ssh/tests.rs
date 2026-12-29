@@ -2670,7 +2670,7 @@ pub(super) fn idle_download_state(
         sink: None,
         tree: None,
         sudo_tmp: None,
-        latin1: false,
+        wire_lane: false,
         throttle: Throttle::new(0),
         progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
         compression: CompressionMode::None,

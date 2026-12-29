@@ -149,7 +149,7 @@ impl SshRuntime {
                     sudo_tmp: Some(staged.tmp_path.clone()),
                     // sudo 下载走独立车道（sudo_download.rs），读侧不经
                     // has_wire_lane 判分支；字面 false 只做字段填充。
-                    latin1: false,
+                    wire_lane: false,
                     // sudo 车道本期不在限速范围（issue #66 收敛在 SFTP
                     // 下载），字段照常填充但快照取 0（不限速）。
                     throttle: Throttle::new(0),

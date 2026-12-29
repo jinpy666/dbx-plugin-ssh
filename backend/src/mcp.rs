@@ -2241,7 +2241,7 @@ impl McpState {
                 // latin-1 显示域内的 clean 名不受影响；这是纯字符级清洗，
                 // 归一在编码还原之前完成。
                 let path = normalize_remote_path(required_str(arguments, "path")?)?;
-                if encoding == sftp_name::NameEncoding::Latin1 {
+                if encoding.is_wire() {
                     // latin-1（M17）：裸包 READDIR 保原始字节，名字口径为显示
                     // 形式（latin-1 解码忠实可逆，AI 回传同一路径即落回原始
                     // 字节）。裸包路径任何失败回退高层（读操作回退安全，与
@@ -2254,7 +2254,7 @@ impl McpState {
                             Ok(raw_entries) => {
                                 return Ok(json!({
                                     "path": path,
-                                    "entries": raw_list_items(&path, raw_entries),
+                                    "entries": raw_list_items(&path, raw_entries, encoding),
                                 }));
                             }
                             Err(error) => {
@@ -2299,7 +2299,7 @@ impl McpState {
             "sftp_stat" => {
                 // M25：组件归一，与工作台 sftp/stat 同口径。
                 let path = normalize_remote_path(required_str(arguments, "path")?)?;
-                if encoding == sftp_name::NameEncoding::Latin1 {
+                if encoding.is_wire() {
                     // latin-1（M18）：显示路径还原字节后走裸包 LSTAT（不跟随
                     // 符号链接，与工作台 sftp/stat M17 同口径）。裸包 v3
                     // attrs 不携带 uid/gid：shell 查询尽力而为补齐（M17 先例，
@@ -2349,7 +2349,7 @@ impl McpState {
                     .clamp(1, limits.max_download_bytes);
                 let as_base64 = arg_bool(arguments, "base64")?.unwrap_or(false);
                 let offset = arg_u64(arguments, "offset")?.unwrap_or(0);
-                if encoding == sftp_name::NameEncoding::Latin1 {
+                if encoding.is_wire() {
                     // latin-1（M18）：显示路径还原字节后 OPEN(READ)+READ 分块
                     // （32 KiB 粒度）。大文件策略沿既有 MCP 边界：单次至多
                     // maxBytes（上限 maxDownloadBytes），超出标记 truncated。
@@ -2357,7 +2357,15 @@ impl McpState {
                     // 失败回退高层重读。
                     match open_raw_sftp(&handle).await {
                         Ok(mut client) => {
-                            match raw_sftp_read_file(&mut client, &path, offset, max_bytes).await {
+                            match raw_sftp_read_file(
+                                &mut client,
+                                &path,
+                                offset,
+                                max_bytes,
+                                encoding,
+                            )
+                            .await
+                            {
                                 Ok((data, truncated)) => {
                                     return Ok(read_file_response(
                                         &path, &data, truncated, as_base64,
@@ -2409,7 +2417,7 @@ impl McpState {
                     ));
                 }
                 let overwrite = arg_bool(arguments, "overwrite")?.unwrap_or(false);
-                if encoding == sftp_name::NameEncoding::Latin1 {
+                if encoding.is_wire() {
                     // latin-1（M18）：显示路径还原字节后走裸包直写（选型：MCP
                     // 面沿既有 sftp_write_file 直写语义——OPEN(CREAT|WRITE|
                     // TRUNC) 截断 + WRITE 32 KiB 分块，无工作台上传族的
@@ -2423,6 +2431,7 @@ impl McpState {
                                 &path,
                                 content.as_bytes(),
                                 overwrite,
+                                encoding,
                             )
                             .await;
                         }
@@ -2533,17 +2542,23 @@ impl McpState {
         let sftp_bind = |error: &str| -> Result<Arc<SharedSftp>, String> {
             sftp_ready.clone().ok_or_else(|| error.to_string())
         };
-        // latin-1（M19）：显示路径整条按 latin1_encode_display 还原字节后走
-        // 裸包直写（选型：沿既有 sftp_upload 直写语义，无工作台上传族的
-        // `.dbx-part` 暂存需求；覆盖预检与写入同一字节口径，复用 M18 的
-        // raw_sftp_write_bytes）。仅裸包客户端建立失败回退高层（M18 写工具
-        // 同策略）；操作错误原样上抛，不回退（不会重复执行）。
-        if mcp_sftp_encoding(&self.runtime.data_dir(), arguments) == sftp_name::NameEncoding::Latin1
-        {
+        // 固定编码（latin-1 M19；gbk/gb18030 #374）：显示路径按生效编码
+        // 还原字节后走裸包直写（选型：沿既有 sftp_upload 直写语义，无工作台
+        // 上传族的 `.dbx-part` 暂存需求；覆盖预检与写入同一字节口径，复用
+        // M18 的 raw_sftp_write_bytes）。仅裸包客户端建立失败回退高层（M18
+        // 写工具同策略）；操作错误原样上抛，不回退（不会重复执行）。
+        let upload_encoding = mcp_sftp_encoding(&self.runtime.data_dir(), arguments);
+        if upload_encoding.is_wire() {
             match open_raw_sftp(&handle).await {
                 Ok(mut client) => {
-                    let bytes =
-                        raw_sftp_write_bytes(&mut client, remote_path, data, overwrite).await?;
+                    let bytes = raw_sftp_write_bytes(
+                        &mut client,
+                        remote_path,
+                        data,
+                        overwrite,
+                        upload_encoding,
+                    )
+                    .await?;
                     return Ok(json!({
                         "localPath": local_path,
                         "remotePath": remote_path,
@@ -2670,17 +2685,25 @@ impl McpState {
         let sftp_bind = |error: &str| -> Result<Arc<SharedSftp>, String> {
             sftp_ready.clone().ok_or_else(|| error.to_string())
         };
-        // latin-1（M19）：读侧沿 M18 sftp_read_file 同策略——显示路径整条
-        // latin1_encode_display 还原字节后 OPEN(READ)+READ，裸包路径任何
-        // 失败回退高层重读（读操作安全）。目录探测不单独走裸包 STAT：目录
-        // 的 OPEN 会被服务器拒绝、落入回退，由高层给出与 auto 分支一致的
-        // 「is a directory」错误；超限沿既有 post-read 口径报错（读取量以
+        // 固定编码（latin-1 M19；gbk/gb18030 #374）：读侧沿 M18 sftp_read_file
+        // 同策略——显示路径按生效编码还原字节后 OPEN(READ)+READ，裸包路径
+        // 任何失败回退高层重读（读操作安全）。目录探测不单独走裸包 STAT：
+        // 目录的 OPEN 会被服务器拒绝、落入回退，由高层给出与 auto 分支一致
+        // 的「is a directory」错误；超限沿既有 post-read 口径报错（读取量以
         // download_limit+1 探测封顶，不做无界传输）。
-        if mcp_sftp_encoding(&self.runtime.data_dir(), arguments) == sftp_name::NameEncoding::Latin1
-        {
+        let download_encoding = mcp_sftp_encoding(&self.runtime.data_dir(), arguments);
+        if download_encoding.is_wire() {
             match open_raw_sftp(&handle).await {
                 Ok(mut client) => {
-                    match raw_sftp_read_file(&mut client, remote_path, 0, download_limit).await {
+                    match raw_sftp_read_file(
+                        &mut client,
+                        remote_path,
+                        0,
+                        download_limit,
+                        download_encoding,
+                    )
+                    .await
+                    {
                         Ok((data, truncated)) => {
                             if truncated {
                                 return Err(format!(
@@ -2983,13 +3006,16 @@ fn mcp_sftp_encoding(data_dir: &Path, arguments: &Value) -> sftp_name::NameEncod
 /// sftp_mkdir/sftp_remove/sftp_rename 即落回服务器原始字节，不引入 %XX
 /// 转义噪声）。kind 按 v3 permissions 类型位归类（缺 permissions 退回
 /// file，非标准服务器不会把普通文件误渲染成目录）；`.`/`..` 跳过。
-fn raw_list_items(dir: &str, entries: Vec<sftp_raw::RawEntry>) -> Vec<Value> {
+fn raw_list_items(
+    dir: &str,
+    entries: Vec<sftp_raw::RawEntry>,
+    encoding: sftp_name::NameEncoding,
+) -> Vec<Value> {
     entries
         .into_iter()
         .filter(|entry| entry.name.as_slice() != b"." && entry.name.as_slice() != b"..")
         .map(|entry| {
-            let display =
-                sftp_name::decode_display_name(&entry.name, sftp_name::NameEncoding::Latin1);
+            let display = sftp_name::decode_display_name(&entry.name, encoding);
             // 目录 + 显示名的拼接与 join_wire_name 同形（纯字符串 join，无转
             // 义语义），直接复用避免重复实现。
             json!({
@@ -3059,13 +3085,14 @@ async fn raw_sftp_read_file<S>(
     path: &str,
     offset: u64,
     max_bytes: u64,
+    encoding: sftp_name::NameEncoding,
 ) -> Result<(Vec<u8>, bool), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::marker::Unpin,
 {
     let mut data = client
         .read_file(
-            &sftp_name::latin1_encode_display(path),
+            &sftp_name::encode_display(path, encoding),
             offset,
             max_bytes.saturating_add(1),
         )
@@ -3094,21 +3121,23 @@ fn read_file_response(path: &str, data: &[u8], truncated: bool, as_base64: bool)
     }
 }
 
-/// latin-1（M18）`sftp_write_file` 裸包分支：显示路径还原字节后
-/// OPEN(CREAT|WRITE|TRUNC) 截断直写 + WRITE 32 KiB 分块（选型：MCP 面
-/// 沿既有 sftp_write_file 直写语义，无工作台上传族的 `.dbx-part` 暂存
-/// 需求）。`overwrite=false` 的覆盖预检走裸包 LSTAT，与写入同一字节口径；
-/// 操作错误原样上抛不回退（与 M17-B 写工具同策略，避免重复执行）。
+/// 固定编码（latin-1 M18；gbk/gb18030 #374）`sftp_write_file` 裸包分支：
+/// 显示路径按生效编码还原字节后 OPEN(CREAT|WRITE|TRUNC) 截断直写 + WRITE
+/// 32 KiB 分块（选型：MCP 面沿既有 sftp_write_file 直写语义，无工作台
+/// 上传族的 `.dbx-part` 暂存需求）。`overwrite=false` 的覆盖预检走裸包
+/// LSTAT，与写入同一字节口径；操作错误原样上抛不回退（与 M17-B 写工具同
+/// 策略，避免重复执行）。
 async fn raw_sftp_write_file<S>(
     client: &mut sftp_raw::RawSftp<S>,
     path: &str,
     content: &[u8],
     overwrite: bool,
+    encoding: sftp_name::NameEncoding,
 ) -> Result<Value, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::marker::Unpin,
 {
-    let bytes = raw_sftp_write_bytes(client, path, content, overwrite).await?;
+    let bytes = raw_sftp_write_bytes(client, path, content, overwrite, encoding).await?;
     Ok(json!({ "path": path, "bytes": bytes }))
 }
 
@@ -3121,11 +3150,12 @@ async fn raw_sftp_write_bytes<S>(
     path: &str,
     content: &[u8],
     overwrite: bool,
+    encoding: sftp_name::NameEncoding,
 ) -> Result<usize, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + std::marker::Unpin,
 {
-    let raw_path = sftp_name::latin1_encode_display(path);
+    let raw_path = sftp_name::encode_display(path, encoding);
     if !overwrite && client.lstat(&raw_path).await.is_ok() {
         return Err(format!(
             "Remote path already exists: {path} (pass overwrite=true to replace)"
@@ -8847,6 +8877,7 @@ mod dbx_bridge_tests {
                 entry(b"..", None, None),
                 entry(b"\xff\xfe.bin", Some(3), None),
             ],
+            sftp_name::NameEncoding::Latin1,
         );
         // `.`/`..` 跳过；名字口径 = 显示形式（latin-1 解码，忠实可逆）。
         assert_eq!(items.len(), 3);
@@ -8952,9 +8983,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0),
         ])
         .await;
-        let (data, truncated) = raw_sftp_read_file(&mut client, "/d/caf\u{e9}.txt", 0, 5)
-            .await
-            .unwrap();
+        let (data, truncated) = raw_sftp_read_file(
+            &mut client,
+            "/d/caf\u{e9}.txt",
+            0,
+            5,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert!(truncated);
         assert_eq!(data, b"hello".to_vec());
         // OPEN 帧路径字节 = 显示路径的 latin1_encode_display 逆变换
@@ -8971,9 +9008,10 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0), // CLOSE
         ])
         .await;
-        let (data, truncated) = raw_sftp_read_file(&mut client, "/d/f", 8, 100)
-            .await
-            .unwrap();
+        let (data, truncated) =
+            raw_sftp_read_file(&mut client, "/d/f", 8, 100, sftp_name::NameEncoding::Latin1)
+                .await
+                .unwrap();
         assert!(!truncated);
         assert_eq!(data, b"rld".to_vec());
         let read = &sftp_raw::test_support::recorded_requests(&log)[2];
@@ -8992,9 +9030,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0), // CLOSE
         ])
         .await;
-        let written = raw_sftp_write_file(&mut client, "/d/caf\u{e9}.txt", &content, false)
-            .await
-            .unwrap();
+        let written = raw_sftp_write_file(
+            &mut client,
+            "/d/caf\u{e9}.txt",
+            &content,
+            false,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert_eq!(written["bytes"], json!(content.len()));
         let requests = sftp_raw::test_support::recorded_requests(&log);
         // 覆盖预检与 OPEN 同一字节口径（显示路径 → 服务器原始字节）。
@@ -9021,9 +9065,15 @@ mod dbx_bridge_tests {
     async fn raw_sftp_write_file_refuses_existing_target_without_overwrite() {
         let (mut client, _) =
             stub_raw_sftp(vec![sftp_raw::test_support::attrs_body(1, 0o100644)]).await;
-        let error = raw_sftp_write_file(&mut client, "/d/caf\u{e9}.txt", b"x", false)
-            .await
-            .unwrap_err();
+        let error = raw_sftp_write_file(
+            &mut client,
+            "/d/caf\u{e9}.txt",
+            b"x",
+            false,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("already exists"), "{error}");
     }
 
@@ -9041,9 +9091,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0), // CLOSE
         ])
         .await;
-        let bytes = raw_sftp_write_bytes(&mut client, "/up/caf\u{e9}.bin", &payload, false)
-            .await
-            .unwrap();
+        let bytes = raw_sftp_write_bytes(
+            &mut client,
+            "/up/caf\u{e9}.bin",
+            &payload,
+            false,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert_eq!(bytes, payload.len());
         let requests = sftp_raw::test_support::recorded_requests(&log);
         // 覆盖预检与 OPEN 同一字节口径（显示路径 → 服务器原始字节）。
@@ -9073,9 +9129,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0), // CLOSE
         ])
         .await;
-        let (data, truncated) = raw_sftp_read_file(&mut client, "/up/caf\u{e9}.bin", 0, 4096)
-            .await
-            .unwrap();
+        let (data, truncated) = raw_sftp_read_file(
+            &mut client,
+            "/up/caf\u{e9}.bin",
+            0,
+            4096,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert!(!truncated);
         assert_eq!(data, payload);
         let open = &sftp_raw::test_support::recorded_requests(&log)[1];
@@ -9101,9 +9163,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0),
         ])
         .await;
-        let bytes = raw_sftp_write_bytes(&mut client, display_path, &payload, false)
-            .await
-            .unwrap();
+        let bytes = raw_sftp_write_bytes(
+            &mut client,
+            display_path,
+            &payload,
+            false,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert_eq!(bytes, payload.len());
         let upload_open = &sftp_raw::test_support::recorded_requests(&upload_log)[2];
         assert_eq!(upload_open[0], 3); // FXP_OPEN
@@ -9117,9 +9185,15 @@ mod dbx_bridge_tests {
             sftp_raw::test_support::status_body(0),
         ])
         .await;
-        let (data, truncated) = raw_sftp_read_file(&mut client, display_path, 0, 4096)
-            .await
-            .unwrap();
+        let (data, truncated) = raw_sftp_read_file(
+            &mut client,
+            display_path,
+            0,
+            4096,
+            sftp_name::NameEncoding::Latin1,
+        )
+        .await
+        .unwrap();
         assert!(!truncated);
         assert_eq!(data, payload);
         let download_open = &sftp_raw::test_support::recorded_requests(&download_log)[1];

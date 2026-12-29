@@ -779,6 +779,44 @@
           }
         },
         {
+          "key": "terminal_encoding",
+          "label": "Terminal encoding",
+          "type": "select",
+          "binding": "config",
+          "default": "utf-8",
+          "options": [
+            {
+              "label": "UTF-8",
+              "value": "utf-8"
+            },
+            {
+              "label": "GBK",
+              "value": "gbk"
+            },
+            {
+              "label": "GB18030",
+              "value": "gb18030"
+            }
+          ],
+          "description": "Character encoding for the interactive terminal. Pick GBK or GB18030 for servers whose locale or logs use legacy Chinese encodings: both remote output and your typed input are converted. Default UTF-8.",
+          "visible_when": {
+            "all_of": [
+              {
+                "field": "protocol",
+                "one_of": [
+                  "ssh"
+                ]
+              },
+              {
+                "field": "advanced_options",
+                "one_of": [
+                  "true"
+                ]
+              }
+            ]
+          }
+        },
+        {
           "key": "disable_auto_input",
           "label": "Disable auto-input",
           "type": "boolean",
@@ -2061,6 +2099,15 @@
               "label": "Keepalive del terminal (s)",
               "description": "Keepalive de inactividad del terminal; 0 lo desactiva."
             },
+            "terminal_encoding": {
+              "label": "Codificación del terminal",
+              "description": "Codificación de caracteres del terminal interactivo. Escoja GBK o GB18030 para servidores cuyo locale o registros usen codificaciones chinas heredadas: se convierten tanto la salida remota como lo que usted teclea. Predeterminado: UTF-8.",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
+            },
             "set_env": {
               "label": "Entorno (SetEnv)",
               "description": "Entradas KEY=VALUE opcionales para los canales de terminal, exec y sudo.",
@@ -2531,6 +2578,15 @@
               "label": "Keepalive terminale (secondi)",
               "description": "Keepalive di inattività del terminale; 0 lo disattiva."
             },
+            "terminal_encoding": {
+              "label": "Codifica del terminale",
+              "description": "Codifica dei caratteri del terminale interattivo. Scegliere GBK o GB18030 per server i cui log o impostazioni locali usano codifiche cinesi legacy: vengono convertiti sia l'output remoto sia l'input digitato. Predefinito: UTF-8.",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
+            },
             "triggers_enabled": {
               "label": "Abilita risposte automatiche",
               "description": "Abilita regole Expect tssh/JSON. Disattivato per impostazione predefinita; le regole salvate restano inattive."
@@ -2820,6 +2876,15 @@
             "terminal_keepalive_secs": {
               "label": "ターミナル キープアライブ（秒）",
               "description": "ターミナルのアイドル維持間隔。0 で無効。"
+            },
+            "terminal_encoding": {
+              "label": "ターミナル エンコーディング",
+              "description": "対話ターミナルの文字エンコーディング。サーバーのロケールやログが GBK などの中国語レガシーエンコーディングの場合は GBK / GB18030 を選択してください。リモート出力とキー入力の両方を変換します。既定は UTF-8。",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
             },
             "set_env": {
               "label": "環境（SetEnv）",
@@ -3291,6 +3356,15 @@
               "label": "Keepalive do terminal (segundos)",
               "description": "Keepalive de ociosidade do terminal; 0 desativa."
             },
+            "terminal_encoding": {
+              "label": "Codificação do terminal",
+              "description": "Codificação de caracteres do terminal interativo. Escolha GBK ou GB18030 para servidores cujo locale ou logs usem codificações chinesas herdadas: tanto a saída remota quanto o que você digita são convertidos. Padrão: UTF-8.",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
+            },
             "triggers_enabled": {
               "label": "Ativar respostas automáticas",
               "description": "Ativa regras Expect de tssh/JSON. Desativado por padrão; regras salvas ficam inativas."
@@ -3580,6 +3654,15 @@
             "terminal_keepalive_secs": {
               "label": "终端保活（秒）",
               "description": "终端空闲保活间隔；0 关闭。"
+            },
+            "terminal_encoding": {
+              "label": "终端编码",
+              "description": "交互终端的字符编码。服务器 locale 或日志为 GBK 等中文传统编码时选 GBK / GB18030，远端输出与键入内容双向转换。默认 UTF-8。",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
             },
             "set_env": {
               "label": "环境变量（SetEnv）",
@@ -3960,6 +4043,15 @@
             "terminal_keepalive_secs": {
               "label": "終端保活（秒）",
               "description": "終端閒置保活間隔；0 表示關閉。"
+            },
+            "terminal_encoding": {
+              "label": "終端編碼",
+              "description": "互動終端的字元編碼。伺服器 locale 或日誌為 GBK 等中文傳統編碼時選 GBK / GB18030，遠端輸出與鍵入內容雙向轉換。預設 UTF-8。",
+              "options": {
+                "utf-8": "UTF-8",
+                "gbk": "GBK",
+                "gb18030": "GB18030"
+              }
             },
             "set_env": {
               "label": "環境變數（SetEnv）",

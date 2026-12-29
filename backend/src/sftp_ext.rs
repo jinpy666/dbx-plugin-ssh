@@ -46,7 +46,7 @@ pub async fn stat(
     encoding: NameEncoding,
 ) -> Result<Value, String> {
     let path = normalize_remote_path(path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 let attrs = client
@@ -143,13 +143,13 @@ pub async fn exists(
     whole_wire: bool,
 ) -> Result<bool, String> {
     let path = normalize_remote_path(path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 let raw_path = if whole_wire {
                     sftp_name::unescape_wire(&path)
                 } else {
-                    sftp_name::write_path_bytes(&path)
+                    sftp_name::write_path_bytes(&path, encoding)
                 };
                 return raw_exists_decision(client.lstat(&raw_path).await);
             }
@@ -284,7 +284,7 @@ pub async fn rename_unique(
             crate::sudo_fs::exists(runtime, session_id, &join_remote_name(dir, &candidate)).await
         })
         .await?
-    } else if encoding == NameEncoding::Latin1 {
+    } else if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 // 裸包 LSTAT 逐候选探测；裸包客户端建立成功即首选车道
@@ -295,7 +295,7 @@ pub async fn rename_unique(
                 let raw_dir = sftp_name::unescape_wire(dir);
                 let mut free = None;
                 for (index, candidate) in unique_name_candidates(&clean).into_iter().enumerate() {
-                    let raw = unique_name_raw_path(&raw_dir, &candidate);
+                    let raw = unique_name_raw_path(&raw_dir, &candidate, encoding);
                     // NO_SUCH_FILE-only 契约（同 raw_exists_decision）：把任何
                     // lstat 错误当"目标不存在"会在链路抖动下让原名直接撞上
                     // 既有文件、上传走 CREAT|TRUNC 静默覆盖。
@@ -341,10 +341,10 @@ pub async fn touch(
 ) -> Result<(), String> {
     runtime.ensure_writable(session_id).await?;
     let path = normalize_remote_path(path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
-                let raw_path = sftp_name::write_path_bytes(&path);
+                let raw_path = sftp_name::write_path_bytes(&path, encoding);
                 if client.lstat(&raw_path).await.is_ok() {
                     // 时间刷新是尽力而为：SETSTAT 被拒与高层语义一致地容忍。
                     let now = current_unix_secs();
@@ -422,7 +422,7 @@ pub async fn write_bytes(
 ) -> Result<(), String> {
     runtime.ensure_writable(session_id).await?;
     let path = normalize_remote_path(path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         // 整条 wire 路径还原为服务器字节后走裸包暂存 + 原子提交；裸包客户端
         // 建立失败回退高层路径，操作发出后的失败原样上抛（M15 先例）。
         match runtime.raw_sftp_client(session_id).await {
@@ -556,11 +556,14 @@ pub async fn symlink_create(
     runtime.ensure_writable(session_id).await?;
     let target = clean_link_target(target)?;
     let link_path = normalize_remote_path(link_path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 return client
-                    .symlink(target.as_bytes(), &sftp_name::write_path_bytes(&link_path))
+                    .symlink(
+                        target.as_bytes(),
+                        &sftp_name::write_path_bytes(&link_path, encoding),
+                    )
                     .await;
             }
             Err(error) => {
@@ -599,7 +602,7 @@ pub async fn symlink_read(
     encoding: NameEncoding,
 ) -> Result<Value, String> {
     let link_path = normalize_remote_path(link_path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 let raw_link = sftp_name::unescape_wire(&link_path);
@@ -645,11 +648,11 @@ pub async fn symlink_update(
     runtime.ensure_writable(session_id).await?;
     let target = clean_link_target(target)?;
     let link_path = normalize_remote_path(link_path)?;
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 let raw_link = sftp_name::unescape_wire(&link_path);
-                let raw_target = sftp_name::latin1_encode_display(&target);
+                let raw_target = sftp_name::encode_display(&target, encoding);
                 if client
                     .readlink(&raw_link)
                     .await
@@ -901,9 +904,10 @@ pub(crate) async fn raw_push_upload_file(
     local_path: &Path,
     remote_path: &str,
     task_id: &str,
+    encoding: NameEncoding,
     context: RawUploadContext<'_>,
 ) -> Result<(), String> {
-    let raw_target = sftp_name::write_path_bytes(remote_path);
+    let raw_target = sftp_name::write_path_bytes(remote_path, encoding);
     let (raw_temporary, raw_backup) = raw_paths_next_to(
         &raw_target,
         &format!(".dbx-upload-{task_id}.part"),
@@ -984,11 +988,12 @@ fn unique_name_candidates(name: &str) -> Vec<String> {
     candidates
 }
 
-/// latin-1 裸包探测的单候选路径：目录前缀（已按 wire 还原为字节）拼接候选名
-/// （显示文本——`(n)` 是 ASCII 增量，编码次序无关）按 [`sftp_name::
-/// latin1_encode_display`] 编码回字节。纯函数，供 [`rename_unique`] 裸包车道。
-fn unique_name_raw_path(raw_dir: &[u8], candidate: &str) -> Vec<u8> {
-    sftp_name::join_raw_path(raw_dir, &sftp_name::latin1_encode_display(candidate))
+/// 固定编码（latin-1 / gbk / gb18030）裸包探测的单候选路径：目录前缀（已按
+/// wire 还原为字节）拼接候选名（显示文本——`(n)` 是 ASCII 增量，编码次序
+/// 无关）按 [`sftp_name::encode_display`] 编码回字节。纯函数，供
+/// [`rename_unique`] 裸包车道。
+fn unique_name_raw_path(raw_dir: &[u8], candidate: &str, encoding: NameEncoding) -> Vec<u8> {
+    sftp_name::join_raw_path(raw_dir, &sftp_name::encode_display(candidate, encoding))
 }
 
 /// Pure decision core of [`rename_unique`]: the first candidate the `exists`
@@ -1235,7 +1240,7 @@ pub async fn upload_watched_file(
     let remote_path = normalize_remote_path(remote_path)?;
     // 路径来源分工（M16）：remotePath 是 watcher 登记的整条 wire 形式（列表
     // 回传），latin-1 模式整条还原字节后走裸包暂存 + 原子提交。
-    if encoding == NameEncoding::Latin1 {
+    if encoding.is_wire() {
         match runtime.raw_sftp_client(session_id).await {
             Ok(mut client) => {
                 let raw_target = sftp_name::unescape_wire(&remote_path);
@@ -1708,11 +1713,11 @@ mod tests {
         let raw_dir = sftp_name::unescape_wire("/tmp/caf%E9");
         let candidates = unique_name_candidates("naïve.txt");
         assert_eq!(
-            unique_name_raw_path(&raw_dir, &candidates[0]),
+            unique_name_raw_path(&raw_dir, &candidates[0], NameEncoding::Latin1),
             b"/tmp/caf\xe9/na\xefve.txt".to_vec()
         );
         assert_eq!(
-            unique_name_raw_path(&raw_dir, &candidates[1]),
+            unique_name_raw_path(&raw_dir, &candidates[1], NameEncoding::Latin1),
             b"/tmp/caf\xe9/na\xefve(1).txt".to_vec()
         );
         assert_eq!(candidates[0], "naïve.txt");
@@ -1720,7 +1725,7 @@ mod tests {
         assert_eq!(candidates.len(), (UNIQUE_NAME_PROBE_LIMIT + 1) as usize);
         // 字面 %XX 的新输入名保持字面量（不二次转义）。
         assert_eq!(
-            unique_name_raw_path(b"/tmp", "100%.pdf"),
+            unique_name_raw_path(b"/tmp", "100%.pdf", NameEncoding::Latin1),
             b"/tmp/100%.pdf".to_vec()
         );
     }
@@ -1788,12 +1793,12 @@ mod tests {
         // 末段 "caf%E9.txt" 是显示文本：字面 %XX 保持 ASCII 字面量（用户输入
         // 未转义；真服务器的 é 名此时会以显示文本 é 传来，见下一条断言）。
         assert_eq!(
-            sftp_name::write_path_bytes("/tmp/caf%E9.txt"),
+            sftp_name::write_path_bytes("/tmp/caf%E9.txt", NameEncoding::Latin1),
             b"/tmp/caf%E9.txt".to_vec()
         );
         // 同一场景换成显示文本输入 é：末段编码回 0xE9。
         assert_eq!(
-            sftp_name::write_path_bytes("/tmp/caf%E9/caf\u{e9}.txt"),
+            sftp_name::write_path_bytes("/tmp/caf%E9/caf\u{e9}.txt", NameEncoding::Latin1),
             b"/tmp/caf\xe9/caf\xe9.txt".to_vec()
         );
         // wire 自转义闭环：字面 "100%.txt" 在 wire 里是 "100%25.txt"，整条
@@ -1803,7 +1808,7 @@ mod tests {
             b"/tmp/100%.txt".to_vec()
         );
         assert_eq!(
-            sftp_name::write_path_bytes("/tmp/100%.txt"),
+            sftp_name::write_path_bytes("/tmp/100%.txt", NameEncoding::Latin1),
             b"/tmp/100%.txt".to_vec()
         );
     }

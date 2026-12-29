@@ -138,7 +138,7 @@ state({ protocol: "serial" }).visible("note", true);
 state({ protocol: "rdp" }).visible("note", true);
 const advancedFields = [
   "connect_timeout_secs", "keepalive_interval_secs",
-  "terminal_keepalive_secs", "disable_auto_input", "set_env", "triggers_enabled",
+  "terminal_keepalive_secs", "terminal_encoding", "disable_auto_input", "set_env", "triggers_enabled",
   "remote_command", "startup_commands", "read_only",
 ];
 const PROTOCOL_SSH = { field: "protocol", one_of: ["ssh"] };
@@ -158,6 +158,17 @@ assert.equal(byKey.startup_commands.binding, "config", "startup_commands: persis
 assert.equal(byKey.startup_commands.default, "", "startup_commands: defaults to empty (no auto-typing)");
 assert.ok(fields.indexOf(byKey.startup_commands) > fields.indexOf(byKey.remote_command),
   "startup_commands: sits right after remote_command");
+// issue #374：连接级终端字符编码——select、落 config、默认 utf-8。编码转换在
+// 前端渲染边界完成（ssh/terminal/out 保持原始 PTY 字节），sidecar 只提供
+// encodeText 纯转换；字段与 keepalive 同属 SSH 高级项，任何协议下不进 required。
+assert.ok(byKey.terminal_encoding, "terminal_encoding: field must exist");
+assert.equal(byKey.terminal_encoding.type, "select", "terminal_encoding: select");
+assert.equal(byKey.terminal_encoding.binding, "config", "terminal_encoding: persists in external_config");
+assert.equal(byKey.terminal_encoding.default, "utf-8", "terminal_encoding: defaults to utf-8");
+assert.deepEqual(options("terminal_encoding"), ["utf-8", "gbk", "gb18030"],
+  "terminal_encoding: utf-8/gbk/gb18030 only");
+assert(fields.indexOf(byKey.terminal_encoding) > fields.indexOf(byKey.terminal_keepalive_secs),
+  "terminal_encoding: sits inside the terminal advanced block");
 // The passphrase command only feeds key decryption: with password or agent
 // auth it would be dead UI, so it additionally requires key-based auth.
 assert.deepEqual(byKey.passphrase_command.visible_when, {

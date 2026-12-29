@@ -69,6 +69,7 @@ mod sudo_profiles;
 mod sudo_remove_many;
 mod task_provider;
 mod telnet_session;
+mod terminal_encoding;
 mod transfer_compress;
 mod transfer_history;
 mod transfer_multistream;
@@ -757,6 +758,11 @@ impl Plugin {
                     append_newline,
                 )))
             }
+            "ssh/terminal/encodeText" => {
+                // #374 终端输入编码纯转换：无会话副作用，语义见 PROTOCOL
+                // 「ssh/terminal/encodeText」节（核心在 terminal_encoding 模块）。
+                crate::terminal_encoding::encode_text_payload(&params)
+            }
             "ssh/terminal/directoryTracking" => {
                 let session_id = required_string(&params, "sessionId")?;
                 let enabled = params
@@ -1225,11 +1231,12 @@ impl Plugin {
                 let path = required_string(&params, "path")?;
                 let offset = optional_u64(&params, "offset", 0);
                 let max_bytes = bounded_bytes(&params, "maxBytes", 256 * 1024);
-                // latin-1 车道（M19.5 落地）：path 是整条 wire 形式（列表回传），
-                // 还原服务器字节后走裸包 READ（download 分片的 raw_read_chunk
-                // 先例）；多读 1 字节对齐高层的 truncated 语义。auto 走高层。
+                // 固定编码车道（latin-1 M19.5；gbk/gb18030 #374）：path 是整条
+                // wire 形式（列表回传），还原服务器字节后走裸包 READ（download
+                // 分片的 raw_read_chunk 先例）；多读 1 字节对齐高层的 truncated
+                // 语义。auto 走高层。
                 let encoding = self.resolve_sftp_encoding(session_id);
-                let (data, truncated) = if encoding == sftp_name::NameEncoding::Latin1 {
+                let (data, truncated) = if encoding.is_wire() {
                     let mut data = self.runtime.block_on(self.ssh.raw_read_chunk(
                         session_id,
                         path,

@@ -108,10 +108,10 @@ pub fn decide(
     name: Option<&str>,
     tool_available: bool,
     read_only: bool,
-    latin1: bool,
+    wire_lane: bool,
     local_parallelism: u64,
 ) -> CompressionMode {
-    if policy == CompressPolicy::Off || !tool_available || read_only || latin1 {
+    if policy == CompressPolicy::Off || !tool_available || read_only || wire_lane {
         return CompressionMode::None;
     }
     // 弱 CPU 门槛（仅 auto）：核数不足不压。`on` 是用户对门槛的显式豁免

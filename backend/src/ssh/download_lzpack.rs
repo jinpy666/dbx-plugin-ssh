@@ -25,10 +25,10 @@ impl SshRuntime {
         // 只读连接不解压下载：读远端无副作用，但落盘本地是同一条链——本
         // 判定与 M33 prep 的 read_only 拦截口径一致（prep 需要远端写临时件，
         // lzpack 不需要远端写，因此这里不拦只读）。
-        let latin1 = encoding == NameEncoding::Latin1;
+        let wire_lane = encoding.is_wire();
 
-        // 1) 实测压缩流体积（SFTP stat；latin-1 车道裸包 stat）。
-        let packed_size = if latin1 && sftp_name::has_wire_lane(remote_path, encoding) {
+        // 1) 实测压缩流体积（SFTP stat；固定编码车道裸包 stat）。
+        let packed_size = if sftp_name::has_wire_lane(remote_path, encoding) {
             let mut client = self.raw_sftp_client(session_id).await?;
             client
                 .stat(&sftp_name::unescape_wire(remote_path))
@@ -58,7 +58,7 @@ impl SshRuntime {
             return Err("Remote .dbxz file is empty".to_string());
         }
         // 2) 容器头探测原始体积（首 16 字节，裸包/高层按车道读）。
-        let head = if latin1 && sftp_name::has_wire_escapes(remote_path) {
+        let head = if wire_lane && sftp_name::has_wire_escapes(remote_path) {
             let mut client = self.raw_sftp_client(session_id).await?;
             client
                 .read_chunk(
@@ -166,7 +166,7 @@ impl SshRuntime {
                     sink: None,
                     tree: None,
                     sudo_tmp: None,
-                    latin1,
+                    wire_lane,
                     throttle,
                     progress_throttle: crate::progress_throttle::ProgressThrottle::default(),
                     compression: CompressionMode::None,
@@ -330,7 +330,7 @@ impl SshRuntime {
                 downloads
                     .get(task_id)
                     .map(|download| {
-                        download.latin1 && sftp_name::has_wire_escapes(&download.remote_path)
+                        download.wire_lane && sftp_name::has_wire_escapes(&download.remote_path)
                     })
                     .unwrap_or(false)
             })

@@ -5,13 +5,21 @@
 //   还原，行内给出提示徽标；
 // - 编码偏好归一（auto / latin-1），与 sidecar preferences 白名单同向。
 
-export type SftpNameEncoding = "auto" | "latin-1";
+export type SftpNameEncoding = "auto" | "latin-1" | "gbk" | "gb18030";
 
-export const SFTP_NAME_ENCODINGS: readonly SftpNameEncoding[] = ["auto", "latin-1"];
+export const SFTP_NAME_ENCODINGS: readonly SftpNameEncoding[] = [
+  "auto",
+  "latin-1",
+  "gbk",
+  "gb18030",
+];
 
-/** 编码偏好归一：白名单外回落 auto（与 sidecar 缺省一致）。 */
+/** 编码偏好归一：白名单外回落 auto（与 sidecar 缺省一致；#374 起白名单含
+ * gbk / gb18030，与 sidecar preferences 白名单同向）。 */
 export function sanitizeNameEncoding(value: unknown, fallback: SftpNameEncoding = "auto"): SftpNameEncoding {
-  return value === "auto" || value === "latin-1" ? value : fallback;
+  return value === "auto" || value === "latin-1" || value === "gbk" || value === "gb18030"
+    ? value
+    : fallback;
 }
 
 /** wire 名是否携带不可还原字节（U+FFFD）。 */
@@ -42,6 +50,28 @@ export function displayPathToWire(text: string): string {
     else if (code <= 0x7f) out += ch;
     else if (code <= 0xff) out += `%${code.toString(16).toUpperCase().padStart(2, "0")}`;
     else out += ch;
+  }
+  return out;
+}
+
+/**
+ * GBK / GB18030 编码字节 → wire 转义形式（#374）：sidecar `ssh/terminal/
+ * encodeText` 编出的非 UTF-8 字节逐字节 `%XX` 转义（大写十六进制，与
+ * `escape_wire` 同款），`%`（0x25）自转义为 `%25`，ASCII 字面量透传——含
+ * GBK 尾字节域 0x40..0x7E 的字面量（unescape_wire 逐字节还原后仍是同一组
+ * 字节）。仅 gbk / gb18030 模式调用；字节来自 encodeText RPC（浏览器无
+ * GBK 编码器），本函数不做任何编码。
+ */
+export function wireEscapeEncodedBytes(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) {
+    if (byte === 0x25) {
+      out += "%25";
+    } else if (byte >= 0x80) {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    } else {
+      out += String.fromCharCode(byte);
+    }
   }
   return out;
 }

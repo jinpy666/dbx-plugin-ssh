@@ -164,6 +164,10 @@ const SKIP_EXACT = new Set([
   "ssh/session/close",
   "ssh/status",
   "ssh/terminal/resize",
+  // #374 ssh/terminal/encodeText（终端输入编码纯转换，无会话副作用）不在本
+  // 清单：方法抽取正则 METHOD_PATTERN 不收大写，camelCase 分派臂（batchInput
+  // 同款先例）对后端方法集不可见，条目会被判「后端无此方法」。走查不触发
+  // encodeText，其契约由单测 + smoke_fs_test 覆盖。
   // sudo 模式文件操作：走查未启用 sudo 模式
   "sudo/exists",
   "sudo/profiles/options",

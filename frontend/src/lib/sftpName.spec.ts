@@ -1,14 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { displayPathToWire, hasLossyChars, hasWireEscapes, sanitizeNameEncoding } from "./sftpName";
+import {
+  displayPathToWire,
+  hasLossyChars,
+  hasWireEscapes,
+  sanitizeNameEncoding,
+  wireEscapeEncodedBytes,
+} from "./sftpName";
 
 describe("sanitizeNameEncoding", () => {
   it("keeps whitelist values", () => {
     expect(sanitizeNameEncoding("auto")).toBe("auto");
     expect(sanitizeNameEncoding("latin-1")).toBe("latin-1");
+    // #374：GBK / GB18030 进入文件名编码白名单（与 sidecar 同向）。
+    expect(sanitizeNameEncoding("gbk")).toBe("gbk");
+    expect(sanitizeNameEncoding("gb18030")).toBe("gb18030");
   });
 
   it("falls back to auto for junk", () => {
-    expect(sanitizeNameEncoding("gbk")).toBe("auto");
+    expect(sanitizeNameEncoding("big5")).toBe("auto");
     expect(sanitizeNameEncoding(7)).toBe("auto");
     expect(sanitizeNameEncoding(undefined)).toBe("auto");
     // 自定义 fallback 用于设置草稿回填。
@@ -54,5 +63,23 @@ describe("displayPathToWire", () => {
     // >U+00FF 的字符与 sidecar latin1_encode_display 的 UTF-8 兜底一致。
     expect(displayPathToWire("/data/生产环境")).toBe("/data/生产环境");
     expect(displayPathToWire("/tmp/café/生产")).toBe("/tmp/caf%E9/生产");
+  });
+});
+
+describe("wireEscapeEncodedBytes (#374)", () => {
+  it("escapes high bytes as %XX and self-escapes %", () => {
+    // GBK「生产」字节 → 逐字节转义；sidecar unescape_wire 字节级还原闭环。
+    expect(wireEscapeEncodedBytes(new Uint8Array([0xc9, 0xfa, 0xb2, 0xfa]))).toBe(
+      "%C9%FA%B2%FA",
+    );
+    // '%' 自转义（字节 0x25）。
+    expect(wireEscapeEncodedBytes(new TextEncoder().encode("100%.txt"))).toBe(
+      "100%25.txt",
+    );
+    // ASCII（含 GBK 尾字节域 0x40..0x7E 的字面量）透传，unescape 后仍是
+    // 同一组字节。
+    expect(wireEscapeEncodedBytes(new TextEncoder().encode("a.txt"))).toBe("a.txt");
+    expect(wireEscapeEncodedBytes(new Uint8Array([0x81, 0x40]))).toBe("%81@");
+    expect(wireEscapeEncodedBytes(new Uint8Array([]))).toBe("");
   });
 });

@@ -16,6 +16,7 @@ import { transferSettingsGroupMessages } from "./transfer-settings-group";
 import { sftpRelayMessages } from "./sftp-relay";
 import { sftpPipelineMessages } from "./sftp-pipeline";
 import { connNameEncodingMessages } from "./conn-name-encoding";
+import { terminalEncodingMessages } from "./terminal-encoding";
 import { telnetMessages } from "./telnet";
 import { x11Messages } from "./x11";
 import { startupCommandsMessages } from "./startup-commands";
@@ -78,6 +79,7 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   sftpRelayMessages,
   sftpPipelineMessages,
   connNameEncodingMessages,
+  terminalEncodingMessages,
   telnetMessages,
   x11Messages,
   startupCommandsMessages,

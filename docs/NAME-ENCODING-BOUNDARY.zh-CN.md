@@ -19,6 +19,7 @@
 
 - **归一**：`normalize_remote_path` 是纯字符级清洗（不涉及编码还原），✅/⚠️ 两类入口都应做；矩阵「归一」列标注该入口有无。
 - **编码判定**：连接级优先链——连接覆盖 `sftp_name_encoding_overrides` > 全局偏好 `sftp_name_encoding` > 缺省 `auto`（工作台 `main.rs:117 resolve_sftp_encoding`；MCP `mcp.rs:3270 mcp_sftp_encoding`）。`auto` 模式下 ✅ 入口走高层客户端（russh-sftp），合法 UTF-8 服务器字节往返无损——本矩阵只登记 **latin-1 生效时**的通道归属。
+- **#374 家族扩展（2026-12-29）**：`sftp_name_encoding` 白名单新增 `gbk` / `gb18030`，与 latin-1 同属「固定编码」——矩阵 A 的 24 个 ✅ 入口全量扩展生效（车道判定从 `encoding == Latin1` 泛化为 `encoding.is_wire()`，下载/上传状态机布尔 `latin1` 更名 `wire_lane`；字节编解码经 `sftp_name::{decode_display_name, encode_display, write_path_bytes}` 的 encoding_rs GBK/GB18030 分支，wire `%XX` 转义闭环不变）。GBK 不可映射字符编码落 `&#NNNN;` 数字字符引用（WHATWG 行为）、解码不可还原字节标 `lossy`。本文其余 latin-1 表述按「固定编码生效时」解读。
 - **回退策略**（不影响归属判定）：读操作裸包路径任何失败回退高层（读安全）；写操作仅裸包客户端**建立**失败回退，操作已发出后的失败原样上抛（不重复执行）——M15 先例，全家族一致。
 
 ---

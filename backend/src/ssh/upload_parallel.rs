@@ -477,14 +477,14 @@ pub(super) fn early_push_eligible(
     compression: CompressionMode,
     sudo_lane: bool,
     lzpack_explicit: bool,
-    latin1: bool,
+    wire_lane: bool,
     resumed: bool,
 ) -> bool {
     size >= PARALLEL_MIN_SIZE
         && compression == CompressionMode::None
         && !sudo_lane
         && !lzpack_explicit
-        && !latin1
+        && !wire_lane
         && !resumed
 }
 
@@ -575,10 +575,10 @@ mod tests {
         compression: CompressionMode,
         sudo: bool,
         lzpack: bool,
-        latin1: bool,
+        wire_lane: bool,
         resumed: bool,
     ) -> bool {
-        early_push_eligible(size, compression, sudo, lzpack, latin1, resumed)
+        early_push_eligible(size, compression, sudo, lzpack, wire_lane, resumed)
     }
 
     #[test]

@@ -138,7 +138,7 @@ impl SshRuntime {
                     }
                 };
                 (chunk, length)
-            } else if tree.latin1 {
+            } else if tree.wire_lane {
                 // latin-1：远端路径是 wire 形式（raw 扫描），高层 open 按
                 // UTF-8 找不到字节名文件——走裸包 READ（download 分片的
                 // raw_read_chunk 同款：整条 unescape 后裸包 OPEN/READ）。

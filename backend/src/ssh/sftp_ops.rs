@@ -184,7 +184,7 @@ impl SshRuntime {
                         ));
                     }
                     let (name, uri, lossy, content_path) = match encoding {
-                        NameEncoding::Latin1 => {
+                        NameEncoding::Latin1 | NameEncoding::Gbk | NameEncoding::Gb18030 => {
                             let display = sftp_name::decode_display_name(&entry.name, encoding);
                             let wire_name = sftp_name::escape_wire(&entry.name);
                             let wire_path = sftp_name::join_wire_name(path, &wire_name);
@@ -201,7 +201,7 @@ impl SshRuntime {
                             (name, sftp_uri(&full), lossy, full)
                         }
                     };
-                    let (owner, group) = if include_owner && encoding != NameEncoding::Latin1 {
+                    let (owner, group) = if include_owner && !encoding.is_wire() {
                         (
                             entry.attrs.uid.map(|uid| uid.to_string()),
                             entry.attrs.gid.map(|gid| gid.to_string()),
@@ -373,14 +373,15 @@ impl SshRuntime {
     ) -> Result<(), String> {
         self.ensure_writable(session_id).await?;
         let path = normalize_remote_path(path)?;
-        if encoding == NameEncoding::Latin1 {
-            // latin-1：目录前缀是列表回传的 wire 形式、最后一段是用户新输入
-            // 的显示文本，write_path_bytes 组装出服务器字节后走裸包 MKDIR。
+        if encoding.is_wire() {
+            // 固定编码（latin-1 / gbk / gb18030）：目录前缀是列表回传的 wire
+            // 形式、最后一段是用户新输入的显示文本，write_path_bytes 组装出
+            // 服务器字节后走裸包 MKDIR。
             // 客户端建立失败（尚未发出任何请求）回退高层路径；操作本身的
             // 错误原样上抛——写操作失败后回退可能重复执行，不做。
             match self.raw_sftp_client(session_id).await {
                 Ok(mut client) => {
-                    let raw_path = sftp_name::write_path_bytes(&path);
+                    let raw_path = sftp_name::write_path_bytes(&path, encoding);
                     return client.mkdir(&raw_path).await;
                 }
                 Err(error) => {
@@ -449,14 +450,15 @@ impl SshRuntime {
         self.ensure_writable(session_id).await?;
         let source = normalize_remote_path(source)?;
         let target = normalize_remote_path(target)?;
-        if encoding == NameEncoding::Latin1 {
-            // latin-1：源是列表回传的 wire 路径（整条还原为原始字节）；目标
-            // 最后一段是用户新输入的显示文本（write_path_bytes 按 latin-1 编
-            // 码回字节）。裸包 RENAME 保证改名不破坏非 UTF-8 字节。
+        if encoding.is_wire() {
+            // 固定编码（latin-1 / gbk / gb18030）：源是列表回传的 wire 路径
+            // （整条还原为原始字节）；目标最后一段是用户新输入的显示文本
+            // （write_path_bytes 按生效编码编回字节）。裸包 RENAME 保证改名
+            // 不破坏非 UTF-8 字节。
             match self.raw_sftp_client(session_id).await {
                 Ok(mut client) => {
                     let raw_source = sftp_name::unescape_wire(&source);
-                    let raw_target = sftp_name::write_path_bytes(&target);
+                    let raw_target = sftp_name::write_path_bytes(&target, encoding);
                     return client.rename(&raw_source, &raw_target).await;
                 }
                 Err(error) => {

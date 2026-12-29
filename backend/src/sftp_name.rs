@@ -19,6 +19,10 @@ pub enum NameEncoding {
     Auto,
     /// 固定按 latin-1 解码（服务器端文件系统编码确知非 UTF-8 时选用）。
     Latin1,
+    /// 固定按 GBK 解码（#374：中文传统 locale 服务器）。
+    Gbk,
+    /// 固定按 GB18030 解码（GBK 超集，四字节扩展覆盖增补平面字符）。
+    Gb18030,
 }
 
 impl NameEncoding {
@@ -27,6 +31,8 @@ impl NameEncoding {
         match value.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
             "latin-1" => Some(Self::Latin1),
+            "gbk" => Some(Self::Gbk),
+            "gb18030" => Some(Self::Gb18030),
             _ => None,
         }
     }
@@ -36,7 +42,15 @@ impl NameEncoding {
         match self {
             Self::Auto => "auto",
             Self::Latin1 => "latin-1",
+            Self::Gbk => "gbk",
+            Self::Gb18030 => "gb18030",
         }
+    }
+
+    /// 是否启用 wire 车道：非 auto 的固定编码（latin-1 / gbk / gb18030）
+    /// 下列表与传输按原始字节走裸包车道；auto 一律高层客户端。
+    pub fn is_wire(self) -> bool {
+        self != Self::Auto
     }
 }
 
@@ -53,8 +67,18 @@ fn latin1_decode(raw: &[u8]) -> String {
     raw.iter().map(|&byte| byte as char).collect()
 }
 
-/// 按偏好解码原始文件名字节。`lossy` 仅在 auto 模式下解码失败且无法忠实
-/// 还原时为 true（latin-1 全域可解码，结果总是忠实的）。
+/// GBK 家族编码 → encoding_rs 编码器（[`NameEncoding::Gbk`] 与
+/// [`NameEncoding::Gb18030`] 各自独立：编码方向两者不等价）。
+fn encoding_rs_encoding(encoding: NameEncoding) -> &'static encoding_rs::Encoding {
+    match encoding {
+        NameEncoding::Gbk => encoding_rs::GBK,
+        _ => encoding_rs::GB18030,
+    }
+}
+
+/// 按偏好解码原始文件名字节。`lossy` 在解码产生替换符（展示文本无法忠实
+/// 还原传输字节）时为 true——latin-1 全字节域可解码永不 lossy；GBK 家族
+/// 字节域有空洞（非法序列 → U+FFFD），`had_errors` 如实上报。
 pub fn decode_display_name(raw: &[u8], encoding: NameEncoding) -> DisplayName {
     match encoding {
         NameEncoding::Auto => match std::str::from_utf8(raw) {
@@ -71,6 +95,13 @@ pub fn decode_display_name(raw: &[u8], encoding: NameEncoding) -> DisplayName {
             text: latin1_decode(raw),
             lossy: false,
         },
+        NameEncoding::Gbk | NameEncoding::Gb18030 => {
+            let (text, _, had_errors) = encoding_rs_encoding(encoding).decode(raw);
+            DisplayName {
+                text: text.into_owned(),
+                lossy: had_errors,
+            }
+        }
     }
 }
 
@@ -127,15 +158,17 @@ pub fn has_wire_escapes(wire: &str) -> bool {
         .any(|(index, &byte)| byte == b'%' && is_hex_pair(&bytes[index + 1..]))
 }
 
-/// 单文件传输判车道（M28-B）：latin-1 生效且 wire 含 `%XX` 转义时走裸包
-/// raw 车道（转义名按原始字节打开），否则走高层客户端。auto 编码一律
-/// `false`——auto 列表 uri 由高层 `sftp_uri` 产出、字面 `%` 未经 `%25`
-/// 自转义（D-7），wire 字符串里的 `%XX` 是文件名字面量而非转义，整条
-/// `unescape_wire` 会还原成错误字节路径命中不了远端文件；auto 以字面量
-/// 语义与列表一致（列表回传什么名就按什么名打开）。状态取自下载登记
-/// 表的生效编码，不受编码判定时机影响。
+/// 单文件传输判车道（M28-B）：固定编码（latin-1 / gbk / gb18030）生效且
+/// wire 含 `%XX` 转义时走裸包 raw 车道（转义名按原始字节打开），否则走
+/// 高层客户端。auto 编码一律 `false`——auto 列表 uri 由高层 `sftp_uri`
+/// 产出、字面 `%` 未经 `%25` 自转义（D-7），wire 字符串里的 `%XX` 是文件
+/// 名字面量而非转义，整条 `unescape_wire` 会还原成错误字节路径命中不了
+/// 远端文件；auto 以字面量语义与列表一致（列表回传什么名就按什么名打开）。
+/// 固定编码列表 uri 由裸包 readdir + [`escape_wire`] 产出（`%` 已自转义），
+/// `%XX` 的唯一解读是转义。状态取自下载登记表的生效编码，不受编码判定
+/// 时机影响。
 pub fn has_wire_lane(remote_path: &str, encoding: NameEncoding) -> bool {
-    encoding == NameEncoding::Latin1 && has_wire_escapes(remote_path)
+    encoding.is_wire() && has_wire_escapes(remote_path)
 }
 
 /// wire 字符串 → 原始路径字节：`%XX` 还原为字节，其余字符按 UTF-8 编码。
@@ -190,10 +223,25 @@ pub fn join_raw_path(dir: &[u8], name: &[u8]) -> Vec<u8> {
     out
 }
 
+/// 显示文本 → 原始字节（按生效编码）：latin-1 沿用 [`latin1_encode_display`]；
+/// gbk / gb18030 按 encoding_rs 对应编码器编码（不可映射字符落 `&#NNNN;`
+/// 数字字符引用，WHATWG 行为）；auto 车道不存在显示→字节变换，按 UTF-8
+/// 兜底。用户新输入的名字（rename 目标、mkdir 名）在固定编码模式下由此
+/// 还原成服务器字节。
+pub fn encode_display(text: &str, encoding: NameEncoding) -> Vec<u8> {
+    match encoding {
+        NameEncoding::Latin1 => latin1_encode_display(text),
+        NameEncoding::Gbk | NameEncoding::Gb18030 => {
+            let (bytes, _, _) = encoding_rs_encoding(encoding).encode(text);
+            bytes.into_owned()
+        }
+        NameEncoding::Auto => text.as_bytes().to_vec(),
+    }
+}
+
 /// latin-1 显示文本 → 原始字节：U+0000..=U+00FF 的字符映射回同值字节
 /// （[`decode_display_name`] latin-1 语义的逆变换），>U+00FF 的字符按 UTF-8
-/// 编码兜底（服务器名带混合编码时尽力而为）。用户新输入的名字（rename
-/// 目标、mkdir 名）在 latin-1 模式下由此还原成服务器字节。
+/// 编码兜底（服务器名带混合编码时尽力而为）。
 pub fn latin1_encode_display(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for ch in text.chars() {
@@ -208,20 +256,20 @@ pub fn latin1_encode_display(text: &str) -> Vec<u8> {
     out
 }
 
-/// latin-1 模式写操作（rename 目标 / mkdir）的路径字节组装：路径里除最后
-/// 一段外都来自列表回传的 wire 形式（按 [`unescape_wire`] 还原字节），最后
-/// 一段是用户新输入的显示文本（按 [`latin1_encode_display`] 编码）。显示名
-/// 绝不回灌传输路径的契约不受影响——这里只处理用户新输入，不重新编码任何
-/// 服务器回传的名字。
-pub fn write_path_bytes(path: &str) -> Vec<u8> {
+/// 固定编码模式（latin-1 / gbk / gb18030）写操作（rename 目标 / mkdir）的
+/// 路径字节组装：路径里除最后一段外都来自列表回传的 wire 形式（按
+/// [`unescape_wire`] 还原字节），最后一段是用户新输入的显示文本（按
+/// [`encode_display`] 编码）。显示名绝不回灌传输路径的契约不受影响——
+/// 这里只处理用户新输入，不重新编码任何服务器回传的名字。
+pub fn write_path_bytes(path: &str, encoding: NameEncoding) -> Vec<u8> {
     match path.rsplit_once('/') {
         Some((dir, name)) => {
             let mut out = unescape_wire(dir);
             out.push(b'/');
-            out.extend(latin1_encode_display(name));
+            out.extend(encode_display(name, encoding));
             out
         }
-        None => latin1_encode_display(path),
+        None => encode_display(path, encoding),
     }
 }
 
@@ -234,10 +282,17 @@ mod tests {
         assert_eq!(NameEncoding::parse("auto"), Some(NameEncoding::Auto));
         assert_eq!(NameEncoding::parse(" latin-1 "), Some(NameEncoding::Latin1));
         assert_eq!(NameEncoding::parse("LATIN-1"), Some(NameEncoding::Latin1));
-        assert_eq!(NameEncoding::parse("gbk"), None);
+        // #374：GBK / GB18030 白名单（大小写不敏感，同 latin-1）。
+        assert_eq!(NameEncoding::parse("gbk"), Some(NameEncoding::Gbk));
+        assert_eq!(NameEncoding::parse(" GBK "), Some(NameEncoding::Gbk));
+        assert_eq!(NameEncoding::parse("gb18030"), Some(NameEncoding::Gb18030));
+        assert_eq!(NameEncoding::parse("GB18030"), Some(NameEncoding::Gb18030));
+        assert_eq!(NameEncoding::parse("big5"), None);
         assert_eq!(NameEncoding::parse(""), None);
         assert_eq!(NameEncoding::Auto.as_str(), "auto");
         assert_eq!(NameEncoding::Latin1.as_str(), "latin-1");
+        assert_eq!(NameEncoding::Gbk.as_str(), "gbk");
+        assert_eq!(NameEncoding::Gb18030.as_str(), "gb18030");
     }
 
     #[test]
@@ -267,6 +322,35 @@ mod tests {
         // latin-1 强制模式下合法 UTF-8 字节也按字节解码（服务器确知非 UTF-8）。
         let decoded = decode_display_name("café".as_bytes(), NameEncoding::Latin1);
         assert_eq!(decoded.text, "caf\u{c3}\u{a9}");
+    }
+
+    #[test]
+    fn decode_gbk_decodes_chinese_names() {
+        // #374：GBK 双字节「生产」（0xC9FA 0xB2FA）解码。
+        let decoded = decode_display_name(&[0xC9, 0xFA, 0xB2, 0xFA], NameEncoding::Gbk);
+        assert_eq!(decoded.text, "生产");
+        assert!(!decoded.lossy);
+        // 双字节域共用：gb18030 解同一组字节结果一致。
+        assert_eq!(
+            decode_display_name(&[0xC9, 0xFA, 0xB2, 0xFA], NameEncoding::Gb18030).text,
+            "生产"
+        );
+    }
+
+    #[test]
+    fn decode_gbk_marks_unmappable_lossy() {
+        // 0xFF 不在 GBK 首字节域（0x81..=0xFE）→ 替换符 + lossy 标记。
+        let decoded = decode_display_name(b"\xFF.txt", NameEncoding::Gbk);
+        assert!(decoded.text.contains('\u{FFFD}'));
+        assert!(decoded.lossy);
+    }
+
+    #[test]
+    fn decode_gbk_forces_even_valid_utf8() {
+        // 强制模式同 latin-1：合法 UTF-8 中文也按 GBK 解（服务器确知 GBK）。
+        let decoded = decode_display_name("生产".as_bytes(), NameEncoding::Gbk);
+        assert_ne!(decoded.text, "生产");
+        assert!(!decoded.lossy);
     }
 
     #[test]
@@ -360,6 +444,12 @@ mod tests {
         assert!(has_wire_lane("/tmp/a%ff.bin", NameEncoding::Latin1));
         // latin-1：无转义名保持高层车道。
         assert!(!has_wire_lane("café.txt", NameEncoding::Latin1));
+        // #374：gbk / gb18030 wire 语义与 latin-1 相同——raw 列表 uri 同为
+        // `%25` 自转义的 wire 形式，转义名走裸包车道、干净名走高层。
+        assert!(has_wire_lane("caf%E9.txt", NameEncoding::Gbk));
+        assert!(!has_wire_lane("café.txt", NameEncoding::Gbk));
+        assert!(has_wire_lane("/tmp/a%FFb.bin", NameEncoding::Gb18030));
+        assert!(!has_wire_lane("生产.txt", NameEncoding::Gb18030));
         // auto：含字面 %XX 的合法 UTF-8 名（auto 列表原样透传）一律走
         // 高层客户端——修复前会被误判转义并还原成错误字节路径。
         assert!(!has_wire_lane("caf%E9.txt", NameEncoding::Auto));
@@ -400,22 +490,70 @@ mod tests {
     }
 
     #[test]
+    fn encode_display_round_trips_gbk_and_gb18030() {
+        // #374：gbk / gb18030 显示文本 ↔ 原始字节闭环。
+        for encoding in [NameEncoding::Gbk, NameEncoding::Gb18030] {
+            let text = "生产环境/报表.txt";
+            let bytes = encode_display(text, encoding);
+            let decoded = decode_display_name(&bytes, encoding);
+            assert_eq!(decoded.text, text);
+            assert!(!decoded.lossy);
+        }
+        // ASCII 在所有编码下按字面量透传。
+        assert_eq!(
+            encode_display("100%.txt", NameEncoding::Gbk),
+            b"100%.txt".to_vec()
+        );
+        // auto 车道不存在显示→字节变换，按 UTF-8 兜底。
+        assert_eq!(
+            encode_display("生产", NameEncoding::Auto),
+            "生产".as_bytes().to_vec()
+        );
+    }
+
+    #[test]
+    fn gb18030_covers_chars_gbk_cannot_map() {
+        // GB18030 四字节扩展（增补平面字符）：GBK 编不出 → 落数字字符引用
+        // （WHATWG 行为）；GB18030 忠实往返。
+        let text = "\u{20BB7}";
+        let gbk = String::from_utf8(encode_display(text, NameEncoding::Gbk)).unwrap();
+        assert!(
+            gbk.contains("&#"),
+            "gbk should fall back to numeric refs: {gbk}"
+        );
+        let raw = encode_display(text, NameEncoding::Gb18030);
+        assert_eq!(raw.len(), 4);
+        assert_eq!(decode_display_name(&raw, NameEncoding::Gb18030).text, text);
+    }
+
+    #[test]
     fn write_path_bytes_splits_wire_prefix_and_typed_name() {
         // 目录前缀来自列表回传的 wire 形式（%E9 → 0xE9），最后一段是用户新
         // 输入的显示文本（é → 0xE9）。
         assert_eq!(
-            write_path_bytes("/tmp/caf%E9/naïve"),
+            write_path_bytes("/tmp/caf%E9/naïve", NameEncoding::Latin1),
             b"/tmp/caf\xe9/na\xefve".to_vec()
         );
         // 最后一段是用户新输入的显示文本：字面 `%XX` 序列保持 ASCII 字面量，
         // 不被转义还原（wire 整条还原走 unescape_wire，是另一条路径）。
         assert_eq!(
-            write_path_bytes("/tmp/caf%E9.txt"),
+            write_path_bytes("/tmp/caf%E9.txt", NameEncoding::Latin1),
             b"/tmp/caf%E9.txt".to_vec()
         );
         // 用户新输入里的字面 %XX 不被再次转义（ASCII 按字面量保留）。
-        assert_eq!(write_path_bytes("/tmp/100%.txt"), b"/tmp/100%.txt".to_vec());
+        assert_eq!(
+            write_path_bytes("/tmp/100%.txt", NameEncoding::Latin1),
+            b"/tmp/100%.txt".to_vec()
+        );
         // 根目录下的新名字。
-        assert_eq!(write_path_bytes("/caf\u{e9}"), b"/caf\xe9".to_vec());
+        assert_eq!(
+            write_path_bytes("/caf\u{e9}", NameEncoding::Latin1),
+            b"/caf\xe9".to_vec()
+        );
+        // #374：GBK 模式末段按 GBK 编码（生产 = C9 FA B2 FA）。
+        assert_eq!(
+            write_path_bytes("/tmp/生产", NameEncoding::Gbk),
+            [b"/tmp/".to_vec(), vec![0xC9, 0xFA, 0xB2, 0xFA]].concat()
+        );
     }
 }
