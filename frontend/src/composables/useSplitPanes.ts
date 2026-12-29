@@ -64,6 +64,16 @@ export interface SplitPaneSessionSummary {
   createdAt?: number;
 }
 
+/** 已保存的 SSH 连接（host.listConnections 脱敏行）：未打开的连接也能在分屏选择器里选。 */
+export interface SplitSavedConnection {
+  id: string;
+  name: string;
+  host?: string;
+  username?: string;
+  port?: number;
+  readOnly?: boolean;
+}
+
 export interface SplitPaneRuntime {
   /** 所属窗格 id：控制帧落断开态时直接用它定位，不再线性反查。 */
   paneId: string;
@@ -96,6 +106,8 @@ export interface UseSplitPanesDeps {
   reopenConnection?: (connectionId: string) => Promise<boolean>;
   /** #374：非 UTF-8 会话的渲染边界解码（utf-8 原引用透传，字节进字节出）。 */
   decodeOutput?: (data: Uint8Array) => Uint8Array;
+  /** host.listConnections（宿主只读连接表）：选择器展示已保存的 SSH 连接（含未打开）。 */
+  listHostConnections?: () => Promise<unknown>;
 }
 
 export interface SplitPaneInternal {
@@ -178,6 +190,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickOpen,
     pickLoading,
     pickRows,
+    pickSaved,
     pickTarget,
     canCloneSession,
     addEmptyPanes,
@@ -185,6 +198,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     openPicker,
     closePicker,
     attachPane,
+    attachSavedConnection,
     cloneSessionInto,
   } = fill;
 
@@ -493,6 +507,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickOpen,
     pickLoading,
     pickRows,
+    pickSaved,
     pickTarget,
     toggleSplit,
     togglePane,
@@ -506,6 +521,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     openPicker,
     closePicker,
     attachPane,
+    attachSavedConnection,
     cloneSessionInto,
     canCloneSession,
     closePane,

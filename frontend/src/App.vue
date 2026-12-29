@@ -1870,6 +1870,7 @@ const splitPane = useSplitPanes({
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
   reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
   decodeOutput: (bytes) => terminalCodec.decodeBytes(bytes),
+  listHostConnections: () => window.dbxPlugin.request("host.listConnections"),
 });
 const {
   panes: splitPaneRecords,
@@ -1885,6 +1886,7 @@ const {
   pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
+  pickSaved: splitPanePickSaved,
   pickTarget: splitPanePickTarget,
   canCloneSession: splitPaneCanCloneSession,
 } = splitPane;
@@ -3999,6 +4001,17 @@ function splitPaneRowLabel(row: { username?: string; host?: string; port?: numbe
   const host = typeof row.host === "string" && row.host ? row.host : "";
   const endpoint = user && host ? `${user}@${host}` : host || "?";
   return typeof row.port === "number" && row.port > 0 ? `${endpoint}:${row.port}` : endpoint;
+}
+
+/** 已保存 SSH 连接行的显示名（连接名优先，缺省回落 id）。 */
+function splitPaneSavedLabel(row: { id: string; name?: string }): string {
+  return row.name?.trim() || row.id;
+}
+
+/** 已保存连接行的悬停提示：连接名 + user@host[:port]。 */
+function splitPaneSavedTitle(row: { id: string; name?: string; username?: string; host?: string; port?: number }): string {
+  const endpoint = row.host ? splitPaneRowLabel(row) : "";
+  return [splitPaneSavedLabel(row), endpoint].filter(Boolean).join(" · ");
 }
 
 /** 主终端容器让位样式：column 模式供 --dbx-split-width 收窄右缘；row 模式
@@ -10645,6 +10658,21 @@ function flagHintsSource(command: string): string {
               <button v-if="splitPaneCanCloneSession" type="button" class="session-menu-item split-picker-row split-picker-clone" :title="t('copySessionTab')" @click="splitPaneMenuOpen = false; splitPane.cloneSessionInto(splitPanePickTarget)"><Copy /><span>{{ t("copySessionTab") }}</span></button>
               <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
               <template v-else>
+                <!-- 已保存的 SSH 连接（含未打开）：点击先 reopenConnection 回推凭据再开会话；
+                     已连接的保存连接复用当前存活会话 transport。 -->
+                <section v-if="splitPanePickSaved.length" class="split-picker-section">
+                  <span class="split-picker-section-label">{{ t("splitPaneSavedLabel") }}</span>
+                  <button
+                    v-for="row in splitPanePickSaved"
+                    :key="`saved-${row.id}`"
+                    type="button"
+                    class="session-menu-item split-picker-row"
+                    :title="splitPaneSavedTitle(row)"
+                    @click="splitPane.attachSavedConnection(row)"
+                  >
+                    <TerminalIcon /><span class="mono">{{ splitPaneSavedLabel(row) }}</span>
+                  </button>
+                </section>
                 <!-- 存活会话列表是复制来源：选中即在来源会话的已认证 transport 上
                      另开独立 PTY（新会话归属本工作台，不再镜像原 sessionId）。 -->
                 <section v-if="splitPanePickRows.length" class="split-picker-section">
@@ -10659,7 +10687,7 @@ function flagHintsSource(command: string): string {
                     <TerminalIcon /><span class="mono">{{ splitPaneRowLabel(row) }}</span>
                   </button>
                 </section>
-                <p v-if="!splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
+                <p v-if="!splitPanePickSaved.length && !splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               </template>
             </div>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区

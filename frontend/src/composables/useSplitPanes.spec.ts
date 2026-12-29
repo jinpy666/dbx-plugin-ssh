@@ -13,6 +13,8 @@ type InvokeMock = ReturnType<typeof vi.fn>;
 type DepOverrides = {
   invoke?: InvokeMock;
   notify?: InvokeMock;
+  listHostConnections?: () => Promise<unknown>;
+  reopenConnection?: (connectionId: string) => Promise<boolean>;
 };
 
 function makeDeps(overrides: DepOverrides = {}) {
@@ -433,25 +435,82 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(pane.panes.value.some((entry) => entry.id === paneId)).toBe(false);
     });
 
-    it("选择器只读 ssh/sessions/list：列出存活会话（含本工作台主会话），无直接拨号入口（#369 review）", async () => {
+    it("选择器同时列出已保存 SSH 连接（含未打开）与未在保存清单中的存活会话，并去掉重复", async () => {
+      const connections = [
+        { id: "c222", name: "222", host: "10.0.0.222", username: "root", port: 22, dbType: "plugin", providerId: "io.dbx.ssh.connection", connectionType: "ssh" },
+        { id: "c223", name: "223", host: "10.0.0.223", username: "root", port: 22, dbType: "plugin", providerId: "io.dbx.ssh.connection", connectionType: "ssh" },
+        { id: "c224", name: "224", host: "10.0.0.224", username: "root", port: 22, dbType: "plugin", providerId: "io.dbx.ssh.connection", connectionType: "ssh" },
+        { id: "c225", name: "225", host: "10.0.0.225", username: "root", port: 22, dbType: "plugin", providerId: "io.dbx.ssh.connection", connectionType: "ssh" },
+        { id: "mysql-1", name: "MySQL", dbType: "plugin", providerId: "io.dbx.mysql.connection", connectionType: "mysql" },
+      ];
       const invoke = vi.fn(async (method: string, _params?: unknown) =>
         method === "ssh/sessions/list"
           ? {
               sessions: [
-                { sessionId: "live-1", connectionId: "conn-1", workbenchId: "wb-other", connected: true },
-                { sessionId: "own-main", connectionId: "conn-1", workbenchId: "wb-1", connected: true },
+                { sessionId: "sess-222", connectionId: "c222", workbenchId: "wb-1", connected: true },
+                { sessionId: "loose-1", connectionId: "loose-conn", workbenchId: "wb-other", connected: true },
               ],
             }
           : {},
       );
-      const { deps } = makeDeps({ invoke });
+      const listHostConnections = vi.fn(async () => ({ connections }));
+      const reopenConnection = vi.fn(async () => true);
+      const { deps } = makeDeps({ invoke, listHostConnections, reopenConnection });
       const pane = useSplitPanes(deps);
       pane.addEmptyPanes(1);
       await pane.openPicker(pane.panes.value[0].id);
-      expect(invoke.mock.calls.every((call) => call[0] !== "host.listConnections")).toBe(true);
-      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["live-1", "own-main"]);
-      expect((pane as unknown as Record<string, unknown>).attachSavedConnection).toBeUndefined();
-      expect((pane as unknown as Record<string, unknown>).pickConnections).toBeUndefined();
+      expect(listHostConnections).toHaveBeenCalledTimes(1);
+      expect(pane.pickSaved.value.map((row) => row.id)).toEqual(["c222", "c223", "c224", "c225"]);
+      // c222 已保存且存活：只在「已保存的连接」出现一次；不在保存清单里的存活会话仍列出。
+      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["loose-1"]);
+      // 点已打开的 222：复用其存活会话 transport 开独立 PTY，不调 reopenConnection。
+      const emptyId = pane.panes.value[0].id;
+      await pane.attachSavedConnection(pane.pickSaved.value[0]);
+      expect(reopenConnection).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledWith(
+        "ssh/session/open",
+        expect.objectContaining({
+          connectionId: "c222",
+          reuseAuthenticatedTransport: true,
+          reuseAuthenticatedSessionId: "sess-222",
+        }),
+        expect.any(Object),
+      );
+      const first = pane.panes.value.find((row) => row.id === emptyId)!;
+      expect(first.state).toBe("connected");
+      expect(first.mirrored).toBe(false);
+      expect(first.title).toBe("222");
+      expect(first.subtitle).toBe("root@10.0.0.222:22");
+      expect(first.sessionId).not.toBe("sess-222");
+      // 点未打开的 223：先让宿主 reopenConnection 回推凭据，再新建独立连接（不复用主会话）。
+      await pane.attachSavedConnection(pane.pickSaved.value[1]);
+      expect(reopenConnection).toHaveBeenCalledWith("c223");
+      const open223 = invoke.mock.calls.find(
+        (call) => call[0] === "ssh/session/open" && (call[1] as Record<string, unknown>).connectionId === "c223",
+      );
+      expect(open223?.[1]).toMatchObject({
+        connectionId: "c223",
+        reuseAuthenticatedTransport: false,
+        reuseAuthenticatedSessionId: undefined,
+      });
+      const second = pane.panes.value[pane.panes.value.length - 1];
+      expect(second.state).toBe("connected");
+      expect(second.mirrored).toBe(false);
+      expect(second.title).toBe("223");
+    });
+
+    it("host.listConnections 缺失或失败时回退为只列存活会话", async () => {
+      const invoke = vi.fn(async (method: string, _params?: unknown) =>
+        method === "ssh/sessions/list"
+          ? { sessions: [{ sessionId: "live-1", connectionId: "conn-1", workbenchId: "wb-other", connected: true }] }
+          : {},
+      );
+      const { deps } = makeDeps({ invoke, listHostConnections: vi.fn(async () => Promise.reject(new Error("unsupported"))) });
+      const pane = useSplitPanes(deps);
+      await pane.openPicker(null);
+      expect(pane.pickSaved.value).toEqual([]);
+      expect(pane.pickRows.value.map((row) => row.sessionId)).toEqual(["live-1"]);
+      expect(typeof pane.attachSavedConnection).toBe("function");
     });
 
     it("xterm 挂载前到达的帧先攒在 pending，mountPane 后按序补写（#369 review：首帧不丢）", async () => {

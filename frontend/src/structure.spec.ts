@@ -39,7 +39,9 @@ const LINE_ALLOWLIST: Record<string, number> = {
   //      右键定向分屏、窗格替换选择器入口）+ 布局图格菜单；
   //      -25：#369 review 移除保存连接直拨（选择器只列存活会话）。
   // +4：分屏「复制当前会话」入口接线（分屏菜单 / 选择器 / 空窗格 @clone + canCloneSession 解包）。
-  "./App.vue": 13163,
+  // +28：分屏选择器「已保存的连接」分节接线（listHostConnections 依赖、pickSaved 解包、
+  //      展示名/悬停提示助手、保存连接 v-for 与空态合并判断）。
+  "./App.vue": 13191,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -48,7 +50,8 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +9：W03 sftpBatch.deleteFailed 七语（每语 1 个 key + 2 条注释）。
   // +118：#372 分屏菜单 / 空窗格 / 定向选择 / 布局图格 / 保存连接七语；
   //       -21：#369 review 移除保存连接三键 ×7 语。
-  "./lib/i18n.ts": 5150,
+  // +7：分屏选择器「已保存的连接」七语新 key splitPaneSavedLabel（并改写提示文案）。
+  "./lib/i18n.ts": 5157,
   // +4：issue #361 分块本机落盘 local/save/{start,chunk,finish,cancel} mock 分支。
   // +31：W03 批量删除单 RPC mock（sftp/deleteMany / sudo/removeMany 逐路径
   //      摘除 + {deleted, failed} 契约 + 段边界助手 isMockPathAtOrUnder）。
