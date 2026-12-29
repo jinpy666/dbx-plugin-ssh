@@ -110,7 +110,7 @@ impl SshRuntime {
                 Some(remote_path.rsplit('/').next().unwrap_or("")),
                 false,
                 false,
-                encoding == NameEncoding::Latin1,
+                encoding.is_wire(),
             )
             .await
         };
@@ -273,7 +273,7 @@ impl SshRuntime {
         name: Option<&str>,
         needs_tar: bool,
         read_only: bool,
-        latin1: bool,
+        wire_lane: bool,
     ) -> CompressionMode {
         let policy = crate::preferences::transfer_compress_mode(&self.data_dir);
         let threshold = crate::preferences::transfer_compress_threshold_mib(&self.data_dir);
@@ -281,7 +281,7 @@ impl SshRuntime {
         // 诊断日志（macOS 压缩通道排查）：打印决策全部入参——probe 未被
         // 调用说明 decide() 提前返回 None，从这行直接看是哪个门拦的。
         eprintln!(
-            "[sftp] compress decide: policy={policy:?} size={size} threshold={threshold} name={name:?} needs_tar={needs_tar} read_only={read_only} latin1={latin1} parallelism={parallelism}"
+            "[sftp] compress decide: policy={policy:?} size={size} threshold={threshold} name={name:?} needs_tar={needs_tar} read_only={read_only} wire_lane={wire_lane} parallelism={parallelism}"
         );
         let decided = transfer_compress::decide(
             policy,
@@ -290,7 +290,7 @@ impl SshRuntime {
             name,
             true,
             read_only,
-            latin1,
+            wire_lane,
             parallelism,
         );
         eprintln!("[sftp] compress decide -> {decided:?}");

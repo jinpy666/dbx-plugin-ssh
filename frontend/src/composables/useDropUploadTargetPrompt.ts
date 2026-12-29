@@ -1,5 +1,5 @@
 import { computed, nextTick, ref, watch, type Ref } from "vue";
-import { displayPathToWire, hasWireEscapes } from "../lib/sftpName";
+import { displayPathToWire, hasWireEscapes, wireEscapeEncodedBytes } from "../lib/sftpName";
 import { normalizeDropTargetDir, resolveDropTargetDir } from "../lib/terminalInteraction";
 
 /** 拖入上传落点询问（自 useUploadChain 纯搬移）：终端 cwd（OSC 7/633）优先，
@@ -37,6 +37,34 @@ export function useDropUploadTargetPrompt(options: {
   function wireDropDir(dir: string | undefined): string | undefined {
     if (!dir) return dir;
     return sftpNameEncodingState.value === "latin-1" ? displayPathToWire(dir) : dir;
+  }
+
+  /** #374：GBK / GB18030 显示文本 → wire 形式（异步）。浏览器无 GBK 编码器，
+   * 字节经 sidecar `ssh/terminal/encodeText` 编码后逐字节 `%XX` 转义（含
+   * `%` 自转义，与 sidecar unescape_wire 字节级闭环）。 */
+  async function wireDropDirEncoded(encoding: "gbk" | "gb18030", dir: string): Promise<string> {
+    const payload = await window.dbxPlugin.request<{ base64: string }>("ssh/terminal/encodeText", { encoding, text: dir });
+    return wireEscapeEncodedBytes(window.dbxPlugin.decodeBase64(payload.base64));
+  }
+
+  /** #374：cwd 选项落点的 wire 形式（异步版，GBK/GB18030 用）。落点解析与
+   * dropCwdTargetWire 同源：面板当前目录 fallback 已是列表链 wire 形式（原样
+   * 透传），shell cwd / sftp home 是显示文本（GBK 下需编码转换；latin-1 走
+   * 同步 displayPathToWire，auto 原样）。 */
+  async function dropCwdTargetWireAsync(): Promise<string> {
+    const resolved = dropCwdTarget.value;
+    const encoding = sftpNameEncodingState.value;
+    if (encoding !== "gbk" && encoding !== "gb18030") return dropCwdTargetWire.value;
+    if (resolved === currentPath.value && hasWireEscapes(currentPath.value)) return resolved;
+    return wireDropDirEncoded(encoding, resolved);
+  }
+
+  /** #374：自定义目录（手输显示文本）→ wire 形式（GBK/GB18030 异步编码）。 */
+  async function wireDropDirAsync(dir: string | undefined): Promise<string | undefined> {
+    if (!dir) return dir;
+    const encoding = sftpNameEncodingState.value;
+    if (encoding !== "gbk" && encoding !== "gb18030") return wireDropDir(dir);
+    return wireDropDirEncoded(encoding, dir);
   }
 
   const dropUploadPathInput = ref("");
@@ -97,7 +125,9 @@ export function useDropUploadTargetPrompt(options: {
     dropUploadTarget,
     dropCwdTarget,
     dropCwdTargetWire,
+    dropCwdTargetWireAsync,
     wireDropDir,
+    wireDropDirAsync,
     dropUploadPathInput,
     dropUploadPathInputEl,
     askDropUploadTarget,

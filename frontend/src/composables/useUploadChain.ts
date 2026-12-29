@@ -61,7 +61,7 @@ export function useUploadChain(options: {
   // 重复目标策略与拖入落点询问下沉子 composable（纯搬移）：本处只接依赖，
   // 返回面（弹窗状态/确认回调/wire 落点解析）保持不变。
   const { uploadDuplicatePrompt, uploadDuplicateApplyAll, resolveUploadDuplicate, resolveUploadDuplicateName, askFolderConflict, resetBatchDecision } = useUploadDuplicatePolicy({ session, transferDuplicateState, sudoUpload, joinRemote });
-  const { dropUploadPrompt, dropUploadTarget, dropCwdTarget, dropCwdTargetWire, wireDropDir, dropUploadPathInput, dropUploadPathInputEl, askDropUploadTarget, confirmDropUpload, resolveDropUpload } = useDropUploadTargetPrompt({ currentPath, sftpHomePath, terminalCwd, sftpNameEncodingState });
+  const { dropUploadPrompt, dropUploadTarget, dropCwdTarget, dropCwdTargetWire, dropCwdTargetWireAsync, wireDropDir, wireDropDirAsync, dropUploadPathInput, dropUploadPathInputEl, askDropUploadTarget, confirmDropUpload, resolveDropUpload } = useDropUploadTargetPrompt({ currentPath, sftpHomePath, terminalCwd, sftpNameEncodingState });
 
   // 批次并发与会话深度取小（评审 L-4）：批次上限（1..10）超过会话深度
   // （1..8，sidecar 权威）时，超出的任务会在 upload/start 被 "already has
@@ -267,8 +267,8 @@ async function handleHostFileDrop(files: HostFileDropFile[]) {
       const choice = await askDropUploadTarget(files);
       terminalGet()?.focus();
       if (choice === "cancel") return;
-      // 落点转 wire 形式（M17 增量②，与终端拖拽同款分工）。
-      const targetDir = choice === "cwd" ? dropCwdTargetWire.value : wireDropDir(choice.dir);
+      // 落点转 wire 形式（M17 增量②，与终端拖拽同款分工；#374 起GBK/GB18030 异步编码）。
+      const targetDir = choice === "cwd" ? await dropCwdTargetWireAsync() : await wireDropDirAsync(choice.dir);
       if (folderFiles.length) await uploadHostFolderEntries(folderFiles, targetDir, { forceAskDuplicates: true });
       if (plainFiles.length) await uploadHandleFiles(plainFiles, targetDir, { forceAskDuplicates: true });
     } else {
@@ -516,8 +516,9 @@ async function runTerminalDropUpload(files: File[], roots: DropRootEntry[] | nul
   if (choice === "cancel") return;
   try {
     // 落点转 wire 形式（M17 增量②）：cwd 选项取 wire 化的解析结果，自定义
-    // 目录是手输显示文本，latin-1 下经 wireDropDir 转换（auto 原样）。
-    const targetDir = choice === "cwd" ? dropCwdTargetWire.value : wireDropDir(choice.dir);
+    // 目录是手输显示文本，latin-1 下经 wireDropDir 转换（auto 原样）；
+    // #374 起GBK/GB18030 经 encodeText RPC 异步编码转 wire。
+    const targetDir = choice === "cwd" ? await dropCwdTargetWireAsync() : await wireDropDirAsync(choice.dir);
     if (roots) {
       const scan = await scanDroppedEntries(roots);
       if (scan.directories > 0) {

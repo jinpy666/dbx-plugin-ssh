@@ -1380,6 +1380,10 @@ mod tests {
             "connect_timeout_secs",
             "keepalive_interval_secs",
             "terminal_keepalive_secs",
+            // #374 终端字符编码（同 serial/rdp 口径：表单 binding=config，
+            // 前端 openSession 路由读取渲染编码，sidecar 只提供
+            // ssh/terminal/encodeText 纯转换，不进 StoredConnection）。
+            "terminal_encoding",
             "disable_auto_input",
             "set_env",
             "triggers_enabled",
@@ -3298,6 +3302,10 @@ mod manifest_contract_tests {
             "connect_timeout_secs",
             "keepalive_interval_secs",
             "terminal_keepalive_secs",
+            // #374 终端字符编码（同 serial/rdp 口径：表单 binding=config，
+            // 前端 openSession 路由读取渲染编码，sidecar 只提供
+            // ssh/terminal/encodeText 纯转换，不进 StoredConnection）。
+            "terminal_encoding",
             "disable_auto_input",
             "set_env",
             "triggers_enabled",

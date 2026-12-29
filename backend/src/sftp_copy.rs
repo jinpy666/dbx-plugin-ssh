@@ -315,10 +315,10 @@ pub async fn run(
 ) -> Result<Value, String> {
     runtime.ensure_writable(session_id).await?;
     let request = parse_request(params)?;
-    // latin-1（M17-A）：按会话新开一条裸包通道（wire 形式还原）；建立失败
-    // 回退既有字面量路径（raw = None，M15 先例）。
+    // 固定编码（latin-1 M17-A；gbk/gb18030 #374）：按会话新开一条裸包通道
+    // （wire 形式还原）；建立失败回退既有字面量路径（raw = None，M15 先例）。
     let raw: RawLane = match encoding {
-        NameEncoding::Latin1 => runtime
+        NameEncoding::Latin1 | NameEncoding::Gbk | NameEncoding::Gb18030 => runtime
             .raw_sftp_client(session_id)
             .await
             .ok()

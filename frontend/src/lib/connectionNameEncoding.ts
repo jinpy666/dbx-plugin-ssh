@@ -19,15 +19,16 @@ export const NAME_ENCODING_OVERRIDES_STORE_KEY = "ssh-name-encoding-overrides";
 /** 覆盖桶上限（与 sidecar `SFTP_NAME_ENCODING_OVERRIDES_MAX_CONNECTIONS` 一致）。 */
 export const SFTP_NAME_ENCODING_OVERRIDES_MAX = 512;
 
-/** 控件三态：跟随全局（缺省，桶内无条目）/ 显式 auto / 显式 latin-1。 */
-export type ConnectionNameEncodingChoice = "follow" | "auto" | "latin-1";
+/** 控件多态：跟随全局（缺省，桶内无条目）/ 显式白名单值。#374 起白名单
+ * 扩展 GBK / GB18030（与 sidecar `sftp_name_encoding` 值域一致）。 */
+export type ConnectionNameEncodingChoice = "follow" | "auto" | "latin-1" | "gbk" | "gb18030";
 
 /** 落盘值：白名单内的显式覆盖；「跟随全局」不落盘（删除桶条目）。 */
-export type NameEncodingOverride = "auto" | "latin-1";
+export type NameEncodingOverride = Exclude<ConnectionNameEncodingChoice, "follow">;
 
-/** 白名单归一化：非 auto/latin-1 一律视为未覆盖（与 sidecar parse 同语义）。 */
+/** 白名单归一化：白名单外一律视为未覆盖（与 sidecar parse 同语义）。 */
 export function normalizeNameEncodingOverride(value: unknown): NameEncodingOverride | null {
-  if (value === "auto" || value === "latin-1") return value;
+  if (value === "auto" || value === "latin-1" || value === "gbk" || value === "gb18030") return value;
   return null;
 }
 

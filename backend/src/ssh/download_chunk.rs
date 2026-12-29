@@ -62,7 +62,7 @@ impl SshRuntime {
         let prefetchable = download.multistream.is_none()
             && download.lanes.is_none()
             && download.compression == CompressionMode::None
-            && !(download.latin1 && sftp_name::has_wire_escapes(&download.remote_path));
+            && !(download.wire_lane && sftp_name::has_wire_escapes(&download.remote_path));
         // 并行车道：各通道已把本片所在的段读进缓冲，命中直接回；车道失败/
         // 本片已落后于交付（重试）时回落单句柄顺序读，下载不依赖车道成败。
         let lane_chunk = match download.lanes.as_ref() {
@@ -249,7 +249,7 @@ impl SshRuntime {
         offset: u64,
         requested: usize,
     ) -> Result<Vec<u8>, String> {
-        if download.latin1 && sftp_name::has_wire_escapes(&download.remote_path) {
+        if download.wire_lane && sftp_name::has_wire_escapes(&download.remote_path) {
             return self
                 .raw_read_chunk_cached(
                     &download.session_id,

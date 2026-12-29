@@ -328,7 +328,7 @@ impl SshRuntime {
         };
         let staged = download.compression == CompressionMode::Gzip && !download.serving_plain;
         if !download.autonomous
-            || tree.latin1
+            || tree.wire_lane
             || staged
             || download.throttle.enabled()
             || tree.current.is_some()

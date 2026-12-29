@@ -52,6 +52,7 @@ import {
   History,
   Home,
   Info,
+  Languages,
   Link2,
   ListChecks,
   Loader2,
@@ -215,6 +216,7 @@ import { prepareAiOutputSnapshot, stripAnsiEscapes } from "./lib/outputRedaction
 // pass-through（菜单关、Tab 交 shell），不造假候选。
 import type { CompletionItem } from "./lib/completion/core/types";
 import { sanitizeNameEncoding, type SftpNameEncoding } from "./lib/sftpName";
+import { TERMINAL_ENCODINGS, TerminalStreamDecoder, sanitizeTerminalEncoding, type TerminalEncoding } from "./lib/terminalEncoding";
 import { batchUploadPercent, clampTransferConcurrency, clampTransferDownloadLimit, clampTransferMaxActive, runTransfers, sanitizeTransferDuplicatePolicy, type TransferDuplicatePolicy, type TransferTask,
 } from "./lib/transferQueue";
 import { filterQuickCommands, groupQuickCommands, quickCommandGroupCount, type QuickCommandGroupView, QUICK_COMMANDS_LIMIT } from "./lib/quickCommands";
@@ -594,6 +596,9 @@ interface ConnectionSummary {
   serialParity?: "none" | "even" | "odd";
   serialStopBits?: "1" | "2";
   serialBackspace?: "del" | "ctrl_h";
+  /** #374 终端字符编码（manifest terminal_encoding，external_config 键面）：
+   *  工作台渲染/输入转换的缺省编码；会话内右键可临时切换（不回写表单）。 */
+  terminalEncoding?: TerminalEncoding;
   /** RDP 连接配置（M32-B，manifest rdp_* 字段）。 */
   rdpDomain?: string;
   rdpWidth?: number;
@@ -1864,6 +1869,7 @@ const splitPane = useSplitPanes({
   invoke: <T,>(method: string, params?: unknown, options?: { timeoutMs?: number }) => window.dbxPlugin.invoke<T>(method, params, options),
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
   reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
+  decodeOutput: (bytes) => terminalCodec.decodeBytes(bytes),
 });
 const {
   panes: splitPaneRecords,
@@ -1990,6 +1996,7 @@ const connection = computed<ConnectionSummary>(() => {
           ? ("prompt" as const)
           : undefined,
     rdpClipboard: field("rdp_clipboard") === undefined ? undefined : field("rdp_clipboard") === true || field("rdp_clipboard") === "true",
+    terminalEncoding: sanitizeTerminalEncoding(field("terminal_encoding")),
   };
 });
 // sidecar 查询到的权威协议（connection/protocol）：真实宿主推给 webview 的
@@ -1998,6 +2005,24 @@ const connection = computed<ConnectionSummary>(() => {
 // 话，isRdpConnection 在真实宿主恒为 ssh 形态，SSH 专属入口全部漏出。
 // 连接切换（宿主改推另一连接）即失效，避免把上一连接的协议带给下一个连接。
 const storedConnectionProtocol = ref("");
+// #374 终端字符编码：工作台级状态，主终端/分屏/回放/AI 采集共用同一解码器
+// （TerminalStreamDecoder，跨 chunk carry 流式解码）。缺省跟随连接表单
+// terminal_encoding；右键菜单可临时切换（会话内生效，不回写表单、不重绘已
+// 渲染内容——Xshell 同款惯例）。切换同时重建 AI 采集解码器的标签。
+const terminalEncoding = ref<TerminalEncoding>("utf-8");
+const terminalCodec = new TerminalStreamDecoder("utf-8");
+function makeAiOutputDecoder(encoding: TerminalEncoding): TextDecoder {
+  return new TextDecoder(encoding === "utf-8" ? "utf-8" : "gb18030", { fatal: false });
+}
+function applyTerminalEncoding(encoding: TerminalEncoding): void {
+  terminalEncoding.value = encoding;
+  terminalCodec.reset(encoding);
+  aiOutputDecoder = makeAiOutputDecoder(encoding);
+}
+watch(() => connection.value.terminalEncoding, (value) => {
+  // 连接切换/重推一律复位为表单值（含 utf-8）：上一连接的临时切换不外溢。
+  applyTerminalEncoding(sanitizeTerminalEncoding(value));
+});
 const storedSerialConfig = ref<StoredSerialConfig | undefined>(undefined);
 watch(connectionId, () => {
   storedConnectionProtocol.value = "";
@@ -2643,7 +2668,7 @@ function createTerminal() {
     // 命令建议（P1-1）：行快照先于 trackPendingInput 取（\r 会清空行缓冲），
     // 之后按输入事件推进抑制门并刷新浮层。快速命令/粘贴/自动应答不走路由，
     // 天然不会触发浮层，也不会进入采集。
-    sendTerminalBytes(new TextEncoder().encode(data));
+    sendTerminalInputText(data);
     const lineBeforeInput = pendingTerminalInput;
     trackPendingInput(data);
     // 历史面板手动输入联动（issue #216 × #108 反馈二合并裁决）：
@@ -3772,6 +3797,35 @@ const {
   isInteractivePromptPending: () => interactivePromptGatePending(),
   readTerminalCellFrame,
 });
+/** #374：终端输入文本路由。非 UTF-8 编码且含非 ASCII 的键入/粘贴（IME 上屏、
+ * 中文粘贴）经 `ssh/terminal/encodeText` 编码后走既有有序队列；纯 ASCII 直走
+ * 原快路径（GBK ASCII 兼容，键入延迟零变化）；utf-8 会话与本地终端完全走原
+ * 路径。zmodem/trzsz 传输期间输入在 resolveTerminalInputRoute 已分流到传输
+ * filter 原始路径，不经过本函数的编码分支。 */
+function sendTerminalInputText(text: string) {
+  if (terminalEncoding.value === "utf-8" || localSession.value || !/[^ -]/.test(text)) {
+    sendTerminalBytes(new TextEncoder().encode(text));
+    return;
+  }
+  enqueueEncodedSshInput(text);
+}
+// encodeText 是异步 RPC：用 promise 链串行化，保证连续 IME 上屏/粘贴分块的
+// 入队顺序与用户输入顺序一致（单飞失败不阻塞后续输入，只弹错误）。
+let encodeInputChain: Promise<void> = Promise.resolve();
+function enqueueEncodedSshInput(text: string) {
+  encodeInputChain = encodeInputChain.then(async () => {
+    try {
+      const payload = await window.dbxPlugin.request<{ base64: string }>("ssh/terminal/encodeText", {
+        encoding: terminalEncoding.value,
+        text: text.replace(/\r\n|\r|\n/g, "\r"),
+      });
+      sendTerminalBytes(window.dbxPlugin.decodeBase64(payload.base64));
+    } catch (cause) {
+      showError(cause, "terminal");
+    }
+  });
+}
+
 function sendTerminalBytes(data: Uint8Array) {
   // 串口会话优先：B1 主路径走 `serial/terminal/in/{id}` 二进制写通道（专用
   // 有序队列 + Stdin 流标签帧）；宿主报错（未知通道/旧 sidecar）一次性降级
@@ -4286,7 +4340,10 @@ function writeTerminalOutput(data: Uint8Array) {
   // 字节：变换器只做插入，帧本身原样保留。
   const suppressPromptNewline = terminalTransferBusy.value || terminal?.buffer.active.type === "alternate";
   latestOutputInputEpoch = lineTrustTracker.inputEpoch;
-  terminalWriteThrottle.write(promptNewline.push(data, { suppressInsert: suppressPromptNewline }));
+  // #374：渲染边界解码（utf-8 原引用透传；gbk/gb18030 解码→UTF-8 字节，
+  // 写入链/throttle/outputGate 的字节契约不变）。zmodem/trzsz 帧在
+  // consumeFrameViaZmodem 已分流，天然不经过本点。
+  terminalWriteThrottle.write(terminalCodec.decodeBytes(promptNewline.push(data, { suppressInsert: suppressPromptNewline })));
 }
 
 /**
@@ -11349,6 +11406,18 @@ function flagHintsSource(command: string): string {
           <ContextMenuItem @select="selectAllTerminal"><TextSelect />{{ t("terminalSelectAll") }}</ContextMenuItem>
           <ContextMenuItem @select="openTerminalSearch"><Search />{{ t("terminalSearch.open") }}</ContextMenuItem>
           <ContextMenuItem @select="clearTerminal"><Eraser />{{ t("terminalClear") }}</ContextMenuItem>
+          <!-- #374 终端字符编码：会话内临时切换（不回写连接表单；已渲染内容
+               不重绘）。仅 SSH 终端暴露（本地/RDP 无编码语义）。 -->
+          <ContextMenuSub v-if="!localUiMode && !isRdpConnection">
+            <ContextMenuSubTrigger class="gap-2"><Languages />{{ t("terminalEncoding.menu") }}<ChevronRight class="ml-auto opacity-60" /></ContextMenuSubTrigger>
+            <ContextMenuSubContent class="min-w-44">
+              <ContextMenuItem v-for="encoding in TERMINAL_ENCODINGS" :key="encoding" @select="applyTerminalEncoding(encoding)">
+                <Check v-if="terminalEncoding === encoding" class="size-4" />
+                <span v-else class="size-4" aria-hidden="true" />
+                {{ t(`terminalEncoding.${encoding}`) }}
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
           <!-- #304 快速分屏入口下沉到右键菜单：一次动作并行开满窗格（SSH 模式专属），
                分屏未开时首个成功会话会把分屏栏带出来，无需先点工具条按钮。 -->
           <ContextMenuItem v-if="!localUiMode && !isRdpConnection" :disabled="!connected" @select="splitPane.addPanes(3)"><LayoutGrid />{{ t("splitPaneQuickFill") }}</ContextMenuItem>

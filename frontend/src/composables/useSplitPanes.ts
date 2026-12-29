@@ -89,6 +89,8 @@ export interface UseSplitPanesDeps {
   noWrapPrefs: () => { enabled: boolean; columns: number };
   /** #327 回推宿主连接凭据（未连接的目标连接开会话前使用）；缺省则不重试。 */
   reopenConnection?: (connectionId: string) => Promise<boolean>;
+  /** #374：非 UTF-8 会话的渲染边界解码（utf-8 原引用透传，字节进字节出）。 */
+  decodeOutput?: (data: Uint8Array) => Uint8Array;
 }
 
 export interface SplitPaneInternal {
@@ -383,7 +385,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
         }
       } else {
         try {
-          runtime.terminal?.write(frame.data);
+          // #374：非 UTF-8 会话在渲染边界解码（utf-8 原引用透传，写入链零改动）。
+          runtime.terminal?.write(deps.decodeOutput ? deps.decodeOutput(frame.data) : frame.data);
         } catch {
           /* 终端已释放：丢帧即可 */
         }

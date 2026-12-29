@@ -766,12 +766,10 @@ pub fn save_preferences(data_dir: &Path, params: &Value) -> Result<Value, String
         map.insert("sftp_compat_mode".to_string(), Value::Bool(enabled));
     }
     if let Some(value) = params.get("sftp_name_encoding") {
-        let encoding = crate::sftp_name::NameEncoding::parse(
-            value
-                .as_str()
-                .ok_or_else(|| "sftp_name_encoding must be auto or latin-1".to_string())?,
-        )
-        .ok_or_else(|| "sftp_name_encoding must be auto or latin-1".to_string())?;
+        let encoding = crate::sftp_name::NameEncoding::parse(value.as_str().ok_or_else(|| {
+            "sftp_name_encoding must be auto, latin-1, gbk or gb18030".to_string()
+        })?)
+        .ok_or_else(|| "sftp_name_encoding must be auto, latin-1, gbk or gb18030".to_string())?;
         map.insert(
             "sftp_name_encoding".to_string(),
             Value::String(encoding.as_str().to_string()),
@@ -1295,8 +1293,13 @@ mod tests {
         );
         // 非法形状报错。
         assert!(save_preferences(data_dir.path(), &json!({ "sftp_compat_mode": "yes" })).is_err());
+        // #374：gbk / gb18030 进入白名单可保存；白名单外（big5）仍报错。
+        assert!(save_preferences(data_dir.path(), &json!({ "sftp_name_encoding": "gbk" })).is_ok());
         assert!(
-            save_preferences(data_dir.path(), &json!({ "sftp_name_encoding": "gbk" })).is_err()
+            save_preferences(data_dir.path(), &json!({ "sftp_name_encoding": "gb18030" })).is_ok()
+        );
+        assert!(
+            save_preferences(data_dir.path(), &json!({ "sftp_name_encoding": "big5" })).is_err()
         );
         assert!(save_preferences(data_dir.path(), &json!({ "sftp_name_encoding": 7 })).is_err());
         // 部分更新只改出现的键。
@@ -1418,14 +1421,23 @@ mod tests {
             resolve_sftp_name_encoding(None, None),
             crate::sftp_name::NameEncoding::Auto
         );
-        // 白名单回退：覆盖值非法（gbk）时回退全局；全局也非法回缺省。
+        // 白名单回退：覆盖值非法（big5）时回退全局；全局也非法回缺省。
         assert_eq!(
-            resolve_sftp_name_encoding(Some("gbk"), Some("latin-1")),
+            resolve_sftp_name_encoding(Some("big5"), Some("latin-1")),
             crate::sftp_name::NameEncoding::Latin1
         );
         assert_eq!(
-            resolve_sftp_name_encoding(Some("gbk"), None),
+            resolve_sftp_name_encoding(Some("big5"), None),
             crate::sftp_name::NameEncoding::Auto
+        );
+        // #374：gbk / gb18030 为合法值，覆盖优先于全局生效。
+        assert_eq!(
+            resolve_sftp_name_encoding(Some("gbk"), Some("latin-1")),
+            crate::sftp_name::NameEncoding::Gbk
+        );
+        assert_eq!(
+            resolve_sftp_name_encoding(Some("gb18030"), None),
+            crate::sftp_name::NameEncoding::Gb18030
         );
         // 大小写/空白容错与全局读取器一致（parse 语义共用）。
         assert_eq!(
@@ -1480,18 +1492,27 @@ mod tests {
             sftp_name_encoding_for(data_dir.path(), Some("conn-2")),
             crate::sftp_name::NameEncoding::Latin1
         );
+        // #374：gbk 桶合法生效。
+        assert_eq!(
+            sftp_name_encoding_for(data_dir.path(), Some("conn-3")),
+            crate::sftp_name::NameEncoding::Gbk
+        );
         assert_eq!(
             sftp_name_encoding_for(data_dir.path(), Some("conn-9")),
             crate::sftp_name::NameEncoding::Latin1
         );
-        // 非法桶（gbk / 非字符串 / 空 connectionId）清洗丢弃，不报错。
+        // 非法桶（非字符串 / 空 connectionId）清洗丢弃，不报错。
         let prefs = load_preferences(data_dir.path());
         let store = prefs
             .get("sftp_name_encoding_overrides")
             .and_then(Value::as_object)
             .expect("store kept");
-        assert_eq!(store.len(), 2);
-        assert!(store.contains_key("conn-1") && store.contains_key("conn-2"));
+        assert_eq!(store.len(), 3);
+        assert!(
+            store.contains_key("conn-1")
+                && store.contains_key("conn-2")
+                && store.contains_key("conn-3")
+        );
         // 整体非对象报错且不落盘污染。
         let error = save_preferences(
             data_dir.path(),

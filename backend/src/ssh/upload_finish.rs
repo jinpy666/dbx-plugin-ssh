@@ -113,7 +113,7 @@ impl SshRuntime {
                 // latin-1 裸包车道不参与——决策处已排除，此处双保险：raw
                 // 推送永远推原始 spool 字节。
                 let mut gz_local: Option<(PathBuf, u64)> = None;
-                if compression == CompressionMode::Gzip && encoding != NameEncoding::Latin1 {
+                if compression == CompressionMode::Gzip && !encoding.is_wire() {
                     match Self::compress_upload_spool(
                         &local_path,
                         expected_size,
@@ -147,7 +147,7 @@ impl SshRuntime {
                 // 远端尚无任何动作）；操作发出后的失败原样上抛，不回退。
                 // sudo 车道不进裸包快路：暂存件落在登录用户 home（ASCII 路
                 // 径，高层客户端无碍），最终提交本就要经 exec sudo mv。
-                if encoding == NameEncoding::Latin1 && sudo_staging.is_none() {
+                if encoding.is_wire() && sudo_staging.is_none() {
                     match this.raw_sftp_client(&session_id).await {
                         Ok(mut client) => {
                             // 进度事件时间窗节流（progress_throttle）：每
@@ -184,6 +184,7 @@ impl SshRuntime {
                                 &local_path,
                                 &remote_path,
                                 &task_id,
+                                encoding,
                                 sftp_ext::RawUploadContext {
                                     cancelled: &cancelled,
                                     cancel_reason: &cancel_reason,

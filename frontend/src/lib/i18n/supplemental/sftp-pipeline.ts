@@ -17,6 +17,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto tries UTF-8 first, then latin-1 for non-UTF-8 names; latin-1 always decodes names byte-wise. Transfers always use the server's raw bytes; the choice affects display and listing only.",
     "transferCfg.encoding.auto": "Auto (UTF-8, then latin-1)",
     "transferCfg.encoding.latin-1": "Latin-1 (ISO-8859-1)",
+    "transferCfg.encoding.gbk": "GBK (Simplified Chinese)",
+    "transferCfg.encoding.gb18030": "GB18030 (GBK superset)",
     "sftpName.lossyTitle": "This name could not be decoded faithfully (non-UTF-8 server). Transfers still use the server's raw bytes; try the file name encoding option in Settings → Transfer.",
   },
   "zh-CN": {
@@ -31,6 +33,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto 先按 UTF-8 解码，无效字节回退 latin-1；latin-1 始终按字节解码。传输始终使用服务器原始字节，此选项只影响列表显示。",
     "transferCfg.encoding.auto": "自动（UTF-8 优先，回退 latin-1）",
     "transferCfg.encoding.latin-1": "Latin-1（ISO-8859-1）",
+    "transferCfg.encoding.gbk": "GBK（简体中文）",
+    "transferCfg.encoding.gb18030": "GB18030（GBK 超集）",
     "sftpName.lossyTitle": "该文件名无法忠实解码（非 UTF-8 服务器）。传输仍使用服务器原始字节；可在 设置 → 传输 中尝试文件名编码选项。",
   },
   "zh-TW": {
@@ -45,6 +49,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto 先以 UTF-8 解碼，無效位元組回退 latin-1；latin-1 一律逐位元組解碼。傳輸一律使用伺服器原始位元組，此選項僅影響列表顯示。",
     "transferCfg.encoding.auto": "自動（UTF-8 優先，回退 latin-1）",
     "transferCfg.encoding.latin-1": "Latin-1（ISO-8859-1）",
+    "transferCfg.encoding.gbk": "GBK（簡體中文）",
+    "transferCfg.encoding.gb18030": "GB18030（GBK 超集）",
     "sftpName.lossyTitle": "此檔名無法忠實解碼（非 UTF-8 伺服器）。傳輸仍使用伺服器原始位元組；可在 設定 → 傳輸 嘗試檔名編碼選項。",
   },
   es: {
@@ -59,6 +65,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto prueba primero UTF-8 y recurre a latin-1 para nombres no UTF-8; latin-1 siempre decodifica byte a byte. Las transferencias usan siempre los bytes originales del servidor; la opción afecta solo a la lista.",
     "transferCfg.encoding.auto": "Automático (UTF-8 y luego latin-1)",
     "transferCfg.encoding.latin-1": "Latin-1 (ISO-8859-1)",
+    "transferCfg.encoding.gbk": "GBK (chino simplificado)",
+    "transferCfg.encoding.gb18030": "GB18030 (superconjunto de GBK)",
     "sftpName.lossyTitle": "Este nombre no pudo decodificarse con fidelidad (servidor no UTF-8). Las transferencias siguen usando los bytes originales; prueba la codificación en Ajustes → Transferencia.",
   },
   it: {
@@ -73,6 +81,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto prova prima UTF-8 e ricorre a latin-1 per i nomi non UTF-8; latin-1 decodifica sempre byte per byte. I trasferimenti usano sempre i byte originali del server; l'opzione riguarda solo l'elenco.",
     "transferCfg.encoding.auto": "Automatico (UTF-8, poi latin-1)",
     "transferCfg.encoding.latin-1": "Latin-1 (ISO-8859-1)",
+    "transferCfg.encoding.gbk": "GBK (cinese semplificato)",
+    "transferCfg.encoding.gb18030": "GB18030 (sovrainsieme di GBK)",
     "sftpName.lossyTitle": "Nome non decodificabile in modo fedele (server non UTF-8). I trasferimenti usano comunque i byte originali; prova la codifica in Impostazioni → Trasferimento.",
   },
   ja: {
@@ -87,6 +97,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto は UTF-8 を優先し、無効なバイトは latin-1 にフォールバック。latin-1 は常にバイト単位でデコードします。転送は常にサーバーの生バイトを使用し、この設定は一覧表示にのみ影響します。",
     "transferCfg.encoding.auto": "自動（UTF-8 優先、latin-1 にフォールバック）",
     "transferCfg.encoding.latin-1": "Latin-1（ISO-8859-1）",
+    "transferCfg.encoding.gbk": "GBK（簡体字中国語）",
+    "transferCfg.encoding.gb18030": "GB18030（GBK のスーパーセット）",
     "sftpName.lossyTitle": "このファイル名は忠実にデコードできませんでした（非 UTF-8 サーバー）。転送はサーバーの生バイトを使用します。設定 → 転送 のファイル名エンコーディングを試してください。",
   },
   "pt-BR": {
@@ -101,6 +113,8 @@ export const sftpPipelineMessages: Record<string, Record<string, string>> = {
     "transferCfg.nameEncodingHint": "auto tenta primeiro UTF-8 e recorre a latin-1 para nomes não UTF-8; latin-1 sempre decodifica byte a byte. As transferências sempre usam os bytes originais do servidor; a opção afeta apenas a listagem.",
     "transferCfg.encoding.auto": "Automático (UTF-8, depois latin-1)",
     "transferCfg.encoding.latin-1": "Latin-1 (ISO-8859-1)",
+    "transferCfg.encoding.gbk": "GBK (chinês simplificado)",
+    "transferCfg.encoding.gb18030": "GB18030 (superconjunto do GBK)",
     "sftpName.lossyTitle": "Este nome não pôde ser decodificado com fidelidade (servidor não UTF-8). As transferências usam os bytes originais; tente a codificação em Configurações → Transferência.",
   },
 };
