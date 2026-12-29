@@ -286,6 +286,10 @@ jobs:
         run: |
           python3 scripts/smoke_test.py
           python3 scripts/smoke_fs_test.py
+          # Port mapping lifecycle against the live endpoint (local/remote/
+          # dynamic roundtrips, stop/conflict/session-close/spontaneous-death
+          # cleanup #373); AllowTcpForwarding yes is required (set above).
+          python3 scripts/smoke_forward_test.py
           # WT-3/WT-4 end-to-end regression: ssh-config import and
           # same-transport command sessions against the live endpoint
           # (defaults match the container above; sidecar via DBX_PLUGIN_SIDECAR).

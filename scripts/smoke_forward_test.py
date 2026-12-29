@@ -11,7 +11,8 @@ then exercises user-facing port forwards against the test container:
   dynamic (-D): negotiate SOCKS5 CONNECT using a domain resolved by the SSH
                 server, including concurrent clients and independent lifetime;
   lifecycle:  list rows, stop semantics, unknown-id error, session-close
-               cleanup.
+               cleanup, spontaneous session death (#373: shell exit / network
+               drop with no close RPC) taking its forwards down.
 
 Requires the test container to allow TCP forwarding (see the dev skill: run
 the linuxserver/openssh-server container with AllowTcpForwarding yes).
@@ -31,6 +32,7 @@ import json
 import re
 import shutil
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -292,6 +294,50 @@ def main() -> None:
                 raise AssertionError(f"session close left a forward behind: {rows!r}")
             print(f"    session close cleaned forward {forward['id']}")
 
+        def case_session_spontaneous_death_cleans_up():
+            """#373: a session that dies on its own (remote shell exit — no
+            ssh/session/close RPC, the path every network drop also takes)
+            must take its session-scoped forwards with it: the row leaves the
+            registry and the listen port is released."""
+            dying = req("ssh/session/open", {
+                "connectionId": connection_id,
+                "workbenchId": "smoke-forward-spontaneous",
+                "cols": 80,
+                "rows": 24,
+            }, timeout=60)
+            dying_id = dying["sessionId"]
+            forward = start_forward(client, dying_id, "local", 0, "127.0.0.1", args.port)
+            bound = int(forward.get("boundPort") or 0)
+            if bound <= 0:
+                raise AssertionError(f"local forward has no bound port: {forward!r}")
+            banner = read_ssh_banner(bound)
+            if not banner.startswith("SSH-"):
+                raise AssertionError(f"tunnel banner unexpected: {banner!r}")
+            # Kill the session from the inside: `exit` ends the PTY shell and
+            # the sidecar's terminal read loop finalizes the session without
+            # any close RPC. A network-level drop funnels through the same
+            # finalization block, so cleanup here covers both. Input frames
+            # carry an 8-byte BE sequence prefix (decode_sequenced_input).
+            client.send_binary(
+                f"ssh/terminal/in/{dying_id}", struct.pack(">Q", 1) + b"exit\r"
+            )
+            deadline = time.monotonic() + 15
+            gone = False
+            while time.monotonic() < deadline:
+                rows = req("ssh/forward/list", {"connectionId": connection_id}).get("forwards") or []
+                if not any(row.get("id") == forward["id"] for row in rows):
+                    gone = True
+                    break
+                time.sleep(0.5)
+            if not gone:
+                rows = req("ssh/forward/list", {"connectionId": connection_id}).get("forwards") or []
+                raise AssertionError(
+                    f"session-scoped forward outlived its dead session (issue #373): {rows!r}"
+                )
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", bound))
+            print(f"    spontaneous session death removed {forward['id']} and released 127.0.0.1:{bound}")
+
         def case_conflict_detection():
             """A duplicate listen endpoint fails with the naming pre-check."""
             probe = socket.socket()
@@ -365,8 +411,20 @@ def main() -> None:
                 print(f"    -D 127.0.0.1:{bound} survived terminal close; concurrent domain CONNECT succeeded")
             finally:
                 req("ssh/forward/stop", {"id": forward["id"]})
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", bound))
+            # The accept task's cancellation lands on its next await point, so
+            # the unbind can trail the stop RPC by a scheduler tick — probe
+            # with a small budget instead of demanding an instant release.
+            released = False
+            for _ in range(10):
+                try:
+                    with socket.socket() as probe:
+                        probe.bind(("127.0.0.1", bound))
+                    released = True
+                    break
+                except OSError:
+                    time.sleep(0.5)
+            if not released:
+                raise AssertionError(f"stop did not release 127.0.0.1:{bound}")
             print(f"    stop released 127.0.0.1:{bound}")
 
         cases = [
@@ -405,6 +463,12 @@ def main() -> None:
             case_independent_dynamic()
         except Exception as error:  # noqa: BLE001 - feature contract must pass
             fail(f"independent SOCKS5: {error}", client)
+
+        step("session-scoped forward dies with a spontaneously-dead session (#373)")
+        try:
+            case_session_spontaneous_death_cleans_up()
+        except Exception as error:  # noqa: BLE001 - lifecycle contract must pass
+            fail(f"spontaneous session death cleanup: {error}", client)
 
         step("connection disconnect cleans independent listener")
         try:
