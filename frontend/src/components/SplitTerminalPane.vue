@@ -6,8 +6,8 @@
  * 本组件只负责 DOM 容器、尺寸观察（ResizeObserver → ssh/terminal/resize）
  * 与窗格壳（标题/状态徽标/关闭）。
  */
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ChevronLeft, ChevronRight, MousePointerClick, X } from "@lucide/vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ChevronLeft, ChevronRight, Copy, MousePointerClick, X } from "@lucide/vue";
 import type { SplitPaneRecord, UseSplitPanes } from "../composables/useSplitPanes";
 
 const props = defineProps<{
@@ -20,7 +20,9 @@ const props = defineProps<{
   grid?: boolean;
 }>();
 
-const emit = defineEmits<{ (event: "move", delta: -1 | 1): void; (event: "pick"): void }>();
+const emit = defineEmits<{ (event: "move", delta: -1 | 1): void; (event: "pick"): void; (event: "clone"): void }>();
+/** 当前主会话是否可复制到本窗格（computed 在 split 对象内，模板取 .value 保持响应）。 */
+const canClone = computed(() => props.split.canCloneSession.value);
 
 const host = ref<HTMLElement>();
 let resizeObserver: ResizeObserver | undefined;
@@ -117,6 +119,17 @@ onBeforeUnmount(() => {
     </header>
     <div v-if="pane.state !== 'empty'" ref="host" class="split-pane-host" :class="{ 'terminal-h-scroll': noWrap }" />
     <div v-else class="split-pane-empty">
+      <button
+        v-if="canClone"
+        type="button"
+        class="split-pane-empty-pick split-pane-empty-clone"
+        :title="t('copySessionTab')"
+        :aria-label="t('copySessionTab')"
+        @click="emit('clone')"
+      >
+        <Copy :size="15" aria-hidden="true" />
+        <span>{{ t("copySessionTab") }}</span>
+      </button>
       <button
         type="button"
         class="split-pane-empty-pick"

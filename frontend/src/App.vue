@@ -1886,6 +1886,7 @@ const {
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
   pickTarget: splitPanePickTarget,
+  canCloneSession: splitPaneCanCloneSession,
 } = splitPane;
 // —— 跨会话分屏菜单（工具条「服务器监控」旁的一级入口 + 右键）——
 const splitPaneMenuOpen = ref(false);
@@ -10290,6 +10291,7 @@ function flagHintsSource(command: string): string {
                 </template>
               </section>
               <hr class="session-menu-separator" />
+              <button type="button" class="session-menu-item" :disabled="!connected || !splitPaneCanCloneSession" @click="splitPaneMenuOpen = false; splitPane.cloneSessionInto(null)"><Copy /><span>{{ t("copySessionTab") }}</span></button>
               <button type="button" class="session-menu-item" @click="onSplitPanePickNew()"><TerminalIcon /><span>{{ t("splitPaneMirror") }}</span></button>
               <button type="button" class="session-menu-item" @click="onSplitPanelToggle()"><LayoutGrid /><span>{{ splitPaneOpen ? t("splitPaneHide") : t("splitPaneShow") }}</span></button>
               <p class="split-menu-hint">{{ t("splitPaneMenuHint") }}</p>
@@ -10633,16 +10635,18 @@ function flagHintsSource(command: string): string {
               :grid="splitPaneGrid"
               @move="(delta) => splitPaneMovePane(entry.id, delta)"
               @pick="openSplitPanePicker(entry.id)"
+              @clone="splitPaneMenuOpen = false; splitPane.cloneSessionInto(entry.id)"
             />
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">
                 <h3>{{ splitPanePickTitle }}</h3>
                 <button type="button" class="icon-button compact" :title="t('cancel')" :aria-label="t('cancel')" @click="splitPane.closePicker()"><X /></button>
               </header>
+              <button v-if="splitPaneCanCloneSession" type="button" class="session-menu-item split-picker-row split-picker-clone" :title="t('copySessionTab')" @click="splitPaneMenuOpen = false; splitPane.cloneSessionInto(splitPanePickTarget)"><Copy /><span>{{ t("copySessionTab") }}</span></button>
               <div v-if="splitPanePickLoading" class="empty compact"><Loader2 class="spinning" />{{ t("loading") }}</div>
               <template v-else>
-                <!-- 当前存活会话：跨 tab / 跨连接的镜像来源。连接编排归宿主
-                     （#327 结论：插件不提供保存连接的一键式拨号入口），这里只做镜像。 -->
+                <!-- 存活会话列表是复制来源：选中即在来源会话的已认证 transport 上
+                     另开独立 PTY（新会话归属本工作台，不再镜像原 sessionId）。 -->
                 <section v-if="splitPanePickRows.length" class="split-picker-section">
                   <span class="split-picker-section-label">{{ t("splitPaneActiveLabel") }}</span>
                   <button
