@@ -51,15 +51,19 @@ async fn session_sweep_removes_only_that_sessions_rows() {
 
     runtime.stop_session_forwards("session-dying").await;
 
-    let remaining: Vec<String> = runtime
+    let mut remaining: Vec<String> = runtime
         .forwards
         .rows()
         .iter()
         .map(|row| row.id.clone())
         .collect();
+    // ForwardRegistry 底层是 HashMap：rows() 遍历顺序随机（此前硬编码插入序
+    // 使本钉 ~50% 随进程种子抛硬币，Windows CI 稳定命中失败）。清扫语义与
+    // 顺序无关——排序后做集合比较。
+    remaining.sort();
     assert_eq!(
         remaining,
-        vec!["fwd-other".to_string(), "fwd-independent".to_string()]
+        vec!["fwd-independent".to_string(), "fwd-other".to_string()]
     );
     assert_eq!(row_state(&dying), forward::ForwardState::Stopped);
     assert_eq!(row_state(&other), forward::ForwardState::Active);
