@@ -304,6 +304,8 @@ mod download_compress_tests;
 #[cfg(test)]
 mod exec_cancel_tests;
 #[cfg(test)]
+mod forward_teardown_tests;
+#[cfg(test)]
 mod shell_probe_tests;
 #[cfg(test)]
 mod transfer_chunk_tests;

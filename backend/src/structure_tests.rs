@@ -95,7 +95,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +94：终端读循环接入只读 sudo 审批（请求入队/决策消费/失效清理）。
     // +57：#352 终端输出前置合帧（64KiB/8ms）——读循环按批发布，压宿主桥事件率。
     // +13：channel ledger 接线（PTY 通道守卫/传输租约 ledger key/SFTP 守卫槽）。
-    ("ssh/open_session.rs", 1119),
+    // +7：#373 读循环收尾接线 stop_session_forwards——自发断开时随会话
+    //     teardown 会话绑定的端口映射（监听口释放/状态落 stopped）。
+    ("ssh/open_session.rs", 1126),
     ("otp_store.rs", 1029),
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),

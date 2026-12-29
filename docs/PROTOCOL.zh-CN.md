@@ -343,7 +343,7 @@ sidecar 方法提供）。
 - **remote（-R）**：sidecar 先向服务端发 `tcpip-forward` 全局请求（拒绝即 start 报错，`AllowTcpForwarding no` 的服务器在此处失败）；`listenPort: 0` 时由服务端挑选端口并以 `boundPort` 回报。服务端侧入站连接以 `forwarded-tcpip` 通道送达，sidecar 的客户端 handler 按连接维度的转发表（`(listen_host, bound_port) → target`，含归一化与通配端口回退匹配）在**客户端机器**拨目标地址并双向转发。停止时发 `cancel-tcpip-forward` 并摘除表项。
 - **dynamic（-D）**：sidecar 在客户端本地监听 SOCKS5，接受无认证 `CONNECT`，目标可为 IPv4、IPv6 或域名；域名原样交给 SSH 服务端通过 `direct-tcpip` 解析和拨号。`BIND`、`UDP ASSOCIATE`、不含无认证方法的握手均按 SOCKS5 返回拒绝；握手 10 秒超时。默认监听回环地址，其他地址须用户显式填写。浏览器/DBX 代理可手动使用列表中的 `SOCKS5 host:boundPort`。
 - **输入校验与冲突预检**：listen/target 主机接受 IPv4、IPv6（`[...]` 括号剥除）与主机名标签；嵌入式端口/scheme（`host:8080`、`http://…`）、`999.1.1.1` 这类伪 IP、本地映射的 `*` 通配均拒绝（空 listenHost 缺省回环）。`start` 在 bind/`tcpip-forward` 之前做监听端点冲突预检：同显式端口（0 = 自动挑选永不冲突）、主机相同或任一侧通配（`*`/`0.0.0.0`/`::`/空）即报 `Listen endpoint … is already forwarded by mapping …`；local 与 dynamic 共享本机监听端口，跨连接互相冲突；remote 仅与同一连接的 remote 冲突。工作台面板同规则预检并在表单内联提示。
-- `stop` 语义：后台任务全部 abort（含已建立的转发连接），registry 立即摘除；对同一 id 重复 stop 报 `not found` 错误。会话映射随终端会话结束；独立映射持续到用户停止、连接断开或 SSH 传输失效，并在最后一条映射结束时关闭专用传输。
+- `stop` 语义：后台任务全部 abort（含已建立的转发连接），registry 立即摘除；对同一 id 重复 stop 报 `not found` 错误。会话映射随终端会话结束——含不经 `ssh/session/close` 的自发结束（网络断开、远端 shell 退出，#373）：读循环收尾与 `close_session` 同序清理，监听口随 abort 释放、状态广播 `stopped`，重连后的自动启用不再被僵尸活跃行挡住；独立映射持续到用户停止、连接断开或 SSH 传输失效，并在最后一条映射结束时关闭专用传输。
 - 事件 `ssh/forward/state` 为状态广播（starting/active/error/stopped），工作台面板（`PortForwardDialog.vue`，自订阅该事件）据此就地刷新；list 为准、事件为加速。
 
 ## 会话环境与会话命令（SetEnv / RemoteCommand）
