@@ -1,12 +1,17 @@
 /*
- * 跨会话分屏的「先摆格、再填会话」：空窗格占位、按窗格定向挑选存活会话、
+ * 跨会话分屏的「先摆格、再填会话」：空窗格占位、按窗格挑选存活会话复制为新会话、
  * 已绑定窗格的会话替换。
  *
  * 从 useSplitPanes 抽出（单文件体积守卫）：这里只做「会话 → 窗格」的绑定决策，
  * 不碰 xterm 实例与帧队列——挂载/帧路由仍由 useSplitPanes + SplitTerminalPane
  * 负责，两者按 sessionId 变化对齐。
+ *
+ * 选中某个存活会话 / 点「复制会话」时，在当前侧车共享的已认证 transport 上
+ * 另开一个独立 PTY（ssh/session/open + reuseAuthenticatedTransport），新会话
+ * 归属本工作台（mirrored=false）：独立回放缓冲、独立输入输出、关闭窗格只关
+ * 自己；不再以镜像方式挂载原 sessionId（镜像会跟原窗口共用同一个 shell）。
  */
-import { ref, type Ref } from "vue";
+import { computed, ref, type Ref } from "vue";
 import { randomUUID } from "../lib/uuid";
 import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
 import { createPaneRuntime, type SplitFrameRouter } from "./useSplitFrameRouter";
@@ -36,6 +41,11 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
   const pickTarget = ref<string | null>(null);
   /** 选择器请求序号：并发打开时只有最新一次请求的回包允许落到 pickRows。 */
   let pickRequestSeq = 0;
+
+  /** 当前主会话是否可复用已认证 transport 复制出新会话（SSH 且主连接在线）。 */
+  const canCloneSession = computed(
+    () => deps.isSshMode() && deps.connected() && Boolean(deps.connectionId()) && Boolean(deps.workbenchId()),
+  );
 
   /** 空窗格剩余配额（含主窗格，与分屏组上限一致）。 */
   function emptyPaneQuota(): number {
@@ -89,31 +99,25 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     await openPicker(last?.id ?? null);
   }
 
-  /** 镜像副屏：挂载任意存活会话（含其他连接/其他 tab）。 */
+  /** 会话选择器：列出所有存活会话（含当前工作台自己的主会话，便于同连接多开）。 */
   async function openPicker(paneId?: string | null): Promise<void> {
     pickTarget.value = typeof paneId === "string" && paneId ? paneId : null;
     pickOpen.value = true;
     pickLoading.value = true;
     pickRows.value = [];
-    const targetSessionId = pickTarget.value ? internals.get(pickTarget.value)?.record.sessionId ?? "" : "";
     const requestSeq = (pickRequestSeq += 1);
-    // 连接编排归宿主（#327 结论：插件不提供一键式连接分屏入口），选择器只列
-    // 存活会话做镜像挂载；列表失败按原有错误链路提示。
+    // 存活会话列表是复制来源：选中后经 ssh/session/open 在其已认证 transport 上
+    // 另开独立 PTY；列表失败按原有错误链路提示。
     try {
       const result = await deps.invoke<{ sessions?: SplitPaneSessionSummary[] }>("ssh/sessions/list", {}, { timeoutMs: 10_000 });
       if (requestSeq !== pickRequestSeq) return;
-      const ownWorkbenchId = deps.workbenchId();
-      // 已绑在任何窗格上的会话不再是候选：同一会话挂进两个窗格时帧路由只喂第一个，
-      // 第二个永远白屏（含目标窗格自己已绑的，原有排除语义一并保留）。
-      const boundSessions = new Set(panes.value.map((entry) => entry.sessionId).filter(Boolean));
       pickRows.value = (result?.sessions ?? []).filter(
         (session) =>
           session &&
           typeof session.sessionId === "string" &&
           session.connected !== false &&
-          session.sessionId !== targetSessionId &&
-          !boundSessions.has(session.sessionId) &&
-          session.workbenchId !== ownWorkbenchId,
+          typeof session.connectionId === "string" &&
+          Boolean(session.connectionId),
       );
     } catch (cause) {
       if (requestSeq === pickRequestSeq) deps.showError(cause, "terminal");
@@ -129,94 +133,147 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     pickTarget.value = null;
   }
 
-  async function attachPane(summary: SplitPaneSessionSummary): Promise<void> {
-    const targetId = pickTarget.value;
-    if (targetId && internals.has(targetId)) {
-      await rebindPane(targetId, summary);
-      return;
-    }
-    if (panes.value.length >= SPLIT_GROUP_MAX - 1) {
+  /**
+   * 在指定窗格（空窗格填充 / 已绑定窗格替换）或新窗格里复制出一个独立会话：
+   * ssh/session/open 复用来源会话的已认证 transport，不重复登录/MFA；新会话
+   * 归属本工作台（mirrored=false），回放缓冲与输入输出都独立。
+   */
+  async function openPaneSession(options: {
+    targetPaneId?: string | null;
+    connectionId: string;
+    originSessionId?: string;
+    host?: string;
+    username?: string;
+  }): Promise<void> {
+    const workbenchId = deps.workbenchId();
+    if (!workbenchId) return;
+    const existing = options.targetPaneId ? internals.get(options.targetPaneId) : undefined;
+    if (!existing && panes.value.length >= SPLIT_GROUP_MAX - 1) {
       deps.notify(deps.t("splitPaneMaxPanes", { max: SPLIT_GROUP_MAX - 1 }));
       return;
     }
-    const paneId = randomUUID();
-    const host = typeof summary.host === "string" && summary.host ? summary.host : "";
-    const user = typeof summary.username === "string" && summary.username ? summary.username : "";
-    const endpoint = user && host ? `${user}@${host}` : host || summary.sessionId.slice(0, 8);
-    const record: SplitPaneRecord = {
-      id: paneId,
-      sessionId: summary.sessionId,
-      connectionId: summary.connectionId ?? "",
-      ownerWorkbenchId: summary.workbenchId ?? "",
-      title: deps.t("splitPaneMirrorTitle"),
-      subtitle: endpoint,
-      mirrored: true,
-      state: "connecting",
-      error: "",
-    };
-    const internal: SplitPaneInternal = { record, runtime: createPaneRuntime(paneId) };
-    internals.set(paneId, internal);
-    router.bindSession(summary.sessionId, internal);
-    panes.value = [...panes.value, record];
-    pickOpen.value = false;
-    pickTarget.value = null;
-    splitOpen.value = true;
-    try {
-      // 历史回放：帧经 ssh/terminal/out/{id} 广播回来，acceptFrame 按序去重落屏。
-      await deps.invoke("ssh/terminal/replay", { sessionId: summary.sessionId, afterSequence: 0 }, { timeoutMs: 30_000 });
-      const target = internals.get(paneId);
-      if (target && target.record.state === "connecting") {
-        target.record.state = "connected";
-        const index = panes.value.findIndex((entry) => entry.id === paneId);
-        if (index >= 0) panes.value[index] = { ...panes.value[index], state: "connected" };
+    const requestedSessionId = randomUUID();
+    const sourceSessionId = options.originSessionId || deps.mainSessionId();
+    const host = typeof options.host === "string" && options.host ? options.host : "";
+    const user = typeof options.username === "string" && options.username ? options.username : "";
+    const endpoint = user && host ? `${user}@${host}` : host || "";
+    let internal: SplitPaneInternal;
+    let created: SplitPaneRecord | null = null;
+    let oldSessionId = "";
+    if (existing) {
+      const previous = existing.record;
+      // 复用既有窗格：旧会话属于本工作台的等新会话开成功后再关（若选中的复制来源
+      // 正好就是旧会话本身，先关会把复用源 transport 关掉导致新开失败）。
+      if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
+        oldSessionId = previous.sessionId;
       }
-    } catch (cause) {
-      // 会话可能在挂载间隙退出：保持窗格并给出错误文本，不自动移除。
-      markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
+      internal = existing;
+      const runtime = internal.runtime;
+      runtime.pending.clear();
+      runtime.pendingBytes = 0;
+      runtime.lastSequence = 0;
+      runtime.replayInFlight = false;
+      const index = panes.value.findIndex((entry) => entry.id === previous.id);
+      internal.record.sessionId = requestedSessionId;
+      internal.record.connectionId = options.connectionId;
+      internal.record.ownerWorkbenchId = workbenchId;
+      internal.record.title = deps.t("splitPanePaneTitle", { n: (index >= 0 ? index : panes.value.length) + 2 });
+      internal.record.subtitle = endpoint;
+      internal.record.mirrored = false;
+      internal.record.state = "connecting";
+      internal.record.error = "";
+      router.bindSession(requestedSessionId, internal);
+      syncRecord(internal.record);
+    } else {
+      const paneId = randomUUID();
+      const record: SplitPaneRecord = {
+        id: paneId,
+        sessionId: requestedSessionId,
+        connectionId: options.connectionId,
+        ownerWorkbenchId: workbenchId,
+        title: deps.t("splitPanePaneTitle", { n: panes.value.length + 2 }),
+        subtitle: endpoint,
+        mirrored: false,
+        state: "connecting",
+        error: "",
+      };
+      internal = { record, runtime: createPaneRuntime(paneId) };
+      internals.set(paneId, internal);
+      router.bindSession(requestedSessionId, internal);
+      created = record;
     }
-  }
-
-  /**
-   * 把会话绑定到既有窗格：空窗格直接填充，已绑定窗格按「替换」处理——旧会话
-   * 属于本工作台的随替换关闭，镜像会话只摘除。终端实例由 SplitTerminalPane
-   * 按 sessionId 变化重建，这里只重置运行时序号并重新回放。
-   */
-  async function rebindPane(paneId: string, summary: SplitPaneSessionSummary): Promise<void> {
-    const internal = internals.get(paneId);
-    if (!internal) return;
-    const previous = internal.record;
+    const paneId = internal.record.id;
     pickOpen.value = false;
     pickTarget.value = null;
     splitOpen.value = true;
-    internal.runtime.pending.clear();
-    internal.runtime.pendingBytes = 0;
-    internal.runtime.lastSequence = 0;
-    internal.runtime.replayInFlight = false;
-    if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
-      void deps.invoke("ssh/session/close", { sessionId: previous.sessionId }).catch(() => undefined);
-    }
-    const host = typeof summary.host === "string" && summary.host ? summary.host : "";
-    const user = typeof summary.username === "string" && summary.username ? summary.username : "";
-    const endpoint = user && host ? `${user}@${host}` : host || summary.sessionId.slice(0, 8);
-    internal.record.sessionId = summary.sessionId;
-    router.bindSession(summary.sessionId, internal);
-    internal.record.connectionId = summary.connectionId ?? "";
-    internal.record.ownerWorkbenchId = summary.workbenchId ?? "";
-    internal.record.title = deps.t("splitPaneMirrorTitle");
-    internal.record.subtitle = endpoint;
-    internal.record.mirrored = true;
-    internal.record.state = "connecting";
-    internal.record.error = "";
-    syncRecord(internal.record);
+    if (created) panes.value = [...panes.value, created];
+    let oldClosed = false;
+    const closeOldSession = () => {
+      if (oldClosed || !oldSessionId) return;
+      oldClosed = true;
+      void deps.invoke("ssh/session/close", { sessionId: oldSessionId }).catch(() => undefined);
+    };
     try {
-      await deps.invoke("ssh/terminal/replay", { sessionId: summary.sessionId, afterSequence: 0 }, { timeoutMs: 30_000 });
+      const info = await deps.invoke<{ sessionId?: string }>("ssh/session/open", {
+        connectionId: options.connectionId,
+        workbenchId,
+        requestedSessionId,
+        reuseAuthenticatedTransport: Boolean(sourceSessionId),
+        reuseAuthenticatedSessionId: sourceSessionId,
+        ...deps.spawnDimensions(),
+      }, { timeoutMs: 120_000 });
+      const actual = info?.sessionId && typeof info.sessionId === "string" ? info.sessionId : requestedSessionId;
+      if (internals.get(paneId) !== internal) {
+        // 打开期间窗格已被关闭：回收刚建的后端会话，避免泄漏。
+        void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
+        closeOldSession();
+        return;
+      }
+      closeOldSession();
+      if (actual !== requestedSessionId) {
+        // 后端改写了会话 id（requestedSessionId 被占用等）：以返回值为准。
+        internal.record.sessionId = actual;
+        router.bindSession(actual, internal);
+      }
       if (internal.record.state === "connecting") {
         internal.record.state = "connected";
         syncRecord(internal.record);
       }
     } catch (cause) {
+      closeOldSession();
+      if (internals.get(paneId) !== internal) return;
       markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
+      deps.showError(cause, "terminal");
     }
+  }
+
+  /** 「复制会话」：复制当前主会话（同连接新 PTY，免再次验证）；`paneId` 为空则新建窗格。 */
+  async function cloneSessionInto(paneId?: string | null): Promise<void> {
+    if (!deps.isSshMode()) {
+      deps.notify(deps.t("splitPaneSshOnly"));
+      return;
+    }
+    const connectionId = deps.connectionId();
+    if (!connectionId || !deps.workbenchId() || !deps.connected()) return;
+    await openPaneSession({ targetPaneId: paneId ?? null, connectionId, originSessionId: deps.mainSessionId() });
+  }
+
+  /** 选择器点击某行：以该存活会话为来源复制新会话，挂到目标窗格或新窗格。 */
+  async function attachPane(summary: SplitPaneSessionSummary): Promise<void> {
+    if (!deps.isSshMode()) {
+      deps.notify(deps.t("splitPaneSshOnly"));
+      return;
+    }
+    const connectionId =
+      typeof summary.connectionId === "string" && summary.connectionId ? summary.connectionId : deps.connectionId() ?? "";
+    if (!connectionId) return;
+    await openPaneSession({
+      targetPaneId: pickTarget.value,
+      connectionId,
+      originSessionId: summary.sessionId,
+      host: summary.host,
+      username: summary.username,
+    });
   }
 
   return {
@@ -224,11 +281,13 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     pickLoading,
     pickRows,
     pickTarget,
+    canCloneSession,
     addEmptyPanes,
     pickNewPane,
     openPicker,
     closePicker,
     attachPane,
+    cloneSessionInto,
   };
 }
 

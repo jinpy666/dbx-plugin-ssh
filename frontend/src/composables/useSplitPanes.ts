@@ -179,11 +179,13 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickLoading,
     pickRows,
     pickTarget,
+    canCloneSession,
     addEmptyPanes,
     pickNewPane,
     openPicker,
     closePicker,
     attachPane,
+    cloneSessionInto,
   } = fill;
 
   function runtimeFor(paneId: string): SplitPaneRuntime | undefined {
@@ -504,6 +506,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     openPicker,
     closePicker,
     attachPane,
+    cloneSessionInto,
+    canCloneSession,
     closePane,
     acceptFrame: router.acceptFrame,
     handlePaneInput,
