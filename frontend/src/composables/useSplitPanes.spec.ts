@@ -422,9 +422,9 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       pane.acceptFrame("live-9", frameBytes(1, "first"));
       pane.acceptFrame("live-9", frameBytes(2, "second"));
       expect(written).toEqual([]);
-      // 挂载后一次性按序补写。
+      // 挂载后一次性按序补写（相邻数据帧已合批，一次 write 落完）。
       pane.mountPane(paneId, document.createElement("div"));
-      expect(written).toEqual(["first", "second"]);
+      expect(written).toEqual(["firstsecond"]);
     });
 
     it("setDirection 直接定轴、重复设置不翻转；toggleDirection 仍按轴翻转", () => {

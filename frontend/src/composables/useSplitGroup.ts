@@ -2,6 +2,7 @@
 import type { Ref } from "vue";
 import { randomUUID } from "../lib/uuid";
 import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
+import { createPaneRuntime, type SplitFrameRouter } from "./useSplitFrameRouter";
 import type { SplitPaneInternal, SplitPaneRecord, UseSplitPanesDeps } from "./useSplitPanes";
 
 /** 分屏组开窗并发：避免 19 个 SSH 握手同时压垮 sidecar/堡垒机。 */
@@ -27,6 +28,8 @@ export interface SplitGroupContext {
   panes: Ref<SplitPaneRecord[]>;
   splitOpen: Ref<boolean>;
   internals: Map<string, SplitPaneInternal>;
+  /** 帧路由：新开会话登记进 sessionId 索引（后端改写会话 id 时重绑）。 */
+  router: SplitFrameRouter;
   markPaneClosed: (paneId: string, message: string) => void;
 }
 
@@ -38,7 +41,7 @@ export interface SplitGroupContext {
  * 标记未连接、或首次开会话失败时，经 deps.reopenConnection 回推凭据后重试一次。
  */
 export async function openSplitGroupPanes(ctx: SplitGroupContext, targets: SplitConnectionTarget[]): Promise<SplitGroupOpenResult> {
-  const { deps, panes, splitOpen, internals, markPaneClosed } = ctx;
+  const { deps, panes, splitOpen, internals, router, markPaneClosed } = ctx;
   const workbenchId = deps.workbenchId();
   const mainConnectionId = deps.connectionId();
   const result: SplitGroupOpenResult = { opened: 0, failed: [], skipped: 0 };
@@ -74,7 +77,9 @@ export async function openSplitGroupPanes(ctx: SplitGroupContext, targets: Split
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    const internal: SplitPaneInternal = { record, runtime: createPaneRuntime(paneId) };
+    internals.set(paneId, internal);
+    router.bindSession(sessionId, internal);
     return { target, record, paneId, sessionId };
   });
   panes.value = [...panes.value, ...jobs.map((job) => job.record)];
@@ -111,6 +116,7 @@ export async function openSplitGroupPanes(ctx: SplitGroupContext, targets: Split
       if (!internal) return; // 打开期间窗格已被用户关闭：后端会话由 closePane 路径负责
       internal.record.sessionId = actual;
       internal.record.state = "connected";
+      if (actual !== job.sessionId) router.bindSession(actual, internal);
       const index = panes.value.findIndex((entry) => entry.id === job.paneId);
       if (index >= 0) panes.value[index] = { ...panes.value[index], sessionId: actual, state: "connected" };
       result.opened += 1;

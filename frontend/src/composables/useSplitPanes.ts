@@ -23,6 +23,7 @@ import { randomUUID } from "../lib/uuid";
 import { SPLIT_GROUP_MAX, splitPaneScrollback } from "../lib/splitGroup";
 import { useSplitGroupLayout } from "./useSplitGroupLayout";
 import { useSplitPaneFill } from "./useSplitPaneFill";
+import { createPaneRuntime, useSplitFrameRouter } from "./useSplitFrameRouter";
 import { openSplitGroupPanes, type SplitConnectionTarget } from "./useSplitGroup";
 import { normalizeTerminalInputBytes } from "../lib/terminalInput";
 import { applyNoWrapWidth, registerAltScreenWatch } from "../lib/terminalNoWrap";
@@ -64,10 +65,14 @@ export interface SplitPaneSessionSummary {
 }
 
 export interface SplitPaneRuntime {
+  /** 所属窗格 id：控制帧落断开态时直接用它定位，不再线性反查。 */
+  paneId: string;
   terminal?: Terminal;
   fit?: FitAddon;
   lastSequence: number;
   pending: Map<number, SplitPaneFrame>;
+  /** pending 内所有帧 data 的字节和（帧路由双上限裁剪用）。 */
+  pendingBytes: number;
   replayInFlight: boolean;
 }
 
@@ -96,16 +101,6 @@ export interface UseSplitPanesDeps {
 export interface SplitPaneInternal {
   record: SplitPaneRecord;
   runtime: SplitPaneRuntime;
-}
-
-const CONTROL_STREAM = 2;
-const PENDING_FRAME_LIMIT = 512;
-
-function controlText(state: string): string {
-  if (state === "ssh-transport-disconnected") return "transport";
-  if (state === "ssh-session-exited") return "exited";
-  if (state === "ssh-session-killed") return "killed";
-  return state || "exited";
 }
 
 const SPLIT_WIDTH_KEY = "ssh-split-pane-width";
@@ -175,8 +170,10 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   const internals = new Map<string, SplitPaneInternal>();
   // #327 遗留：网格列数 + 窗格顺序记忆（只记排布，不记目标/命令）。
   const groupLayout = useSplitGroupLayout(panes);
+  // 帧路由单独成模块（sessionId 索引 + rAF 合批 + 帧合并），内部与 fill / 分屏组共享。
+  const router = useSplitFrameRouter(markPaneClosed, deps.decodeOutput);
   // 空窗格 / 定向填充逻辑单独成模块（体积守卫），状态与回调经上下文共享。
-  const fill = useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneClosed });
+  const fill = useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed });
   const {
     pickOpen,
     pickLoading,
@@ -291,7 +288,9 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    const paneInternal: SplitPaneInternal = { record, runtime: createPaneRuntime(paneId) };
+    internals.set(paneId, paneInternal);
+    router.bindSession(sessionId, paneInternal);
     panes.value = [...panes.value, record];
     try {
       const info = await deps.invoke<{ sessionId?: string }>("ssh/session/open", {
@@ -309,6 +308,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       if (internal && actual !== sessionId) {
         // 后端改写了会话 id（requestedSessionId 被占用等）：以返回值为准。
         internal.record.sessionId = actual;
+        router.bindSession(actual, internal);
         const index = panes.value.findIndex((entry) => entry.id === paneId);
         if (index >= 0) panes.value[index] = { ...panes.value[index], sessionId: actual };
       }
@@ -341,7 +341,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
 
   /** #327 多连接分屏组（逻辑见 useSplitGroup）。 */
   function openConnectionPanes(targets: SplitConnectionTarget[]) {
-    return openSplitGroupPanes({ deps, panes, splitOpen, internals, markPaneClosed }, groupLayout.orderTargets(targets));
+    return openSplitGroupPanes({ deps, panes, splitOpen, internals, router, markPaneClosed }, groupLayout.orderTargets(targets));
   }
 
   function markPaneClosed(paneId: string, message: string): void {
@@ -351,54 +351,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     internal.record.error = message || deps.t("splitPaneDisconnected");
     const index = panes.value.findIndex((entry) => entry.id === paneId);
     if (index >= 0) panes.value[index] = { ...panes.value[index], state: "closed", error: internal.record.error };
-  }
-
-  /** handleBinary 路由终点：主会话之外的 ssh/terminal/out/{id} 帧进入这里。 */
-  function acceptFrame(sessionId: string, payload: Uint8Array): void {
-    if (!sessionId) return;
-    const internal = [...internals.values()].find((entry) => entry.record.sessionId === sessionId);
-    if (!internal) return;
-    const { runtime } = internal;
-    if (payload.length < 9) return;
-    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-    const sequence = view.getBigUint64(1, false);
-    const seqNumber = Number(sequence);
-    if (seqNumber <= runtime.lastSequence) return;
-    runtime.pending.set(seqNumber, { stream: payload[0], data: payload.slice(9) });
-    drainPane(runtime);
-  }
-
-  function drainPane(runtime: SplitPaneRuntime): void {
-    // #369 review：xterm 实例尚未挂载（sessionId 变化 → SplitTerminalPane watch
-    // → nextTick 重建实例的窗口期）时不能落屏——直接 write 会丢掉挂载前到达的
-    // 回放/广播帧（首帧丢失、白屏）。帧先留在 pending，mountPane 挂好实例后再
-    // 统一按序回放。
-    if (!runtime.terminal) return;
-    let frame = runtime.pending.get(runtime.lastSequence + 1);
-    while (frame) {
-      runtime.pending.delete(runtime.lastSequence + 1);
-      runtime.lastSequence += 1;
-      if (frame.stream === CONTROL_STREAM) {
-        const state = new TextDecoder().decode(frame.data);
-        if (state !== "directory-tracking-unavailable") {
-          markPaneClosed(runtimePaneId(runtime), controlText(state));
-        }
-      } else {
-        try {
-          // #374：非 UTF-8 会话在渲染边界解码（utf-8 原引用透传，写入链零改动）。
-          runtime.terminal?.write(deps.decodeOutput ? deps.decodeOutput(frame.data) : frame.data);
-        } catch {
-          /* 终端已释放：丢帧即可 */
-        }
-      }
-      frame = runtime.pending.get(runtime.lastSequence + 1);
-    }
-    if (runtime.pending.size > PENDING_FRAME_LIMIT) runtime.pending.clear();
-  }
-
-  function runtimePaneId(runtime: SplitPaneRuntime): string {
-    for (const [id, entry] of internals) if (entry.runtime === runtime) return id;
-    return "";
   }
 
   /** 组件挂载时创建副屏 xterm（外观由 App 侧工厂与主终端同源合成）。 */
@@ -426,7 +378,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       if (runtime.terminal) resizePane(paneId, runtime.terminal.cols, runtime.terminal.rows);
     });
     // #369 review：实例就绪后补写挂载间隙攒下的帧（回放与广播输出按序落屏）。
-    drainPane(internal.runtime);
+    router.drain(internal.runtime);
   }
 
   /** 组件卸载（窗格关闭/工作台拆除）时释放 xterm 实例；会话关闭由 closePane 负责。 */
@@ -489,6 +441,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   function closePane(paneId: string): void {
     const internal = internals.get(paneId);
     if (!internal) return;
+    router.unbindSession(internal);
     internals.delete(paneId);
     panes.value = panes.value.filter((entry) => entry.id !== paneId);
     internal.runtime.terminal?.dispose();
@@ -508,6 +461,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
         void deps.invoke("ssh/session/close", { sessionId: internal.record.sessionId }).catch(() => undefined);
       }
     }
+    router.reset();
     panes.value = [];
     splitOpen.value = false;
     pickOpen.value = false;
@@ -551,7 +505,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     closePicker,
     attachPane,
     closePane,
-    acceptFrame,
+    acceptFrame: router.acceptFrame,
     handlePaneInput,
     resizePane,
     runtimeFor,
