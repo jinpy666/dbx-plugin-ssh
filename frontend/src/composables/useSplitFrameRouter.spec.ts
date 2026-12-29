@@ -4,6 +4,7 @@
 // 复制新会话（不再镜像原 sessionId）与并发请求竞态。
 import { describe, expect, it, vi } from "vitest";
 import { useSplitPanes, type UseSplitPanesDeps } from "./useSplitPanes";
+import { TerminalStreamDecoder } from "../lib/terminalEncoding";
 
 type InvokeMock = ReturnType<typeof vi.fn>;
 
@@ -81,6 +82,23 @@ describe("split frame router", () => {
     expect(written).toEqual([]); // 进帧只入 pending，未到合批时机
     await nextFrame();
     expect(written).toEqual(["abc"]);
+  });
+
+  it("#374 分屏落屏前经 decodeOutput 解码（GBK → UTF-8）", async () => {
+    const { deps, written } = makePanes();
+    deps.decodeOutput = (data) => new TerminalStreamDecoder("gbk").decodeBytes(data);
+    const pane = useSplitPanes(deps);
+    await pane.attachPane({ sessionId: "live-gbk", connectionId: "conn-x", workbenchId: "wb-other" });
+    const entry = pane.panes.value[0];
+    pane.mountPane(entry.id, document.createElement("div"));
+    const data = new Uint8Array([0xc4, 0xe3, 0xba, 0xc3]); // GBK「你好」
+    const payload = new Uint8Array(9 + data.length);
+    payload[0] = 1;
+    new DataView(payload.buffer).setBigUint64(1, 1n, false);
+    payload.set(data, 9);
+    pane.acceptFrame(entry.sessionId, payload);
+    await nextFrame();
+    expect(written).toEqual(["你好"]);
   });
 
   it("控制帧不参与合并、按原顺序落断开态", async () => {
