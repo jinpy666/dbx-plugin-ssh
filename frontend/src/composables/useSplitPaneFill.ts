@@ -9,6 +9,7 @@
 import { ref, type Ref } from "vue";
 import { randomUUID } from "../lib/uuid";
 import { SPLIT_GROUP_MAX } from "../lib/splitGroup";
+import { createPaneRuntime, type SplitFrameRouter } from "./useSplitFrameRouter";
 import type {
   SplitPaneInternal,
   SplitPaneRecord,
@@ -21,16 +22,20 @@ export interface SplitPaneFillContext {
   panes: Ref<SplitPaneRecord[]>;
   splitOpen: Ref<boolean>;
   internals: Map<string, SplitPaneInternal>;
+  /** 帧路由：会话索引随窗格绑定 / 重绑 / 关闭同步更新。 */
+  router: SplitFrameRouter;
   /** 断开态落账由 useSplitPanes 提供（它同时管标题栏与帧队列）。 */
   markPaneClosed: (paneId: string, message: string) => void;
 }
 
-export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneClosed }: SplitPaneFillContext) {
+export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed }: SplitPaneFillContext) {
   const pickOpen = ref(false);
   const pickLoading = ref(false);
   const pickRows = ref<SplitPaneSessionSummary[]>([]);
   /** 会话选择器的目标窗格：null = 新建窗格；窗格 id = 把会话挂到该窗格（空窗格填充 / 已绑定窗格替换）。 */
   const pickTarget = ref<string | null>(null);
+  /** 选择器请求序号：并发打开时只有最新一次请求的回包允许落到 pickRows。 */
+  let pickRequestSeq = 0;
 
   /** 空窗格剩余配额（含主窗格，与分屏组上限一致）。 */
   function emptyPaneQuota(): number {
@@ -69,7 +74,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
         state: "empty",
         error: "",
       };
-      internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+      internals.set(paneId, { record, runtime: createPaneRuntime(paneId) });
       created.push(record);
     }
     panes.value = [...panes.value, ...created];
@@ -91,28 +96,36 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     pickLoading.value = true;
     pickRows.value = [];
     const targetSessionId = pickTarget.value ? internals.get(pickTarget.value)?.record.sessionId ?? "" : "";
+    const requestSeq = (pickRequestSeq += 1);
     // 连接编排归宿主（#327 结论：插件不提供一键式连接分屏入口），选择器只列
     // 存活会话做镜像挂载；列表失败按原有错误链路提示。
     try {
       const result = await deps.invoke<{ sessions?: SplitPaneSessionSummary[] }>("ssh/sessions/list", {}, { timeoutMs: 10_000 });
+      if (requestSeq !== pickRequestSeq) return;
       const ownWorkbenchId = deps.workbenchId();
+      // 已绑在任何窗格上的会话不再是候选：同一会话挂进两个窗格时帧路由只喂第一个，
+      // 第二个永远白屏（含目标窗格自己已绑的，原有排除语义一并保留）。
+      const boundSessions = new Set(panes.value.map((entry) => entry.sessionId).filter(Boolean));
       pickRows.value = (result?.sessions ?? []).filter(
         (session) =>
           session &&
           typeof session.sessionId === "string" &&
           session.connected !== false &&
           session.sessionId !== targetSessionId &&
+          !boundSessions.has(session.sessionId) &&
           session.workbenchId !== ownWorkbenchId,
       );
     } catch (cause) {
-      deps.showError(cause, "terminal");
+      if (requestSeq === pickRequestSeq) deps.showError(cause, "terminal");
     } finally {
-      pickLoading.value = false;
+      if (requestSeq === pickRequestSeq) pickLoading.value = false;
     }
   }
 
   function closePicker(): void {
+    pickRequestSeq += 1;
     pickOpen.value = false;
+    pickLoading.value = false;
     pickTarget.value = null;
   }
 
@@ -141,7 +154,9 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
       state: "connecting",
       error: "",
     };
-    internals.set(paneId, { record, runtime: { lastSequence: 0, pending: new Map(), replayInFlight: false } });
+    const internal: SplitPaneInternal = { record, runtime: createPaneRuntime(paneId) };
+    internals.set(paneId, internal);
+    router.bindSession(summary.sessionId, internal);
     panes.value = [...panes.value, record];
     pickOpen.value = false;
     pickTarget.value = null;
@@ -174,6 +189,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     pickTarget.value = null;
     splitOpen.value = true;
     internal.runtime.pending.clear();
+    internal.runtime.pendingBytes = 0;
     internal.runtime.lastSequence = 0;
     internal.runtime.replayInFlight = false;
     if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
@@ -183,6 +199,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, markPaneCl
     const user = typeof summary.username === "string" && summary.username ? summary.username : "";
     const endpoint = user && host ? `${user}@${host}` : host || summary.sessionId.slice(0, 8);
     internal.record.sessionId = summary.sessionId;
+    router.bindSession(summary.sessionId, internal);
     internal.record.connectionId = summary.connectionId ?? "";
     internal.record.ownerWorkbenchId = summary.workbenchId ?? "";
     internal.record.title = deps.t("splitPaneMirrorTitle");
