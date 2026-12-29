@@ -4,6 +4,25 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.26-beta.2] — 2026-12-29
+
+预发版：SSH 终端字符编码支持（UTF-8 / GBK / GB18030，#374）。
+
+Beta release: terminal character encoding for SSH sessions (UTF-8 / GBK / GB18030, #374).
+
+### 新功能与增强
+
+- **连接级终端编码（#374）**：连接表单「高级选项」新增「终端编码」（默认 `UTF-8`，可选 `GBK` / `GB18030`），面向系统 locale 或日志为中文传统编码的存量服务器：终端输出流按所选编码解码后进 xterm 渲染，键入与粘贴的非 ASCII 文本按所选编码回传远端 PTY，双向乱码一次配平。架构上 `ssh/terminal/out` 通道保持原始 PTY 字节——ZMODEM/TRZSZ 带内文件传输与后端传输检测依赖 8-bit 透明——解码在前端渲染边界流式完成（跨 chunk 截断序列由解码器 carry 承接）；浏览器没有 GBK 编码器，输入方向经 sidecar 新增的 `ssh/terminal/encodeText` 纯转换 RPC（encoding_rs），纯 ASCII 键入直走原有快路径（GBK ASCII 兼容，延迟零变化），连续 IME 上屏按序入队，ZMODEM/TRZSZ 传输期间输入走传输专用路径不经编码。已知边界：自动应答（expect 触发 / 自动 sudo）与录制仍按 UTF-8 字节识别——ASCII 提示词（`Password:`）不受影响，中文提示词识别降级。
+  **Connection-level terminal encoding (#374).** The connection form's advanced options gain "Terminal encoding" (default `UTF-8`, plus `GBK` / `GB18030`) for legacy servers whose locale or logs use traditional Chinese encodings: the output stream is decoded with the chosen encoding before xterm renders it, and typed/pasted non-ASCII input is encoded back to the remote PTY — garbled text fixed in both directions. The `ssh/terminal/out` channel keeps raw PTY bytes (in-band ZMODEM/TRZSZ transfers and backend transfer detection rely on 8-bit transparency); decoding happens at the frontend render boundary as a streaming decoder (chunk-split sequences ride the decoder carry). Browsers ship no GBK encoder, so the input direction goes through a new pure conversion RPC `ssh/terminal/encodeText` on the sidecar (encoding_rs): pure-ASCII typing stays on the fast path (GBK is ASCII-compatible, zero added latency), consecutive IME commits queue in order, and ZMODEM/TRZSZ transfer input rides the dedicated transfer path untouched. Known edge: auto-reply observers (expect triggers / auto sudo) and recordings still read raw bytes as UTF-8 — ASCII prompts (`Password:`) are unaffected; CJK prompt detection degrades.
+- **会话内右键切换编码（#374）**：终端右键菜单新增「终端编码」子菜单（UTF-8 / GBK / GB18030，当前项打勾），临时切换当前工作台的解码与输入编码——偶发查看 GBK 输出不必改连接配置；连接切换自动复位回表单值，已渲染内容不重绘（Xshell 同款惯例）。
+  **In-session encoding switch (#374).** The terminal context menu gains a "Terminal encoding" submenu (UTF-8 / GBK / GB18030, current entry checked) that temporarily switches the workbench's decode and input encoding — handy for peeking at GBK output without editing the connection. Switching connections resets to the form value; already-rendered content is not redrawn (same convention as Xshell).
+- **SFTP 文件名编码扩展 GBK / GB18030（#374）**：文件名编码偏好（设置 → 传输的全局选项 + 连接级覆盖）新增 `GBK` / `GB18030` 两档——全 GBK 环境下含中文名的远端文件列表显示、上传/下载/改名/删除等 24 个字节保真入口全量生效（传输车道判定从 latin-1 专属泛化为「任意固定编码」，wire `%XX` 转义闭环不变）；GBK 编不出的字符按 WHATWG 规则落数字字符引用，解码不可还原的字节名保留 `lossy` 提示徽标。
+  **SFTP name encoding gains GBK / GB18030 (#374).** The file name encoding preference (global in Settings → Transfer and per-connection) adds `GBK` / `GB18030`: listings with Chinese names on all-GBK servers display correctly, and all 24 byte-faithful entries (upload/download/rename/delete and the rest) take effect (the transfer lane predicate generalizes from latin-1-only to "any fixed encoding", with the wire `%XX` escape loop unchanged); characters GBK cannot map fall back to numeric character references per WHATWG, and undecodable byte names keep the `lossy` badge.
+
+### 验证
+
+- 后端 `cargo clippy -D warnings` + `cargo test` 1842 用例、前端 `vue-tsc` + vitest 3667 用例、`pnpm run build`、连接表单契约（626 组合 + 七语）、结构白名单 `--check`、`validate_repo.py` 全过；真容器冒烟 `smoke_fs_test.py` 125/0/0（新增 #374 组：encodeText 纯转换 + GBK 偏好白名单 + GBK 裸包建目录/列表/写读往返）、`smoke_test.py`、`smoke_mcp.py` 全绿。附带修复 #373 清扫回归钉的随机失败（`ForwardRegistry` 为 HashMap，遍历顺序随进程种子变化，断言改顺序无关；该钉自合入起约一半进程必挂，Windows CI 稳定命中）。
+
 ## [0.7.26-beta.1] — 2026-12-29
 
 预发版：SSH 会话失效后端口映射僵尸修复（#373）。
