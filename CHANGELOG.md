@@ -4,6 +4,20 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.26-beta.1] — 2026-12-29
+
+预发版：SSH 会话失效后端口映射僵尸修复（#373）。
+
+Beta release: zombie port mappings after a dead SSH session (#373).
+
+### 修复
+
+- **SSH 会话失效后端口映射随会话清理（#373）**：运行中的本地端口映射（`-L`）在 SSH 会话网络断开或远端 shell 退出后仍显示「运行中」，新连接立即读到 EOF（sidecar 报 `Channel send error`，channel-debug.log 记 `REFUSED reason=open-failed`），且必须手动停启才能恢复。根因是会话自发结束不走 `close_session`：终端读循环的断开收尾移除了会话本身，却没有 teardown 会话绑定的映射——监听任务持着死句柄继续接受连接，状态永远停在 `active`，还挡住重连后「自动启用已保存映射」（命中冲突预检与运行态判定）。现在读循环收尾与 `close_session` 同序清理（监听口随 abort 释放、状态广播 `stopped`、registry 摘除），重连成功后已保存映射按既有自动启用逻辑用新会话重建；不经 `ssh/session/close` 的会话结束（含远端 shell 正常退出）一并覆盖。
+  **Port mappings die with a dead SSH session (#373).** A running local mapping (`-L`) kept showing "running" after the SSH session dropped (network loss or remote shell exit); new connections opened and immediately hit EOF (`Channel send error` in sidecar stderr, `REFUSED reason=open-failed` in channel-debug.log), and the mapping only recovered after a manual stop/start. The root cause: a spontaneous session end never goes through `close_session` — the terminal read loop's disconnect finalization removed the session itself but never tore down session-scoped mappings, so the accept task kept serving connections on the dead handle with state stuck at `active`, which also blocked the post-reconnect auto-start of saved mappings (via the conflict pre-check and the running-state match). The read-loop finalization now sweeps session forwards in the same order as `close_session` (listen port released with the abort, state broadcast as `stopped`, registry row removed), so after a reconnect the saved mappings re-establish on the new session through the existing auto-start flow; session endings that bypass `ssh/session/close`, including a clean remote shell exit, are covered as well.
+
+### 验证
+
+- 新增容器冒烟用例（`scripts/smoke_forward_test.py` 自发死亡场景，已纳入 CI ssh-smoke）红绿双向实证：pre-fix 二进制复现僵尸行、post-fix 行移除且端口释放；新增单元钉 `ssh/forward_teardown_tests.rs`（清扫范围、幂等、端口释放）。前端 `vue-tsc` + vitest 3656 用例、`pnpm run build`、后端 `cargo clippy -D warnings` + `cargo test`、`validate_repo.py`、结构白名单 `--check` 全过。
 ## [0.7.25] — 2026-12-25
 
 正式版，汇总 0.7.24-beta.1 与 0.7.25-beta.1：同一工作台跨会话分屏（布局图格选布局 · 田字平铺 · 存活会话镜像填充，#369）· 快速命令导出（#371）· 上传任务卡落点路径显示（#370）· sz 下载单次定位回归加固（#350）。
