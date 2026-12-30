@@ -120,10 +120,15 @@ jobs:
             target: linux-arm64
             rust_target: aarch64-unknown-linux-musl
           - os: macos
-            # 2026-12-29/30 发布期该 arm64 池出现过整夜容量饥荒（零 step 取消，
-            # GitHub 官方注解确认 capacity constraints），重试即可恢复，勿轻易改池。
-            runner: macos-15
+            # macOS arm64 托管池（macos-15/macos-14）2026-12-29/30 夜间持续容量
+            # 饥荒：构建作业 4/4 零 step 取消（GitHub 官方注解 capacity
+            # constraints / not acquired even after multiple attempts），同期
+            # macos-15-intel 3/3 正常。改在 Intel runner 上交叉编译
+            # aarch64-apple-darwin（Apple 同系统交叉一等公民；rust_target 机制
+            # 与 linux musl 条目同构复用，本地已验证 rustc/cc 全链路）。
+            runner: macos-15-intel
             target: darwin-arm64
+            rust_target: aarch64-apple-darwin
           - os: macos
             runner: macos-15-intel
             target: darwin-x64
