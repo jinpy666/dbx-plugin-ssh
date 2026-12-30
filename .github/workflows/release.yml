@@ -120,12 +120,9 @@ jobs:
             target: linux-arm64
             rust_target: aarch64-unknown-linux-musl
           - os: macos
-            # macos-15 arm64 池容量饥荒（GitHub 官方注解 "jobs targeting macOS
-            # arm64 runners may experience longer queue times"，排队 15 分钟
-            # 零 step 取消，连续三轮），darwin-arm64 打包临时落 macos-14（M1，
-            # 独立容量池；构建步骤与 x64 同构，aarch64-apple-darwin 对 SDK 无
-            # 特殊要求）。池恢复后改回 macos-15。
-            runner: macos-14
+            # 2026-12-29/30 发布期该 arm64 池出现过整夜容量饥荒（零 step 取消，
+            # GitHub 官方注解确认 capacity constraints），重试即可恢复，勿轻易改池。
+            runner: macos-15
             target: darwin-arm64
           - os: macos
             runner: macos-15-intel
