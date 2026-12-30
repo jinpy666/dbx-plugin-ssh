@@ -46,7 +46,7 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +11：分屏三轮审查（右键分屏方向退出田字、广播粘贴逐端括号粘贴、最大化焦点还原/选择器可见）。
   // +41：分屏五轮审查（窗格输入编码接线、文件拖放拦截与提示接线）。
   // +187：分屏窗格命令建议/补全接线（活动窗格行缓冲、浮层 slot 与动态目标切换）。
-  "./App.vue": 13661,
+  "./App.vue": 13722,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -56,14 +56,19 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +118：#372 分屏菜单 / 空窗格 / 定向选择 / 布局图格 / 保存连接七语；
   //       -21：#369 review 移除保存连接三键 ×7 语。
   // +7：分屏选择器「已保存的连接」七语新 key splitPaneSavedLabel（并改写提示文案）。
-  "./lib/i18n.ts": 5157,
+  "./lib/i18n.ts": 5166,
   // +4：issue #361 分块本机落盘 local/save/{start,chunk,finish,cancel} mock 分支。
   // +31：W03 批量删除单 RPC mock（sftp/deleteMany / sudo/removeMany 逐路径
   //      摘除 + {deleted, failed} 契约 + 段边界助手 isMockPathAtOrUnder）。
   "./mockDbxHost.ts": 2455,
   // +3：issue #371 export-quick-commands 事件透传（emit 类型 + 转发）。
   "./components/SettingsDialog.vue": 1883,
-  "./composables/useCommandSuggestions.ts": 657,
+  "./composables/useCommandSuggestions.ts": 659,
+  // +15：分屏 macOS WebKit IME fallback 装配/释放（attachPaneInputFallback 可选
+  //      依赖 + runtime.disposeInputFallback 生命周期，吸收 dbx-plugin-remotex 0.1.9）。
+  "./composables/useSplitPanes.ts": 615,
+  // +49：分屏 IME fallback 生命周期两用例 + fakeTerminal 工厂。
+  "./composables/useSplitPanes.spec.ts": 1249,
 };
 
 /**

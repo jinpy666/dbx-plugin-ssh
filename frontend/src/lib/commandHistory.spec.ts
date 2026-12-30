@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  isPersistableCommand,
   mergeShellHistory,
   mergeShellHistoryEntries,
   parseShellHistoryEntries,
   parseShellHistoryText,
   persistableCommandHistoryBuckets,
+  pruneHistoryCountsBuckets,
   pushCommandHistory,
+  recordHistoryCount,
   sanitizeCommandHistoryBuckets,
   sanitizeCommandHistoryLimit,
+  sanitizeHistoryCounts,
+  sanitizeHistoryCountsBuckets,
   stripTruncatedShellHead,
   trimCommandHistoryBuckets,
+  trimHistoryCountsBuckets,
 } from "./commandHistory";
 
 describe("command history", () => {
@@ -181,6 +187,22 @@ describe("persistableCommandHistoryBuckets", () => {
     };
     expect(persistableCommandHistoryBuckets(buckets)).toEqual({ "conn-1": ["keep-me"] });
   });
+
+  it("rejects the tightened credential shapes (flag form, PEM, URL creds, sshpass, bearer)", () => {
+    // 旗标形态（--token=xxx、行尾裸词）不带冒号也要拦；裸 -p 不在词表，放行。
+    expect(isPersistableCommand("login --token")).toBe(false);
+    expect(isPersistableCommand("backup --token=abc123")).toBe(false);
+    expect(isPersistableCommand("mysql -u root --passwd")).toBe(false);
+    expect(isPersistableCommand("mysql -u root -p")).toBe(true); // 裸 -p 不在旗标词表，放行
+    expect(isPersistableCommand("openssl req --auth-key")).toBe(false);
+    expect(isPersistableCommand("sshpass -p secret ssh root@h")).toBe(false);
+    // PEM 私钥头 / URL 内嵌凭据 / bearer / 供应商密钥前缀。
+    expect(isPersistableCommand("echo -----begin openssh private key-----")).toBe(false);
+    expect(isPersistableCommand("psql postgres://u:p@host/db")).toBe(false);
+    expect(isPersistableCommand("curl -H 'Authorization: Bearer abc' https://x")).toBe(false);
+    expect(isPersistableCommand("slurry tskey-abc123def456 check")).toBe(false);
+    expect(isPersistableCommand("docker ps -a")).toBe(true);
+  });
 });
 
 // —— 历史条数可配置（issue #192）：环上限归一化 + 收紧时逐桶裁剪 + 环/合并
@@ -234,5 +256,25 @@ describe("configurable limit threading (issue #192)", () => {
     // shellLines 旧→新；合并后新命令靠前（["z", "c", "b", "a"]），截断丢最旧的 "a"。
     const merged = mergeShellHistory(["z"], ["a", "b", "c"], 3);
     expect(merged).toEqual(["z", "c", "b"]);
+  });
+});
+
+// —— 命令使用频次（吸收 dbx-plugin-remotex 0.1.9，对标 motty Entry.Count）：
+// 按作用域分桶，面板 ×N 徽标与建议排序共用。wire 形态与时间映射一致。
+describe("history usage counts", () => {
+  it("records counts, sanitizes legacy buckets and trims to live rings", () => {
+    const counts = recordHistoryCount(recordHistoryCount({}, "ls"), "ls");
+    expect(counts).toEqual({ ls: 2 });
+    const buckets = sanitizeHistoryCountsBuckets({ c1: [{ c: "ls", n: 3 }, { c: "bad", n: 0 }] }, { legacyScope: "local" });
+    expect(buckets).toEqual({ c1: { ls: 3 } });
+    expect(pruneHistoryCountsBuckets(buckets, { c1: ["ls"] })).toEqual({ c1: [{ c: "ls", n: 3 }] });
+    expect(trimHistoryCountsBuckets(buckets, { c1: [] })).toEqual({});
+  });
+
+  it("migrates legacy wire arrays into the legacy scope and keeps the highest counts", () => {
+    expect(sanitizeHistoryCountsBuckets([{ c: "ls", n: 2 }], { legacyScope: "local" })).toEqual({ local: { ls: 2 } });
+    expect(sanitizeHistoryCounts([{ c: "a", n: 1 }, { c: "b", n: 5 }, { c: "c", n: 3 }], 2)).toEqual({ b: 5, c: 3 });
+    expect(sanitizeHistoryCounts("junk", 2)).toEqual({});
+    expect(recordHistoryCount({ ls: 1 }, "   ")).toEqual({ ls: 1 });
   });
 });

@@ -149,3 +149,25 @@ describe("resolveSuggestionTabKey (issue #138 Tab semantics)", () => {
     expect(resolveSuggestionTabKey("kubectl get pods", "git status", true)).toBe("fill");
   });
 });
+
+// —— 频次加分（吸收 dbx-plugin-remotex 0.1.9）：log2 压缩、封顶 14，
+// 避免高频命令永久压过精确前缀命中。
+describe("searchCommands frequency bonus", () => {
+  it("ranks a frequently used command above a better-recency rare one", () => {
+    // dockera 更旧（recency 1）但跑过 16 次（+14）；dockerb 最新（recency 0，+5）。
+    const ranked = searchCommands("doc", { history: ["dockerb", "dockera"], quickCommands: [], historyCounts: { dockera: 16, dockerb: 1 } });
+    expect(ranked[0]?.command).toBe("dockera");
+  });
+
+  it("caps the log2 bonus so very high counts stop growing", () => {
+    const a = searchCommands("doc", { history: ["dockera"], quickCommands: [], historyCounts: { dockera: 16 } })[0]!.score;
+    const b = searchCommands("doc", { history: ["dockera"], quickCommands: [], historyCounts: { dockera: 1024 } })[0]!.score;
+    expect(a).toBe(b);
+  });
+
+  it("ignores counts at or below one", () => {
+    const withCount = searchCommands("doc", { history: ["dockerb"], quickCommands: [], historyCounts: { dockerb: 1 } })[0]!.score;
+    const without = searchCommands("doc", { history: ["dockerb"], quickCommands: [] })[0]!.score;
+    expect(withCount).toBe(without);
+  });
+});

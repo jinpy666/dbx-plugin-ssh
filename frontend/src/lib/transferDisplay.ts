@@ -23,10 +23,13 @@ export function transferShowsPercent(task: TransferTask): boolean {
 }
 
 /** 传输状态文案 key：running 且处于本机不定态准备阶段（staging/compressing/
- * decompressing/ready）时展示「缓冲中」（七语已有 `transferStatus.staging`），
- * 与真正网络推送的「传输中」区分开（issue #352）。 */
+ * decompressing/ready）按阶段展示独立文案键（缓冲中/压缩中/解压中/准备中，
+ * fork 0.1.7 口径），与真正网络推送的「传输中」区分开（issue #352）。 */
 export function transferStatusKey(task: TransferTask): string {
-  return task.status === "running" && !transferShowsPercent(task) ? "staging" : task.status;
+  if (task.status === "running" && task.phase !== undefined && INDETERMINATE_BAR_PHASES.has(task.phase)) {
+    return task.phase;
+  }
+  return task.status;
 }
 
 /** staging/compressing 行展示的字节数：本地阶段计数（spool 缓存/压缩输入）；

@@ -17,12 +17,15 @@ export const HISTORY_PANEL_LIMIT = 50;
 export const HISTORY_TIMES_LIMIT = 100;
 
 /** 面板条目：命令文本 + 最近执行时间 + 富元数据（批 4d，Warp command search
- *  同位：执行时长 / 退出码；旧数据或无 shell integration 会话两值皆空）。 */
+ *  同位：执行时长 / 退出码；旧数据或无 shell integration 会话两值皆空）。
+ *  count 为累计执行次数（吸收 dbx-plugin-remotex 0.1.9，对标 motty Entry.Count），
+ *  未知时缺省不渲染徽标。 */
 export interface HistoryPanelEntry {
   command: string;
   ts: number | null;
   durationMs: number | null;
   exitCode: number | null;
+  count?: number;
 }
 
 /** 给过滤后的命令列表补时间戳与元数据（Warp 式右侧相对时间 + 时长/退出码）。 */
@@ -30,10 +33,14 @@ export function decorateHistoryEntries(
   commands: readonly string[],
   times: Readonly<Record<string, number>>,
   meta: Readonly<Record<string, HistoryMetaRow>> = {},
+  counts: Readonly<Record<string, number>> = {},
 ): HistoryPanelEntry[] {
   return commands.map((command) => {
     const row = meta[command];
-    return { command, ts: times[command] ?? null, durationMs: row?.durationMs ?? null, exitCode: row?.exitCode ?? null };
+    const count = counts[command] ?? 0;
+    return count > 0
+      ? { command, ts: times[command] ?? null, durationMs: row?.durationMs ?? null, exitCode: row?.exitCode ?? null, count }
+      : { command, ts: times[command] ?? null, durationMs: row?.durationMs ?? null, exitCode: row?.exitCode ?? null };
   });
 }
 
@@ -205,12 +212,12 @@ export function chooseHistoryPanelPlacement(
  * 底部,初始高亮即它);无命中或 query 超出检索长度门时退化为大小写不敏感
  * 子串过滤,同样保持旧上新下。
  */
-export function filterHistoryEntries(history: readonly string[], query: string, limit = HISTORY_PANEL_LIMIT): string[] {
+export function filterHistoryEntries(history: readonly string[], query: string, limit = HISTORY_PANEL_LIMIT, counts: Readonly<Record<string, number>> = {}): string[] {
   const max = Math.max(0, limit);
   const trimmed = query.trim();
   if (!trimmed) return history.slice(0, max).reverse();
   if (commandSuggestionQueryAcceptable(trimmed, 1, SEARCH_COMMANDS_DEFAULTS.maxLength)) {
-    const ranked = searchCommands(trimmed, { history, quickCommands: [] }, { limit: max, minLength: 1 });
+    const ranked = searchCommands(trimmed, { history, quickCommands: [], historyCounts: counts }, { limit: max, minLength: 1 });
     if (ranked.length) return ranked.map((row) => row.command).reverse();
   }
   const needle = trimmed.toLowerCase();
@@ -230,6 +237,8 @@ export interface HistoryPanelRefreshInput {
   history: readonly string[];
   times: Readonly<Record<string, number>>;
   meta?: Readonly<Record<string, HistoryMetaRow>>;
+  /** 命令 → 累计执行次数（可选）：穿进检索排序与条目徽标。 */
+  counts?: Readonly<Record<string, number>>;
   /** 输入行相对打开时未被动过（模型与屏幕回显都对得上），空历史导入到达时
    *  才能补一次初始回填。 */
   inputLineUntouched: boolean;
@@ -266,8 +275,8 @@ export function refreshHistoryPanelState(input: HistoryPanelRefreshInput): Histo
   const activeCommand = input.previousEntries[input.activeIndex]?.command;
   const filtered = input.prefixMode
     ? filterHistoryEntriesByPrefix(input.history, input.query)
-    : filterHistoryEntries(input.history, input.query);
-  const next = decorateHistoryEntries(filtered, input.times, input.meta);
+    : filterHistoryEntries(input.history, input.query, HISTORY_PANEL_LIMIT, input.counts ?? {});
+  const next = decorateHistoryEntries(filtered, input.times, input.meta, input.counts ?? {});
   const kept = activeCommand ? next.findIndex((entry) => entry.command === activeCommand) : -1;
   return {
     entries: next,

@@ -41,6 +41,8 @@ export function useCommandSuggestions(options: {
   isTerminalTransferBusy: () => boolean;
   commandHistory: Ref<string[]>;
   quickCommands: Ref<QuickCommand[]>;
+  /** 命令 → 累计执行次数（可选）：建议按使用频次加分（fork 0.1.9 口径）。 */
+  commandHistoryCounts?: Ref<Record<string, number>>;
   suggestionsEnabledState: Ref<boolean>;
   suggestionMinCharsState: Ref<number>;
   suggestionMaxCharsState: Ref<number>;
@@ -405,7 +407,7 @@ const suggestionBlocklist = ref(loadSuggestionBlocklist());
 function runSuggestionSearch(query: string): CommandSuggestion[] {
   const bounds = suggestionSearchBounds();
   const blocklisted = new Set(suggestionBlocklist.value);
-  return searchCommands(query, { history: commandHistory.value, quickCommands: quickCommands.value }, { ...bounds, limit: 12 })
+  return searchCommands(query, { history: commandHistory.value, quickCommands: quickCommands.value, historyCounts: options.commandHistoryCounts?.value ?? {} }, { ...bounds, limit: 12 })
     .filter((item) => !blocklisted.has(item.command));
 }
 

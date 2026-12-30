@@ -81,11 +81,12 @@ describe("transferStatusKey", () => {
     expect(transferStatusKey(task({ status: "running", phase: "staging" }))).toBe("staging");
   });
 
-  it("labels every indeterminate local phase as staging, not as transferring", () => {
-    // issue #352：压缩/解压/落盘就绪同样是本机准备段，进度条不定态；若文案仍写
-    // 「传输中」，用户会以为已完成一次 0→100（实际尚未开始网络推送）。
+  it("labels each indeterminate local phase with its own status key, not as transferring", () => {
+    // issue #352：压缩/解压/落盘就绪同样是本机准备段，进度条不定态；文案沿用
+    // fork 0.1.7 的四段独立阶段键（缓冲中/压缩中/解压中/准备中），避免切换
+    // 计数器的瞬间看起来像「又传了一遍」。
     for (const phase of ["staging", "compressing", "decompressing", "ready"] as const) {
-      expect(transferStatusKey(task({ status: "running", phase }))).toBe("staging");
+      expect(transferStatusKey(task({ status: "running", phase }))).toBe(phase);
     }
   });
 

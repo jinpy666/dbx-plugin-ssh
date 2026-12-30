@@ -186,7 +186,7 @@ import {
   sanitizeTransferCompressThresholdMib,
   type SftpCompressMode,
 } from "./lib/preferencesMirror";
-import { COMMAND_HISTORY_LIMIT, persistableCommandHistoryBuckets, pushCommandHistory, sanitizeCommandHistoryBuckets, sanitizeCommandHistoryLimit, trimCommandHistoryBuckets } from "./lib/commandHistory";
+import { COMMAND_HISTORY_LIMIT, isPersistableCommand, persistableCommandHistoryBuckets, pruneHistoryCountsBuckets, pushCommandHistory, recordHistoryCount, sanitizeCommandHistoryBuckets, sanitizeCommandHistoryLimit, sanitizeHistoryCountsBuckets, trimCommandHistoryBuckets, trimHistoryCountsBuckets } from "./lib/commandHistory";
 import { prepareRemoteShellHistoryMerge, remoteShellHistoryFetchCommand } from "./lib/remoteShellHistory";
 import { EnterLineTracker, acceptCommandWithContinuation, canCaptureEnterLine, extractEchoedCommand, isLineReplacingControlChar, isLineReplacingEscape, resolveEnterCommand } from "./lib/terminalEnterCapture";
 import { applyLineEditControlChar } from "./lib/terminalLineModel";
@@ -242,7 +242,7 @@ import { batchProgressPercent, type BatchProgressState } from "./lib/sftpBatchPr
 import { describeWorkbenchSessionStatus, type WorkbenchSessionStatus } from "./lib/sessionStatus";
 import { normalizeTerminalInputBytes, shellKindFromProgramName } from "./lib/terminalInput";
 import { type TerminalSyncOutput } from "./lib/terminalModeQueries";
-import { installMacWebkitInputFallback } from "./lib/terminalWebkitInput";
+import { installMacWebkitInputFallback, isLockKeyEvent } from "./lib/terminalWebkitInput";
 import { formatBytes, formatRate } from "./lib/format";
 import { formatHistoryDuration, formatHistoryStartedAt } from "./lib/transferHistory";
 import { resolveAppearance } from "./lib/appearance";
@@ -654,6 +654,9 @@ const COMMAND_HISTORY_KEY = "ssh-command-history";
 // 多处消费零波及；时间只有面板用。
 const COMMAND_HISTORY_TIMES_KEY = "ssh-command-history-times";
 const COMMAND_HISTORY_META_KEY = "ssh-command-history-meta";
+// 命令使用频次分桶（吸收 dbx-plugin-remotex 0.1.9，对标 motty Entry.Count）：
+// 面板 ×N 徽标与建议频次排序共用；只记可持久化命令（敏感命令不计次）。
+const COMMAND_HISTORY_COUNTS_KEY = "ssh-command-history-counts";
 // 终端字号/字体族键移入 lib/terminalFont.ts（issue #31 字体单独设置）统一管理。
 // SFTP 面板默认打开偏好：pluginStore 全局持久化（"false" = 新工作台仅终端）。
 const SFTP_PANE_OPEN_KEY = "ssh-sftp-pane-open";
@@ -986,6 +989,7 @@ const historyScope = computed(
 const EMPTY_HISTORY_RING: string[] = [];
 const EMPTY_HISTORY_TIMES: Record<string, number> = {};
 const EMPTY_HISTORY_META: Record<string, import("./lib/historyPanel").HistoryMetaRow> = {};
+const EMPTY_HISTORY_COUNTS: Record<string, number> = {};
 // 历史显示条数（issue #192）：命令环上限，设置弹窗可配（10..1000，默认 100）。
 // 权威态在此（采集口 pushCommandHistory / 水合 sanitize / shell 历史合并
 // mergeShellHistory 三处穿参）；SettingsDialog 数字行自治读写 pluginStore
@@ -1005,13 +1009,17 @@ function applyCommandHistoryLimit(next: number) {
   // 收紧立即生效：各桶裁到新上限（最新在前，裁最旧），times/meta 以命令环
   // 为准的修剪在随后 persist 中自然跟进。
   historyBuckets.value = trimCommandHistoryBuckets(historyBuckets.value, limit);
+  // 次数分桶随命令环裁剪：环里已不存在的命令次数一并淘汰（fork 0.1.9 口径）。
+  historyCountsBuckets.value = trimHistoryCountsBuckets(historyCountsBuckets.value, historyBuckets.value);
   persistCommandHistory();
   persistCommandHistoryTimes();
   persistCommandHistoryMeta();
+  persistCommandHistoryCounts();
 }
 const historyBuckets = ref<Record<string, string[]>>(loadCommandHistoryBuckets());
 const historyTimeBuckets = ref<Record<string, Record<string, number>>>(loadCommandHistoryTimesBuckets());
 const historyMetaBuckets = ref<Record<string, Record<string, import("./lib/historyPanel").HistoryMetaRow>>>(loadCommandHistoryMetaBuckets());
+const historyCountsBuckets = ref<Record<string, Record<string, number>>>(loadCommandHistoryCountsBuckets());
 // 当前作用域的活跃视图（可写 computed）：采集/清空/回填照旧写这三个名字，
 // 落点即当前连接的桶；缺桶时返回稳定空对象，避免消费方被新引用反复触发。
 const commandHistory = computed<string[]>({
@@ -1033,6 +1041,13 @@ const commandHistoryMeta = computed<Record<string, import("./lib/historyPanel").
   get: () => historyMetaBuckets.value[historyScope.value] ?? EMPTY_HISTORY_META,
   set: (next) => {
     historyMetaBuckets.value = { ...historyMetaBuckets.value, [historyScope.value]: next };
+  },
+});
+// 命令 → 累计执行次数（频次排序与面板 ×N 徽标的数据面），与命令环同采集口推进。
+const commandHistoryCounts = computed<Record<string, number>>({
+  get: () => historyCountsBuckets.value[historyScope.value] ?? EMPTY_HISTORY_COUNTS,
+  set: (next) => {
+    historyCountsBuckets.value = { ...historyCountsBuckets.value, [historyScope.value]: next };
   },
 });
 // 快速命令：用户自定义片段（≤200 条），全局存储在插件数据目录（sidecar），
@@ -1126,7 +1141,7 @@ const {
   commandRunning,
   isCommandRunning: () => (splitSuggestionPaneId() ? false : commandRunning.value),
   isTerminalTransferBusy: () => (splitSuggestionPaneId() ? false : terminalTransferBusy.value),
-  terminalCwd, commandHistory, quickCommands,
+  terminalCwd, commandHistory, quickCommands, commandHistoryCounts,
   suggestionsEnabledState, suggestionMinCharsState, suggestionMaxCharsState,
   session,
   getSessionId: () =>
@@ -1874,6 +1889,16 @@ const splitPane = useSplitPanes({
   connected: () => connected.value,
   isSshMode: () => !localUiMode.value && !isTelnetMode.value && !isVncMode.value && !isRdpMode.value && !isSerialMode.value && !localSession.value,
   createPaneTerminal: (paneId) => createSplitPaneTerminal(paneId),
+  // macOS WebKit IME fallback（fork 0.1.9 移植）：分屏窗格此前完全没装，
+  // CJK 提交双打/丢失风险与主终端修复前一致。onData 走分屏统一入口；右键
+  // 菜单打开时暂停直写（与主终端 P2-8 同语义）。释放随窗格卸载走。
+  attachPaneInputFallback: (paneId, paneTerminal) => installMacWebkitInputFallback({
+    terminal: paneTerminal,
+    onData: (data) => {
+      if (terminalMenuOpen.value || !data) return;
+      handleSplitTerminalInputData(paneId, data);
+    },
+  }),
   spawnDimensions: () => fitTerminalDimensions(),
   enqueueInput: (sessionId, data) => terminalInputQueue.enqueue(sessionId, data),
   encodePaneText: (id, text) => encodeSplitPaneText(id, text),
@@ -2934,6 +2959,13 @@ function setWebglEnabled(next: boolean) {
  */
 function handleTerminalKey(event: KeyboardEvent) {
   if (event.type !== "keydown") return true;
+  // 锁定键（Caps Lock/Num Lock/Scroll Lock）不产生终端字节，绝不交给 xterm：
+  // xterm 的 CompositionHelper 在组合期间遇到未特判的 keydown 会同步
+  // finalize 组合，把尚未上屏的拼音预输入提前发往 PTY，随后 compositionend
+  // 再发一次——正是中文输入法按 Caps Lock 时的「提前发送/重复输入」
+  // （fork 0.1.9 修复 1）。返回 false 只让 xterm 跳过，不 preventDefault
+  // （大小写锁定照常生效）。
+  if (isLockKeyEvent(event)) return false;
   // 右键菜单打开时暂停终端键盘捕获（P2-8）：按键归菜单导航，不落远端 shell
   // （macOS 直写路径已在 onData 包装层同步暂停）。不取消浏览器默认动作。
   if (terminalMenuOpen.value) return false;
@@ -3418,14 +3450,15 @@ function openHistoryPanel(focusSearch = false) {
   if (panelSessionId && !isLocalMode.value) void loadRemoteShellHistory(panelSessionId);
   // 前缀种子零命中时回落全量视图（面板开了却空屏比全量更费解）；其余照种子。
   let next = decorateHistoryEntries(
-    historyPanelPrefixMode.value ? filterHistoryEntriesByPrefix(commandHistory.value, historyPanelQuery.value) : filterHistoryEntries(commandHistory.value, ""),
+    historyPanelPrefixMode.value ? filterHistoryEntriesByPrefix(commandHistory.value, historyPanelQuery.value) : filterHistoryEntries(commandHistory.value, "", undefined, commandHistoryCounts.value),
     commandHistoryTimes.value,
     commandHistoryMeta.value,
+    commandHistoryCounts.value,
   );
   if (historyPanelPrefixMode.value && next.length === 0 && commandHistory.value.length > 0) {
     historyPanelPrefixMode.value = false;
     historyPanelQuery.value = "";
-    next = decorateHistoryEntries(filterHistoryEntries(commandHistory.value, ""), commandHistoryTimes.value, commandHistoryMeta.value);
+    next = decorateHistoryEntries(filterHistoryEntries(commandHistory.value, "", undefined, commandHistoryCounts.value), commandHistoryTimes.value, commandHistoryMeta.value, commandHistoryCounts.value);
   }
   historyPanelEntries.value = next;
   // shell ↑ 语义:初始高亮最底部(最新执行的命令/最新命中),↑ 一直往上翻更旧
@@ -3484,8 +3517,8 @@ function updateHistoryPanelFilter(syncLine = false) {
   if (!historyPanelOpen.value) return;
   const filtered = historyPanelPrefixMode.value
     ? filterHistoryEntriesByPrefix(commandHistory.value, historyPanelQuery.value)
-    : filterHistoryEntries(commandHistory.value, historyPanelQuery.value);
-  const next = decorateHistoryEntries(filtered, commandHistoryTimes.value, commandHistoryMeta.value);
+    : filterHistoryEntries(commandHistory.value, historyPanelQuery.value, undefined, commandHistoryCounts.value);
+  const next = decorateHistoryEntries(filtered, commandHistoryTimes.value, commandHistoryMeta.value, commandHistoryCounts.value);
   historyPanelEntries.value = next;
   historyPanelActiveIndex.value = clampHistoryPanelIndex(next.length - 1, next.length);
   historyPanelAnchor.value = readTerminalSuggestionAnchor();
@@ -3508,6 +3541,7 @@ function refreshHistoryPanelInPlace() {
     history: commandHistory.value,
     times: commandHistoryTimes.value,
     meta: commandHistoryMeta.value,
+    counts: commandHistoryCounts.value,
     inputLineUntouched: lineUntouched,
     originalLineEmpty: historyPanelOriginalLine.length === 0,
   });
@@ -4163,6 +4197,9 @@ function createSplitPaneTerminal(paneId: string) {
   });
   paneTerminal.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
+    // 锁定键不产生终端字节，不进 xterm（组合中途按下会同步 finalize 预输入，
+    // 同主终端 handleTerminalKey；fork 0.1.9 修复 1）。不 preventDefault。
+    if (isLockKeyEvent(event)) return false;
     if (splitPaneActivePaneId.value !== paneId) splitPane.setActivePane(paneId);
     if (splitPaneActivePaneId.value === paneId) {
       const consume = () => {
@@ -8790,14 +8827,38 @@ function persistCommandHistoryMeta() {
   }
 }
 
+// —— 使用次数分桶（吸收 dbx-plugin-remotex 0.1.9）：结构与时间映射同款。
+// 写前以命令环为存续集修剪（wire 为 [{c,n}]），读回支持旧档全局数组迁移。
+function loadCommandHistoryCountsBuckets(): Record<string, Record<string, number>> {
+  try {
+    return sanitizeHistoryCountsBuckets(JSON.parse(pluginStore.getItem(COMMAND_HISTORY_COUNTS_KEY) || "null"), { legacyScope: HISTORY_SCOPE_LOCAL }, commandHistoryLimit.value);
+  } catch {
+    return {};
+  }
+}
+
+function persistCommandHistoryCounts() {
+  try {
+    pluginStore.setItem(COMMAND_HISTORY_COUNTS_KEY, JSON.stringify(pruneHistoryCountsBuckets(historyCountsBuckets.value, historyBuckets.value)));
+  } catch {
+    // 存储不可用时次数仅保留在内存中（徽标/频次排序回退为不计次）。
+  }
+}
+
 /**
- * 终端命令历史的统一采集口：命令环 + 执行时间映射同步推进、一并持久化。
- * 四个采集点（trackPendingInput 回车行兜底 / OSC 633 E 帧 / 批量发送 /
+ * 终端命令历史的统一采集口：命令环 + 执行时间映射 + 使用次数同步推进、一并
+ * 持久化。四个采集点（trackPendingInput 回车行兜底 / OSC 633 E 帧 / 批量发送 /
  * 建议自动执行）共用，保证环与时间映射不漂移。
  */
 function pushTerminalCommandHistory(command: string) {
   commandHistory.value = pushCommandHistory(commandHistory.value, command, commandHistoryLimit.value);
   commandHistoryTimes.value = recordHistoryTime(commandHistoryTimes.value, command, Date.now(), commandHistoryLimit.value);
+  // 频次只记可持久化命令：敏感命令不进持久层，次数分桶若照记会在 prune 时
+  // 把命令文本随 wire 写出，绕过环的逐桶过滤——宁缺毋滥。
+  if (isPersistableCommand(command)) {
+    commandHistoryCounts.value = recordHistoryCount(commandHistoryCounts.value, command);
+    persistCommandHistoryCounts();
+  }
   persistCommandHistory();
   persistCommandHistoryTimes();
 }

@@ -117,7 +117,9 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +1：会话级持久特权 shell 槽位 SessionEntry.sudo_shell（构造字面量补 None；
     //     路由在 ssh/sudo_shell_lane.rs、实现在 exec/sudo_shell.rs）。
     ("ssh/open_session.rs", 1128),
-    ("otp_store.rs", 1029),
+    // +2：窗口防重放测试改用每次运行唯一的 entry id（吸收 dbx-plugin-remotex
+    //     c7fa9b4；治共享 WINDOW_CODES 缓存按真实墙钟清理导致的并发 flake）。
+    ("otp_store.rs", 1031),
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),
     ("sudo_profiles.rs", 968),

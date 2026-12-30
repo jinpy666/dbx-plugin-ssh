@@ -91,6 +91,8 @@ export interface SplitPaneRuntime {
   replayInFlight: boolean;
   /** #374：窗格独立流式输出解码器（跨连接编码不同 / 多会话交错输出不共享 carry）。 */
   decodeOutput?: (data: Uint8Array) => Uint8Array;
+  /** macOS WebKit IME fallback 的释放函数（mountPane 装配，卸载时执行）。 */
+  disposeInputFallback?: () => void;
 }
 
 export interface UseSplitPanesDeps {
@@ -104,6 +106,10 @@ export interface UseSplitPanesDeps {
   isSshMode: () => boolean;
   /** App 侧合成外观（字体/主题/行为项与主终端一致）创建副屏 xterm。 */
   createPaneTerminal: (paneId: string) => { terminal: Terminal; fit: FitAddon };
+  /** macOS WebKit IME fallback（fork 0.1.9 移植）：mountPane 在 terminal.open
+   *  之后调用（element/textarea 此时才存在）；返回的 dispose 在窗格卸载时执行。
+   *  缺省则不装配（主终端路径不受影响）。 */
+  attachPaneInputFallback?: (paneId: string, terminal: Terminal) => (() => void) | undefined;
   spawnDimensions: () => { cols: number; rows: number };
   enqueueInput: (sessionId: string, data: Uint8Array) => void;
   encodePaneText?: (connectionId: string | undefined, text: string) => Uint8Array | Promise<Uint8Array>;
@@ -422,6 +428,9 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       const runtime = internal.runtime;
       if (runtime.terminal) resizePane(paneId, runtime.terminal.cols, runtime.terminal.rows);
     });
+    // macOS WebKit IME fallback（fork 0.1.9 移植）：open 之后 element/textarea
+    // 才存在，装配点必须在这里；dispose 随窗格卸载执行。
+    internal.runtime.disposeInputFallback = deps.attachPaneInputFallback?.(paneId, terminal) ?? undefined;
     // #369 review：实例就绪后补写挂载间隙攒下的帧（回放与广播输出按序落屏）。
     router.drain(internal.runtime);
   }
@@ -430,6 +439,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   function unmountPane(paneId: string): void {
     const internal = internals.get(paneId);
     if (!internal) return;
+    internal.runtime.disposeInputFallback?.();
+    internal.runtime.disposeInputFallback = undefined;
     try {
       internal.runtime.terminal?.dispose();
     } catch {
@@ -485,6 +496,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     router.unbindSession(internal);
     internals.delete(paneId);
     panes.value = panes.value.filter((entry) => entry.id !== paneId);
+    internal.runtime.disposeInputFallback?.();
+    internal.runtime.disposeInputFallback = undefined;
     internal.runtime.terminal?.dispose();
     // 镜像会话所有权在原工作台，只本地摘除；本工作台开的副屏会话随关随清。
     // 空窗格还没有会话：不发 close，避免给空 sessionId 打后端。
@@ -498,6 +511,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     resetPaneExtras();
     for (const [paneId, internal] of [...internals.entries()]) {
       internals.delete(paneId);
+      internal.runtime.disposeInputFallback?.();
+      internal.runtime.disposeInputFallback = undefined;
       internal.runtime.terminal?.dispose();
       if (!internal.record.mirrored && internal.record.sessionId && internal.record.state !== "closed") {
         void deps.invoke("ssh/session/close", { sessionId: internal.record.sessionId }).catch(() => undefined);

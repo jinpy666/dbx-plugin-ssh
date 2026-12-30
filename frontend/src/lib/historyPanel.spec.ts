@@ -484,3 +484,19 @@ describe("resolveHistoryPanelTypeAction (#216)", () => {
     expect(resolveHistoryPanelTypeAction(false, "\r")).toBe("close");
   });
 });
+
+// —— 次数徽标与检索穿 counts（吸收 dbx-plugin-remotex 0.1.9）。
+describe("history panel usage counts", () => {
+  it("decorates entries with usage counts", () => {
+    const rows = decorateHistoryEntries(["ls", "git status"], {}, {}, { ls: 3 });
+    expect(rows[0]).toMatchObject({ command: "ls", count: 3 });
+    expect(rows[1]).not.toHaveProperty("count");
+  });
+
+  it("threads counts into fuzzy filtering so frequent commands rank last (newest-like)", () => {
+    // dockera 更旧但高频：相关性排序后它最相关，反转（旧上新下）后居底部，
+    // 打开面板的初始高亮即它。
+    const out = filterHistoryEntries(["dockerb", "dockera"], "doc", 10, { dockera: 16, dockerb: 1 });
+    expect(out[out.length - 1]).toBe("dockera");
+  });
+});

@@ -10,6 +10,8 @@ export interface CommandSuggestionQuickSource {
 export interface CommandSuggestionSources {
   history: readonly string[];
   quickCommands: readonly CommandSuggestionQuickSource[];
+  /** 命令 → 累计执行次数（可选）：>1 时按 log2 给建议加分。 */
+  historyCounts?: Readonly<Record<string, number>>;
 }
 
 export type CommandSuggestionSourceKind = "history" | "quick";
@@ -42,6 +44,10 @@ const SCORE_PREFIX = 40;
 const SCORE_EXACT = 20;
 const SCORE_RECENT = 5;
 const RECENT_WINDOW = 5;
+// 频次加分（吸收 dbx-plugin-remotex 0.1.9）：log2 压缩，避免「跑过一千次的
+// grep」永久压过精确前缀命中。
+const SCORE_FREQUENCY_CAP = 14;
+const SCORE_FREQUENCY_SCALE = 4;
 
 export interface SubsequenceMatch {
   score: number;
@@ -120,20 +126,24 @@ export function searchCommands(
 
   const rows: CommandSuggestion[] = [];
   const seen = new Set<string>();
-  const push = (command: string, source: CommandSuggestionSourceKind, recency: number) => {
+  const push = (command: string, source: CommandSuggestionSourceKind, recency: number, count = 0) => {
     const key = command;
     if (!key || seen.has(key)) return;
     const match = scoreSubsequence(trimmed, key);
     if (!match) return;
     seen.add(key);
+    const frequencyBonus = count > 1
+      ? Math.min(SCORE_FREQUENCY_CAP, Math.round(Math.log2(count) * SCORE_FREQUENCY_SCALE))
+      : 0;
     rows.push({
       command: key,
-      score: match.score + (source === "quick" ? SCORE_QUICK_SOURCE : 0) + Math.max(0, SCORE_RECENT - recency),
+      score: match.score + (source === "quick" ? SCORE_QUICK_SOURCE : 0) + Math.max(0, SCORE_RECENT - recency) + frequencyBonus,
       source,
       indices: match.indices,
     });
   };
-  sources.history.forEach((command, index) => push(command, "history", index));
+  const counts = sources.historyCounts;
+  sources.history.forEach((command, index) => push(command, "history", index, counts?.[command] ?? 0));
   sources.quickCommands.forEach((item, index) => push(item.command, "quick", index));
 
   return rows.sort((a, b) => b.score - a.score).slice(0, Math.max(0, limit));

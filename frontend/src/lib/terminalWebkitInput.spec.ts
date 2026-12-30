@@ -116,14 +116,14 @@ describe("macOS WebKit terminal input fallback", () => {
     expect(controller.shouldSuppressXtermInput(50)).toBe(false);
   });
 
-  it("does not enter the suppression window while composition is still open", () => {
+  it("suppresses xterm input processing while composition is still open", () => {
     const controller = createWebkitInputController();
     controller.compositionStart();
     controller.keydown(keydown("h", 229, 10, true));
 
-    // Composition has not ended yet: tracked 229 keydowns alone must not
-    // arm the post-composition window ("after compositionEnd" means after).
-    expect(controller.shouldSuppressXtermInput(5000)).toBe(false);
+    // 组合开启期间 xterm 自身的 input 处理一律抑制（fork 0.1.9 加固口径）：
+    // 组合文本只由 compositionend 的 onData 通道发出一次。
+    expect(controller.shouldSuppressXtermInput(5000)).toBe(true);
     expect(controller.input(input("h", 5001, true))).toBeUndefined();
 
     controller.compositionEnd(5002);
@@ -165,5 +165,65 @@ describe("macOS WebKit terminal input fallback", () => {
   it("only enables the adapter on macOS", () => {
     expect(isMacWebkitInputFallbackRequired("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")).toBe(true);
     expect(isMacWebkitInputFallbackRequired("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe(false);
+  });
+});
+
+// —— IME 加固（吸收 dbx-plugin-remotex 0.1.9）——
+describe("webkit controller IME hardening", () => {
+  const base = { ctrlKey: false, metaKey: false, altKey: false, at: 1000 };
+
+  it("suppresses lock keys during composition and the post-commit window", () => {
+    const c = createWebkitInputController();
+    c.compositionStart();
+    expect(c.keydown({ ...base, key: "CapsLock", code: "CapsLock", keyCode: 20, isComposing: true })).toBe("suppress");
+    c.compositionEnd(1000);
+    // 组合刚结束（80ms 抑制窗内）的锁键后续 keydown 同样吞掉。
+    expect(c.keydown({ ...base, key: "CapsLock", code: "CapsLock", keyCode: 20, isComposing: false })).toBe("suppress");
+  });
+
+  it("recognizes WKWebView Caps Lock via macOS virtual key code 57 but keeps digit 9", () => {
+    const c = createWebkitInputController();
+    c.compositionStart();
+    expect(c.keydown({ ...base, key: "Unidentified", code: "CapsLock", keyCode: 57, isComposing: true })).toBe("suppress");
+    // keyCode 57 也是数字 9 的 DOM 键码：数字 9 组合中经吞键分支（非修饰键），
+    // 但绝不能被当成锁键在组合外误吞。
+    c.compositionEnd(1000);
+    expect(c.keydown({ ...base, key: "9", code: "Digit9", keyCode: 57, isComposing: false, at: 5000 })).toBe("pass");
+  });
+
+  it("swallows non-IME, non-modifier keydowns mid-composition", () => {
+    const c = createWebkitInputController();
+    c.compositionStart();
+    expect(c.keydown({ ...base, key: "Escape", keyCode: 27, isComposing: true })).toBe("suppress");
+    // 修饰键放行（xterm CompositionHelper 对 16/17/18 直接返回）。
+    expect(c.keydown({ ...base, key: "Shift", keyCode: 16, isComposing: true })).toBe("pass");
+    // 229 组合中照旧 pass（并记住标记）。
+    expect(c.keydown({ ...base, key: "Process", keyCode: 229, isComposing: true })).toBe("pass");
+  });
+
+  it("suppresses stray keyCode=229 keydowns outside composition (post-commit Process shapes)", () => {
+    const c = createWebkitInputController();
+    // 非 composition、key 名为多字节的 229：旧逻辑经 !key 门放行到 xterm，
+    // 会武装 textarea diff 造成提交后双打；现在必须吞掉。
+    expect(c.keydown({ ...base, key: "Process", keyCode: 229, isComposing: false })).toBe("suppress");
+  });
+
+  it("suppresses any keydown inside the post-commit settle window", () => {
+    const c = createWebkitInputController();
+    c.compositionStart();
+    c.compositionEnd(1000);
+    // 组合后 5ms 内的非 229 非 229 键会取消 xterm 待发的组合文本。
+    expect(c.keydown({ ...base, key: "Escape", keyCode: 27, isComposing: false, at: 1002 })).toBe("suppress");
+    // 窗口外恢复正常。
+    expect(c.keydown({ ...base, key: "a", keyCode: 65, isComposing: false, at: 1100 })).toBe("pass");
+  });
+
+  it("always suppresses xterm input while composition is open and exposes settle check", () => {
+    const c = createWebkitInputController();
+    c.compositionStart();
+    expect(c.shouldSuppressXtermInput(1000)).toBe(true);
+    c.compositionEnd(1000);
+    expect(c.isPastCompositionSettle(1015)).toBe(true);
+    expect(c.isPastCompositionSettle(1003)).toBe(false);
   });
 });

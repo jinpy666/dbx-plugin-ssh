@@ -17,7 +17,10 @@ export function sanitizeCommandHistoryLimit(value: unknown): number {
   return Math.min(MAX_COMMAND_HISTORY_LIMIT, Math.max(MIN_COMMAND_HISTORY_LIMIT, Math.trunc(parsed)));
 }
 // 疑似内嵌凭据的命令不落 localStorage（内存历史仍保留，便于当前会话重放）。
-const SECRET_LIKE_PATTERN = /(?:password|passwd|passphrase|token|secret|api[-_]?key|access[-_]?key)\s*[:=]/i;
+// 收紧版（吸收 dbx-plugin-remotex 0.1.9）：在冒号形态外新增旗标形态
+// （--token=xxx、行尾裸词）、authorization/bearer、aws_secret、tskey- 前缀、
+// PEM 私钥头、URL 内嵌凭据与 sshpass。
+const SECRET_LIKE_PATTERN = /(?:password|passwd|passphrase|token|secret|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key|authorization)\s*[:=]|(?:^|\s)--?(?:password|passwd|token|secret|api[-_]?key|auth[-_]?key)(?:[=\s]|$)|\bauthorization\s*:|\bbearer\s+\S|\baws_secret|\btskey-[\w-]{8,}|-----begin|:\/\/[^\s/:@]+:[^\s/@]+@|\bsshpass\b/i;
 
 /** 记录一条命令：去重后置顶，截断到上限；空命令原样返回等价副本。 */
 export function pushCommandHistory(history: string[], command: string, limit = COMMAND_HISTORY_LIMIT): string[] {
@@ -245,6 +248,76 @@ export function trimCommandHistoryBuckets(buckets: Readonly<CommandHistoryBucket
     if (!scope.trim()) continue;
     const rows = bucket.slice(0, limit);
     if (rows.length) out[scope] = rows;
+  }
+  return out;
+}
+
+// —— 命令使用频次（吸收 dbx-plugin-remotex 0.1.9，对标 motty Entry.Count）：
+// 按作用域分桶存储，历史面板 ×N 徽标与建议排序共用。wire 形态与时间映射
+// 一致（条目数组），容量跟命令环上限走。
+
+export type HistoryCountsBuckets = Record<string, Record<string, number>>;
+export type HistoryCountsWireBuckets = Record<string, Array<{ c: string; n: number }>>;
+
+export function sanitizeHistoryCounts(raw: unknown, limit = COMMAND_HISTORY_LIMIT): Record<string, number> {
+  if (!Array.isArray(raw)) return {};
+  const rows: Array<[string, number]> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const { c, n } = item as { c?: unknown; n?: unknown };
+    if (typeof c !== "string" || !c.trim()) continue;
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 1) continue;
+    rows.push([c.trim(), Math.floor(n)]);
+  }
+  // 保留次数最高的 limit 条（旧数组顺序不代表频次）。
+  rows.sort((a, b) => b[1] - a[1]);
+  const out: Record<string, number> = {};
+  for (const [command, count] of rows.slice(0, Math.max(0, limit))) out[command] = count;
+  return out;
+}
+
+export function recordHistoryCount(counts: Readonly<Record<string, number>>, command: string): Record<string, number> {
+  const trimmed = command.trim();
+  if (!trimmed) return { ...counts };
+  return { ...counts, [trimmed]: (counts[trimmed] ?? 0) + 1 };
+}
+
+export function sanitizeHistoryCountsBuckets(raw: unknown, options: CommandHistoryBucketOptions, limit = COMMAND_HISTORY_LIMIT): HistoryCountsBuckets {
+  if (Array.isArray(raw)) {
+    const legacy = sanitizeHistoryCounts(raw, limit);
+    return Object.keys(legacy).length && options.legacyScope ? { [options.legacyScope]: legacy } : {};
+  }
+  if (!raw || typeof raw !== "object") return {};
+  const out: HistoryCountsBuckets = {};
+  for (const [scope, bucket] of Object.entries(raw)) {
+    if (!scope.trim()) continue;
+    const rows = sanitizeHistoryCounts(bucket, limit);
+    if (Object.keys(rows).length) out[scope] = rows;
+  }
+  return out;
+}
+
+export function pruneHistoryCountsBuckets(counts: Readonly<HistoryCountsBuckets>, rings: Readonly<Record<string, readonly string[]>>): HistoryCountsWireBuckets {
+  const out: HistoryCountsWireBuckets = {};
+  for (const [scope, bucket] of Object.entries(counts)) {
+    const live = new Set(rings[scope] ?? []);
+    const rows = Object.entries(bucket)
+      .filter(([command]) => live.has(command))
+      .map(([c, n]) => ({ c, n }));
+    if (rows.length) out[scope] = rows;
+  }
+  return out;
+}
+
+export function trimHistoryCountsBuckets(counts: Readonly<HistoryCountsBuckets>, rings: Readonly<Record<string, readonly string[]>>): HistoryCountsBuckets {
+  const out: HistoryCountsBuckets = {};
+  for (const [scope, bucket] of Object.entries(counts)) {
+    const live = new Set(rings[scope] ?? []);
+    const rows: Record<string, number> = {};
+    for (const [command, n] of Object.entries(bucket)) {
+      if (live.has(command)) rows[command] = n;
+    }
+    if (Object.keys(rows).length) out[scope] = rows;
   }
   return out;
 }

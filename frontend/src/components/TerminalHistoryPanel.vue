@@ -174,7 +174,9 @@ function onRowMousedown(event: MouseEvent) {
           <TerminalIcon class="terminal-history-prompt" aria-hidden="true" />
           <span class="terminal-history-command">{{ entry.command }}</span>
           <!-- 富元数据（批 4d，Warp command search 同位）：时长 + 非零退出码
-               红色徽标；无 shell integration 的会话两列恒空不渲染。 -->
+               红色徽标；无 shell integration 的会话两列恒空不渲染。×N 为
+               累计执行次数（fork 0.1.9 口径，>1 才显示）。 -->
+          <span v-if="(entry.count ?? 0) > 1" class="terminal-history-count mono" :title="t('terminalHistory.usedCount', { count: entry.count ?? 0 })">×{{ entry.count ?? 0 }}</span>
           <span v-if="entry.durationMs != null" class="terminal-history-duration mono">{{ formatCommandDuration(entry.durationMs) }}</span>
           <span v-if="entry.exitCode != null && entry.exitCode !== 0" class="terminal-history-exit">✗ {{ entry.exitCode }}</span>
           <span v-if="ageText(entry)" class="terminal-history-age">{{ ageText(entry) }}</span>
@@ -355,6 +357,21 @@ function onRowMousedown(event: MouseEvent) {
 }
 
 .terminal-history-hit.active .terminal-history-age {
+  color: var(--accent-foreground, inherit);
+  opacity: 0.75;
+}
+
+.terminal-history-count {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.terminal-history-hit.active .terminal-history-count {
   color: var(--accent-foreground, inherit);
   opacity: 0.75;
 }

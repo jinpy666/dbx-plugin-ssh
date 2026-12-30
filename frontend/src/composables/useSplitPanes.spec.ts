@@ -1196,3 +1196,54 @@ describe("useSplitPanes 插件侧增强", () => {
     pane.disposeAll();
   });
 });
+// —— 分屏 IME fallback 生命周期（吸收 dbx-plugin-remotex 0.1.9）：挂载后
+// 装配、卸载时释放，防 CJK 提交双打在分屏窗格复发。
+describe("useSplitPanes 分屏 IME fallback 生命周期", () => {
+  function fakeTerminal() {
+    return {
+      options: { scrollback: 1000 },
+      cols: 80,
+      rows: 24,
+      buffer: { active: { type: "normal" } },
+      parser: { registerCsiHandler: vi.fn() },
+      onData: vi.fn(),
+      open: vi.fn(),
+      resize: vi.fn(),
+      write: vi.fn(),
+      dispose: vi.fn(),
+    };
+  }
+
+  it("mountPane 后装配 fallback，unmountPane / closePane / disposeAll 调用其 dispose", async () => {
+    const dispose = vi.fn();
+    const { deps } = makeDeps();
+    (deps as unknown as { createPaneTerminal: () => unknown }).createPaneTerminal = () => ({
+      terminal: fakeTerminal(),
+      fit: { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 24 }) },
+    });
+    (deps as unknown as { attachPaneInputFallback: () => () => void }).attachPaneInputFallback = () => dispose;
+    const pane = useSplitPanes(deps);
+    await pane.attachPane({ sessionId: "live-fb", connectionId: "conn-1", workbenchId: "wb-fb" });
+    const paneId = pane.panes.value[0].id;
+    pane.mountPane(paneId, document.createElement("div"));
+    expect(dispose).not.toHaveBeenCalled();
+    pane.unmountPane(paneId);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    // 再次卸载（幂等）：不再重复调用。
+    pane.unmountPane(paneId);
+    expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("未提供 attachPaneInputFallback 时保持原行为（可选依赖）", async () => {
+    const { deps } = makeDeps();
+    (deps as unknown as { createPaneTerminal: () => unknown }).createPaneTerminal = () => ({
+      terminal: fakeTerminal(),
+      fit: { fit: vi.fn(), proposeDimensions: () => ({ cols: 80, rows: 24 }) },
+    });
+    const pane = useSplitPanes(deps);
+    await pane.attachPane({ sessionId: "live-nofb", connectionId: "conn-1", workbenchId: "wb-nofb" });
+    const paneId = pane.panes.value[0].id;
+    expect(() => pane.mountPane(paneId, document.createElement("div"))).not.toThrow();
+    expect(() => pane.unmountPane(paneId)).not.toThrow();
+  });
+});
