@@ -4,6 +4,36 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.26-beta.3] — 2026-12-30
+
+预发版：SFTP sudo 会话级持久特权 shell（每会话认证一次）· 分屏补全与交互增强 · 本地 PowerShell→WSL 历史回填追加修复（#378）。
+
+Beta release: session-scoped persistent privileged sudo shell for SFTP · split-pane completion & interaction enhancements · fix for history fill-back appending inside nested POSIX shells (#378).
+
+### 新功能与增强
+
+- **SFTP sudo 会话级持久特权 shell**：插件内部 sudo 车道（SFTP sudo 文件族、sudo 上传/下载的远端步骤、解压 sudo 探测、Docker 面板 sudo 重采）改走会话级持久特权 shell——每会话认证一次，后续命令零重复认证。命令以 `<key> <tag>` 行写入、`__DBX_ACK__`/`__DBX_DONE__ <tag> <rc>` 成帧，每条命令独立子 shell 并挂 `</dev/null`；`stty -icanon` 解除规范模式 4095 字节行上限（1.1 MB 写入实测逐字节一致）。失败语义：特权 shell 在 ACK 前丢失自动重建并重跑一次，ACK 后丢失报「result is unknown」不盲目重跑；会话关闭即回收，不留远端进程。工作台 `ssh/exec`（含 sudo:true）与 MCP `ssh_exec_sudo` 保持一条命令一次 exec 不变。
+  **Session-scoped persistent privileged shell for sudo lanes.** The plugin-internal sudo lanes (SFTP sudo file family, remote steps of sudo upload/download, extract sudo probing, Docker panel sudo re-sampling) now ride a session-scoped persistent privileged shell — one authentication per session, none repeated afterwards. Commands are framed via a `<key> <tag>` line and `__DBX_ACK__` / `__DBX_DONE__ <tag> <rc>` markers, each running in its own subshell with `</dev/null`; `stty -icanon` lifts the canonical-mode 4095-byte line limit (verified byte-for-byte on a 1.1 MB write). Failure semantics: a shell lost before ACK is rebuilt and the command rerun once; a loss after ACK reports "result is unknown" instead of blindly rerunning; closing the session reclaims everything, leaving no remote processes. Workbench `ssh/exec` (including `sudo: true`) and MCP `ssh_exec_sudo` keep one exec per command.
+- **sudo 认证探测与快速失败**：登录用户已是 root 直通不加 sudo；`sudo -n` 免密直接走免密车道（sudoers PASSWD 例外自动换道 Quick Sudo 重跑）；其余才由 Quick Sudo 应答（设置更新后自动重探）。sudo 命令行携带随机启动标记：标记之前是认证阶段，受阻 10s/30s 即以 `sudo authentication stalled` 快速失败并点名受阻因子，不再等满 60s 误报「命令可能仍在运行」；标记之后只属于命令本体——输出里的伪提示词永不被应答，密码形提问按位置分辨（密码已付后再见密码形提问判为 OTP 追问）。
+  **Sudo authentication probing and fast-fail.** Root users pass through without sudo; passwordless `sudo -n` takes the passwordless lane (a sudoers PASSWD exception automatically switches to a Quick Sudo rerun); everything else is answered by Quick Sudo (re-probed automatically when its settings change). Sudo command lines carry a random start marker: stalls in the authentication phase before the marker fail fast after 10s/30s as `sudo authentication stalled` naming the blocking factor, instead of burning the full 60s and falsely reporting the command may still be running; output past the marker belongs to the command only — fake prompts there are never answered, and a password-shaped prompt after the password was already paid is treated as an OTP follow-up.
+- **分屏窗格补全与建议**：激活窗格接入命令历史/快捷命令建议与结构化补全浮层（↑↓ 选择、Tab/Enter/Esc 与手动补全热键），行缓冲、回显锚点与信任恢复同步；切换/关闭/重连窗格自动复位浮层。
+  **Split-pane completion & suggestions.** The active pane now gets command history / quick command suggestions and the structured completion overlay (↑↓ to pick, Tab/Enter/Esc plus manual completion hotkeys), with line buffer, echo anchor and trust restore kept in sync; switching, closing or reconnecting a pane resets the overlay.
+- **分屏交互增强**：新增分屏快捷命令与模板菜单、布局与广播输入增强；支持断线重连、标题重命名、最大化与拖拽互换；分屏选择器展示已保存的 SSH 连接（含未打开的），点击可新开独立会话。
+  **Split-pane interaction.** Quick commands and template menus per pane, layout and broadcast-input enhancements, reconnect on drop, title rename, maximize and drag-swap; the pane picker lists saved SSH connections (including ones not currently open) and opens a fresh independent session on click.
+- **分屏落屏性能与稳健性**：帧路由改为 sessionId 索引 O(1)，落屏走 rAF 合批并把相邻数据帧合并为单次 `terminal.write`；帧序号 hi/lo 双 u32 拼回避免 BigInt 分配；pending 帧加 4 MiB 上限，条数/字节超限丢最旧并推进序号，后续帧仍能落屏（原实现清空队列会永久卡在缺口）。
+  **Split-pane rendering performance & robustness.** Frame routing is an O(1) sessionId index; painting batches via rAF and merges adjacent data frames into a single `terminal.write`; sequence numbers reassemble from two u32 halves without BigInt allocations; the pending queue gains a 4 MiB cap that drops the oldest and advances the sequence on overflow so later frames still land (the old clear-on-overflow stuck the pane at the gap forever).
+
+### 修复（beta.3）
+
+- **本地 PowerShell/cmd 会话进入 WSL/bash 后历史回填追加（#378）**：整行替换（历史面板回填/建议填充）的清行字节按会话启动的 shell 程序兜底选中 PSReadLine 分支（Ctrl+Home/End），而 readline 不绑定该序列——回填文本追加拼接成一行（表现为 `exitwslwsll` 式粘连）。提示符采样新增 POSIX 形态（bash 默认 `\u@\h:\w`、`[user@host dir]`、`➜`/`❯`、python `>>>`），命中即改走 readline 的 Ctrl+U 清行；未命中保持原行为，深度定制提示符的覆盖后续跟进。
+  **History fill-back appended lines inside nested POSIX shells (#378).** Whole-line replacement (history panel fill-back / suggestion fill) picked its erase keys from the session's launching shell program, landing on the PSReadLine branch (Ctrl+Home/End) which readline does not bind — the erase became a no-op and filled text appended to the line (`exitwslwsll`-style concatenation). The prompt sampler now also recognizes POSIX prompt shapes (bash default `\u@\h:\w`, `[user@host dir]`, `➜`/`❯`, python `>>>`) and switches to readline's Ctrl+U erase on a hit; a miss keeps the previous behavior, with deeply customized prompts to be covered later.
+- **分屏断开联动、独立解码器与并发替换泄漏**：修复分屏窗格的断开联动与独立解码器，及并发替换泄漏。
+  **Split-pane disconnect, decoder and concurrent-replacement leak.** Fixed disconnect propagation, per-pane decoders, and a concurrent replacement leak in split panes.
+- **分屏非 UTF-8 输入编码与文件拖放误发**：修复分屏窗格非 UTF-8 输入编码；修复向分屏拖放文件误发主连接；修复快捷键边界问题。
+  **Split-pane non-UTF-8 input encoding & drag-drop misrouting.** Fixed non-UTF-8 input encoding in split panes, file drops onto a pane mistakenly hitting the main connection, and hotkey edge cases.
+- **同会话双挂白屏**：分屏选择器过滤已绑定到其他窗格的会话，防止同一会话挂到两个窗格导致第二窗格白屏。
+  **White pane when one session binds twice.** The pane picker now filters sessions already bound to another pane, preventing the second pane from rendering blank.
+
 ## [0.7.26-beta.2] — 2026-12-29
 
 预发版：SSH 终端字符编码支持（UTF-8 / GBK / GB18030，#374）。
