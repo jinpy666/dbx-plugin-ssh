@@ -84,6 +84,8 @@ export interface SplitPaneRuntime {
   /** pending 内所有帧 data 的字节和（帧路由双上限裁剪用）。 */
   pendingBytes: number;
   replayInFlight: boolean;
+  /** #374：窗格独立流式输出解码器（跨连接编码不同 / 多会话交错输出不共享 carry）。 */
+  decodeOutput?: (data: Uint8Array) => Uint8Array;
 }
 
 export interface UseSplitPanesDeps {
@@ -104,8 +106,8 @@ export interface UseSplitPanesDeps {
   noWrapPrefs: () => { enabled: boolean; columns: number };
   /** #327 回推宿主连接凭据（未连接的目标连接开会话前使用）；缺省则不重试。 */
   reopenConnection?: (connectionId: string) => Promise<boolean>;
-  /** #374：非 UTF-8 会话的渲染边界解码（utf-8 原引用透传，字节进字节出）。 */
-  decodeOutput?: (data: Uint8Array) => Uint8Array;
+  /** #374：按连接创建窗格独立解码器（避免多窗格共享同一个流式 decoder carry）。 */
+  createOutputDecoder?: (connectionId: string) => (data: Uint8Array) => Uint8Array;
   /** host.listConnections（宿主只读连接表）：选择器展示已保存的 SSH 连接（含未打开）。 */
   listHostConnections?: () => Promise<unknown>;
 }
@@ -183,7 +185,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   // #327 遗留：网格列数 + 窗格顺序记忆（只记排布，不记目标/命令）。
   const groupLayout = useSplitGroupLayout(panes);
   // 帧路由单独成模块（sessionId 索引 + rAF 合批 + 帧合并），内部与 fill / 分屏组共享。
-  const router = useSplitFrameRouter(markPaneClosed, deps.decodeOutput);
+  const router = useSplitFrameRouter(markPaneClosed, deps.createOutputDecoder);
   // 空窗格 / 定向填充逻辑单独成模块（体积守卫），状态与回调经上下文共享。
   const fill = useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed });
   const {
@@ -320,16 +322,20 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
         ...deps.spawnDimensions(),
       }, { timeoutMs: 120_000 });
       const actual = info?.sessionId && typeof info.sessionId === "string" ? info.sessionId : sessionId;
-      const internal = internals.get(paneId);
-      if (internal && actual !== sessionId) {
+      const target = internals.get(paneId);
+      if (!target || target.record.sessionId !== sessionId) {
+        // 打开期间窗格被关闭或被另一次选择替换：回收新建会话，避免后端会话泄漏。
+        if (actual) void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
+        return;
+      }
+      if (actual !== sessionId) {
         // 后端改写了会话 id（requestedSessionId 被占用等）：以返回值为准。
-        internal.record.sessionId = actual;
-        router.bindSession(actual, internal);
+        target.record.sessionId = actual;
+        router.bindSession(actual, target);
         const index = panes.value.findIndex((entry) => entry.id === paneId);
         if (index >= 0) panes.value[index] = { ...panes.value[index], sessionId: actual };
       }
-      const target = internals.get(paneId);
-      if (target) target.record.state = "connected";
+      target.record.state = "connected";
       const index = panes.value.findIndex((entry) => entry.id === paneId);
       if (index >= 0) panes.value[index] = { ...panes.value[index], state: "connected" };
       splitOpen.value = true;
@@ -484,11 +490,24 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickTarget.value = null;
   }
 
-  /** 主会话断开时联动：非镜像副屏共用同一 transport，一并落断开态。 */
-  function notifyMainDisconnected(): void {
+  /** 主会话 transport 断开时的同连接兜底联动（主 shell exit/killed 不算 transport 断开）。 */
+  function notifyMainDisconnected(connectionId?: string): void {
     for (const internal of internals.values()) {
-      if (!internal.record.mirrored && internal.record.state === "connected") {
+      if (
+        !internal.record.mirrored &&
+        internal.record.state === "connected" &&
+        (!connectionId || internal.record.connectionId === connectionId)
+      ) {
         markPaneClosed(internal.record.id, deps.t("splitPaneDisconnected"));
+      }
+    }
+  }
+
+  /** #374：主连接切换编码后重建同连接窗格解码器，避免旧流式 carry 污染后续输出。 */
+  function resetOutputDecoders(connectionId?: string): void {
+    for (const internal of internals.values()) {
+      if (!connectionId || internal.record.connectionId === connectionId) {
+        router.resetOutputDecoder(internal);
       }
     }
   }
@@ -535,6 +554,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     setHeight,
     disposeAll,
     notifyMainDisconnected,
+    resetOutputDecoders,
     markPaneClosed,
     applyPaneNoWrap,
     resyncPaneWidths,

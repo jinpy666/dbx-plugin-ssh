@@ -1869,7 +1869,7 @@ const splitPane = useSplitPanes({
   invoke: <T,>(method: string, params?: unknown, options?: { timeoutMs?: number }) => window.dbxPlugin.invoke<T>(method, params, options),
   noWrapPrefs: () => ({ enabled: terminalBehavior.value.noWrap, columns: terminalBehavior.value.noWrapColumns }),
   reopenConnection: (id) => reopenHostConnection(window.dbxPlugin, id),
-  decodeOutput: (bytes) => terminalCodec.decodeBytes(bytes),
+  createOutputDecoder: (id) => createSplitOutputDecoder(id),
   listHostConnections: () => window.dbxPlugin.request("host.listConnections"),
 });
 const {
@@ -2014,6 +2014,11 @@ const storedConnectionProtocol = ref("");
 // 渲染内容——Xshell 同款惯例）。切换同时重建 AI 采集解码器的标签。
 const terminalEncoding = ref<TerminalEncoding>("utf-8");
 const terminalCodec = new TerminalStreamDecoder("utf-8");
+/** #374：每个分屏窗格独立解码器；非当前主连接按 utf-8 兜底，避免共享流式 carry。 */
+function createSplitOutputDecoder(id: string): (data: Uint8Array) => Uint8Array {
+  const codec = new TerminalStreamDecoder(id === connectionId.value ? terminalEncoding.value : "utf-8");
+  return (bytes) => codec.decodeBytes(bytes);
+}
 function makeAiOutputDecoder(encoding: TerminalEncoding): TextDecoder {
   return new TextDecoder(encoding === "utf-8" ? "utf-8" : "gb18030", { fatal: false });
 }
@@ -2021,6 +2026,7 @@ function applyTerminalEncoding(encoding: TerminalEncoding): void {
   terminalEncoding.value = encoding;
   terminalCodec.reset(encoding);
   aiOutputDecoder = makeAiOutputDecoder(encoding);
+  splitPane.resetOutputDecoders(connectionId.value);
 }
 watch(() => connection.value.terminalEncoding, (value) => {
   // 连接切换/重推一律复位为表单值（含 utf-8）：上一连接的临时切换不外溢。
@@ -4618,8 +4624,8 @@ function drainTerminalFrames() {
         if (state === "ssh-transport-disconnected" && session.value?.sessionId) {
           terminalTransportWatch.reportUnavailable(session.value.sessionId);
         }
-        // 主会话随 transport 断开：非镜像副屏共用同一 transport，一并落断开态。
-        splitPane.notifyMainDisconnected();
+        // 仅 transport 断开时兜底联动同连接非镜像副屏（主 shell exit/killed 只影响主终端）。
+        if (state === "ssh-transport-disconnected") splitPane.notifyMainDisconnected(connectionId.value);
       }
     } else {
       consumeFrameViaZmodem(segment.data);

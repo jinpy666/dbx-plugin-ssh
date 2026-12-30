@@ -549,6 +549,67 @@ describe("useSplitPanes.addPanes (#304 quick multi-pane)", () => {
       expect(written).toEqual(["firstsecond"]);
     });
 
+    it("pickNewPane 达上限时提示并不开选择器、不替换最后一格", async () => {
+      const { deps, invoke, notify } = makeDeps();
+      const pane = useSplitPanes(deps);
+      pane.addEmptyPanes(SPLIT_GROUP_MAX - 1);
+      const before = pane.panes.value.map((entry) => entry.id);
+      invoke.mockClear();
+      notify.mockClear();
+      await pane.pickNewPane();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0][0]).toContain("splitPaneMaxPanes");
+      expect(invoke).not.toHaveBeenCalled();
+      expect(pane.pickOpen.value).toBe(false);
+      expect(pane.panes.value.map((entry) => entry.id)).toEqual(before);
+    });
+
+    it("addPane 打开期间关闭窗格：后端返回实际会话 id 后补发 close", async () => {
+      let resolveOpen: ((value: { sessionId: string }) => void) | undefined;
+      const invoke = vi.fn((method: string, _params?: unknown) => {
+        if (method === "ssh/session/open") {
+          return new Promise<{ sessionId: string }>((resolve) => {
+            resolveOpen = resolve;
+          });
+        }
+        return Promise.resolve({});
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      const opening = pane.addPane();
+      const paneId = pane.panes.value[0].id;
+      pane.closePane(paneId);
+      resolveOpen!({ sessionId: "actual-add" });
+      await opening;
+      const closeIds = invoke.mock.calls
+        .filter((call) => call[0] === "ssh/session/close")
+        .map((call) => (call[1] as { sessionId: string }).sessionId);
+      expect(closeIds).toContain("actual-add");
+    });
+
+    it("openConnectionPanes 打开期间关闭窗格：返回后补关实际会话 id", async () => {
+      let resolveOpen: ((value: { sessionId: string }) => void) | undefined;
+      const invoke = vi.fn((method: string, _params?: unknown) => {
+        if (method === "ssh/session/open") {
+          return new Promise<{ sessionId: string }>((resolve) => {
+            resolveOpen = resolve;
+          });
+        }
+        return Promise.resolve({});
+      });
+      const { deps } = makeDeps({ invoke });
+      const pane = useSplitPanes(deps);
+      const opening = pane.openConnectionPanes([{ id: "c1", name: "host-1" }]);
+      const paneId = pane.panes.value[0].id;
+      pane.closePane(paneId);
+      resolveOpen!({ sessionId: "actual-group" });
+      await opening;
+      const closeIds = invoke.mock.calls
+        .filter((call) => call[0] === "ssh/session/close")
+        .map((call) => (call[1] as { sessionId: string }).sessionId);
+      expect(closeIds).toContain("actual-group");
+    });
+
     it("setDirection 直接定轴、重复设置不翻转；toggleDirection 仍按轴翻转", () => {
       const { deps } = makeDeps();
       const pane = useSplitPanes(deps);

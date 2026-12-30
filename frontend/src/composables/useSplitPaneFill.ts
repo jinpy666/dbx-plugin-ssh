@@ -86,6 +86,13 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
   const savedLiveByConnection = new Map<string, string>();
   /** 选择器请求序号：并发打开时只有最新一次请求的回包允许落到 pickRows / pickSaved。 */
   let pickRequestSeq = 0;
+  /** 同窗格并发替换的请求代次 + 首次替换前仍待清理的旧会话（最新请求成功后才关）。 */
+  const pendingOpens = new WeakMap<SplitPaneInternal, { token: number; oldSessionId: string }>();
+  let openTokenSeq = 0;
+  const closeSessionQuietly = (sessionId: string): void => {
+    if (!sessionId) return;
+    void deps.invoke("ssh/session/close", { sessionId }).catch(() => undefined);
+  };
 
   /** 当前主会话是否可复用已认证 transport 复制出新会话（SSH 且主连接在线）。 */
   const canCloneSession = computed(
@@ -139,7 +146,11 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
 
   /** 工具条「挂载其他会话」：先补一格空窗格当落点，再开选择器（挑会话 = 新建窗格）。 */
   async function pickNewPane(): Promise<void> {
-    if (emptyPaneQuota() > 0) addEmptyPanes(1);
+    if (emptyPaneQuota() <= 0) {
+      deps.notify(deps.t("splitPaneMaxPanes", { max: SPLIT_GROUP_MAX - 1 }));
+      return;
+    }
+    addEmptyPanes(1);
     const last = panes.value[panes.value.length - 1];
     await openPicker(last?.id ?? null);
   }
@@ -238,9 +249,12 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     let oldSessionId = "";
     if (existing) {
       const previous = existing.record;
-      // 复用既有窗格：旧会话属于本工作台的等新会话开成功后再关（若选中的来源
-      // 正好就是旧会话本身，先关会把复用源 transport 关掉导致新开失败）。
-      if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
+      const pending = pendingOpens.get(existing);
+      // 并发替换沿用首次替换前仍存活的旧会话，防止中间请求把 requestedSessionId
+      // 误当旧会话关闭后导致真正的旧会话泄漏。
+      if (pending) {
+        oldSessionId = pending.oldSessionId;
+      } else if (!previous.mirrored && previous.sessionId && previous.state !== "closed") {
         oldSessionId = previous.sessionId;
       }
       internal = existing;
@@ -258,6 +272,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
       internal.record.mirrored = false;
       internal.record.state = "connecting";
       internal.record.error = "";
+      router.resetOutputDecoder(internal);
       router.bindSession(requestedSessionId, internal);
       syncRecord(internal.record);
     } else {
@@ -279,6 +294,8 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
       created = record;
     }
     const paneId = internal.record.id;
+    const openToken = (openTokenSeq += 1);
+    pendingOpens.set(internal, { token: openToken, oldSessionId });
     pickOpen.value = false;
     pickTarget.value = null;
     splitOpen.value = true;
@@ -287,7 +304,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     const closeOldSession = () => {
       if (oldClosed || !oldSessionId) return;
       oldClosed = true;
-      void deps.invoke("ssh/session/close", { sessionId: oldSessionId }).catch(() => undefined);
+      closeSessionQuietly(oldSessionId);
     };
     const openOnce = (reuseSource?: string) =>
       deps.invoke<{ sessionId?: string }>("ssh/session/open", {
@@ -330,9 +347,16 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
         }
       }
       const actual = info?.sessionId && typeof info.sessionId === "string" ? info.sessionId : requestedSessionId;
+      const latest = pendingOpens.get(internal)?.token === openToken;
+      if (!latest) {
+        // 同窗格已被更新的替换请求接管：只回收自己刚开的后端会话，旧会话与窗格态归最新请求。
+        closeSessionQuietly(actual);
+        return;
+      }
+      pendingOpens.delete(internal);
       if (internals.get(paneId) !== internal) {
-        // 打开期间窗格已被关闭：回收刚建的后端会话，避免泄漏。
-        void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
+        // 打开期间窗格已被关闭：回收新旧两个后端会话，避免泄漏。
+        closeSessionQuietly(actual);
         closeOldSession();
         return;
       }
@@ -347,6 +371,8 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
         syncRecord(internal.record);
       }
     } catch (cause) {
+      if (pendingOpens.get(internal)?.token !== openToken) return;
+      pendingOpens.delete(internal);
       closeOldSession();
       if (internals.get(paneId) !== internal) return;
       markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
