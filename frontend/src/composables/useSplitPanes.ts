@@ -25,8 +25,8 @@ import { useSplitGroupLayout } from "./useSplitGroupLayout";
 import { useSplitPaneFill } from "./useSplitPaneFill";
 import { createPaneRuntime, useSplitFrameRouter } from "./useSplitFrameRouter";
 import { openSplitGroupPanes, type SplitConnectionTarget } from "./useSplitGroup";
-import { normalizeTerminalInputBytes } from "../lib/terminalInput";
 import { applyNoWrapWidth, registerAltScreenWatch } from "../lib/terminalNoWrap";
+import { useSplitPaneExtras } from "./useSplitPaneExtras";
 
 export const SPLIT_PANE_MAX = 3;
 // #327 分屏组上限（含主窗格，即最多 SPLIT_GROUP_MAX-1 个副屏）：常量在 lib/splitGroup，开窗逻辑在 useSplitGroup。
@@ -35,6 +35,8 @@ export type { SplitConnectionTarget, SplitGroupOpenResult } from "./useSplitGrou
 export interface SplitPaneRecord {
   id: string;
   sessionId: string;
+  /** xterm 实例绑定键：重连换 sessionId 时保持不变以保留历史输出。 */
+  terminalKey?: string;
   connectionId: string;
   /** 会话归属的工作台 id（镜像会话=原工作台；本工作台开的=本工作台）。 */
   ownerWorkbenchId: string;
@@ -43,8 +45,11 @@ export interface SplitPaneRecord {
   /** true = 挂载的其他工作台/其他连接的存活会话，关闭副屏不关会话。 */
   mirrored: boolean;
   /** empty = 仅占位、尚未绑定会话（用户点标题选会话后填上）。 */
-  state: "empty" | "connecting" | "connected" | "closed";
+  state: "empty" | "connecting" | "connected" | "closed" | "reconnecting";
   error: string;
+  /** 断线自动重连的当前尝试序号与下一次执行时刻（UI 倒计时用）。 */
+  reconnectAttempt?: number;
+  reconnectNextAt?: number;
 }
 
 export interface SplitPaneFrame {
@@ -98,9 +103,10 @@ export interface UseSplitPanesDeps {
   connected: () => boolean;
   isSshMode: () => boolean;
   /** App 侧合成外观（字体/主题/行为项与主终端一致）创建副屏 xterm。 */
-  createPaneTerminal: () => { terminal: Terminal; fit: FitAddon };
+  createPaneTerminal: (paneId: string) => { terminal: Terminal; fit: FitAddon };
   spawnDimensions: () => { cols: number; rows: number };
   enqueueInput: (sessionId: string, data: Uint8Array) => void;
+  encodePaneText?: (connectionId: string | undefined, text: string) => Uint8Array | Promise<Uint8Array>;
   invoke: <T = unknown>(method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<T>;
   /** #306 无折行偏好（权威态在 App 的 terminalBehavior）。 */
   noWrapPrefs: () => { enabled: boolean; columns: number };
@@ -110,6 +116,14 @@ export interface UseSplitPanesDeps {
   createOutputDecoder?: (connectionId: string) => (data: Uint8Array) => Uint8Array;
   /** host.listConnections（宿主只读连接表）：选择器展示已保存的 SSH 连接（含未打开）。 */
   listHostConnections?: () => Promise<unknown>;
+  /** 共享主终端的危险粘贴确认弹窗（Promise 拒绝时丢弃输入）。 */
+  confirmRiskyPaste?: (text: string) => Promise<boolean>;
+  warnOnMultilinePaste?: () => boolean;
+  /** 分屏粘贴前复用主终端设置做文本变换并读取括号粘贴总闸；缺省按原文/终端协商。 */
+  preparePasteText?: (text: string) => { payload: string; bracketedPaste: boolean };
+  /** 广播输入开启时，把输入同步给主终端 / 接收主终端的输入。 */
+  sendInputToMain?: (data: Uint8Array) => void;
+  focusMainTerminal?: () => void; mainBracketedPasteMode?: () => boolean;
 }
 
 export interface SplitPaneInternal {
@@ -122,6 +136,7 @@ const SPLIT_WIDTH_DEFAULT = 360;
 const SPLIT_HEIGHT_KEY = "ssh-split-pane-height";
 const SPLIT_HEIGHT_DEFAULT = 320;
 const SPLIT_DIRECTION_KEY = "ssh-split-pane-dir";
+const SPLIT_GROUP_WIDTH_KEY = "ssh-split-group-width";
 
 /**
  * 副屏列宽的首读必须自带兜底：工作台 iframe 是 `sandbox="allow-scripts"`
@@ -177,7 +192,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   const splitHeight = ref<number>(readStoredSplitHeight());
   // #327 分屏组（>SPLIT_PANE_MAX 个副屏）切网格布局；宽度单独记（不落盘、不污染 3 窗格偏好）。
   const splitGrid = computed(() => panes.value.length > SPLIT_PANE_MAX);
-  const groupWidth = ref<number | null>(null);
+  const groupWidth = ref<number | null>((() => { try { const n = Number(window.localStorage?.getItem(SPLIT_GROUP_WIDTH_KEY)); return Number.isFinite(n) && n > 0 ? n : null; } catch { return null; } })());
   const effectiveWidth = computed(() =>
     splitGrid.value ? (groupWidth.value ?? defaultGroupWidth()) : splitWidth.value,
   );
@@ -185,9 +200,16 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   // #327 遗留：网格列数 + 窗格顺序记忆（只记排布，不记目标/命令）。
   const groupLayout = useSplitGroupLayout(panes);
   // 帧路由单独成模块（sessionId 索引 + rAF 合批 + 帧合并），内部与 fill / 分屏组共享。
-  const router = useSplitFrameRouter(markPaneClosed, deps.createOutputDecoder);
+  // extras 先占位：router 的控制帧回调需要调用 extras.markPaneClosed（完成后再接线）。
+  let extras!: ReturnType<typeof useSplitPaneExtras>;
+  const router = useSplitFrameRouter(
+    (paneId, message, state) => extras.markPaneClosed(paneId, message, state),
+    deps.createOutputDecoder,
+  );
+  extras = useSplitPaneExtras({ deps, panes, internals, router });
+  const closedCallback = (paneId: string, message: string) => extras.markPaneClosed(paneId, message);
   // 空窗格 / 定向填充逻辑单独成模块（体积守卫），状态与回调经上下文共享。
-  const fill = useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed });
+  const fill = useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed: closedCallback, cancelReconnect: extras.cancelPaneReconnect });
   const {
     pickOpen,
     pickLoading,
@@ -202,19 +224,23 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     attachPane,
     attachSavedConnection,
     cloneSessionInto,
+    duplicatePane,
+    openPaneSession,
   } = fill;
+  const { broadcastInput, setBroadcastInput, toggleBroadcastInput, broadcastInputFromMain, isBroadcastMuted,
+    togglePaneBroadcastMute, maximizedPaneId, toggleMaximizePane, activePaneId, setActivePane, focusPane,
+    handlePaneInput, handlePanePaste, sendCommandText, markPaneClosed, reconnectPaneNow, renamePane,
+    cleanupPane: cleanupPaneExtras, reset: resetPaneExtras,
+  } = extras;
 
   function runtimeFor(paneId: string): SplitPaneRuntime | undefined {
     return internals.get(paneId)?.runtime;
   }
 
-  function recordForSession(sessionId: string): SplitPaneRecord | undefined {
-    return panes.value.find((pane) => pane.sessionId === sessionId);
-  }
-
   function setWidth(width: number): void {
     if (splitGrid.value) {
       groupWidth.value = Math.min(Math.max(Math.round(width), 320), 4000);
+      try { window.localStorage?.setItem(SPLIT_GROUP_WIDTH_KEY, String(groupWidth.value)); } catch { /* 持久化失败不影响功能 */ }
       return;
     }
     const clamped = Math.min(Math.max(Math.round(width), 220), 1200);
@@ -262,8 +288,9 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
       if (!panes.value.length) void addPane();
       return;
     }
-    // 关闭分屏栏：只收起视图，副屏会话保留（backend 会话仍活），再次展开即可回附。
-    splitOpen.value = false;
+    // 关闭分屏栏：只收起视图，副屏会话保留（backend 会话仍活），再次展开即可回附；同时退出最大化/关选择器/回焦主终端。
+    // 广播输入必须同步关闭，否则隐藏窗格仍会收到主终端键入。
+    splitOpen.value = false; setBroadcastInput(false); closePicker(); focusPane(null);
   }
 
   function togglePane(): void {
@@ -298,6 +325,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     const record: SplitPaneRecord = {
       id: paneId,
       sessionId,
+      terminalKey: sessionId,
       connectionId,
       ownerWorkbenchId: workbenchId,
       title: deps.t("splitPanePaneTitle", { n: panes.value.length + 2 }),
@@ -328,18 +356,25 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
         if (actual) void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
         return;
       }
+      if (target.record.state !== "connecting") { // 控制帧已置 closed，迟到成功回包不得复活
+        void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
+        return;
+      }
       if (actual !== sessionId) {
         // 后端改写了会话 id（requestedSessionId 被占用等）：以返回值为准。
         target.record.sessionId = actual;
+        target.record.terminalKey = actual;
         router.bindSession(actual, target);
         const index = panes.value.findIndex((entry) => entry.id === paneId);
-        if (index >= 0) panes.value[index] = { ...panes.value[index], sessionId: actual };
+        if (index >= 0) panes.value[index] = { ...panes.value[index], sessionId: actual, terminalKey: actual };
       }
       target.record.state = "connected";
       const index = panes.value.findIndex((entry) => entry.id === paneId);
       if (index >= 0) panes.value[index] = { ...panes.value[index], state: "connected" };
       splitOpen.value = true;
     } catch (cause) {
+      const target = internals.get(paneId);
+      if (!target || target.record.sessionId !== sessionId || target.record.state !== "connecting") return;
       markPaneClosed(paneId, cause instanceof Error ? cause.message : String(cause));
       deps.showError(cause, "terminal");
     }
@@ -366,27 +401,15 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     return openSplitGroupPanes({ deps, panes, splitOpen, internals, router, markPaneClosed }, groupLayout.orderTargets(targets));
   }
 
-  function markPaneClosed(paneId: string, message: string): void {
-    const internal = internals.get(paneId);
-    if (!internal) return;
-    internal.record.state = "closed";
-    internal.record.error = message || deps.t("splitPaneDisconnected");
-    const index = panes.value.findIndex((entry) => entry.id === paneId);
-    if (index >= 0) panes.value[index] = { ...panes.value[index], state: "closed", error: internal.record.error };
-  }
-
-  /** 组件挂载时创建副屏 xterm（外观由 App 侧工厂与主终端同源合成）。 */
   function mountPane(paneId: string, host: HTMLElement): void {
     const internal = internals.get(paneId);
     if (!internal || internal.runtime.terminal) return;
-    const { terminal, fit } = deps.createPaneTerminal();
+    const { terminal, fit } = deps.createPaneTerminal(paneId);
     // 分屏组（>3 窗格）按总预算均摊 scrollback：19 副屏灌满默认 25000 行曾 +~510MB RSS。
     terminal.options.scrollback = splitPaneScrollback(terminal.options.scrollback ?? 0, panes.value.length);
     internal.runtime.terminal = terminal;
     internal.runtime.fit = fit;
-    terminal.onData((data) => {
-      deps.enqueueInput(internal.record.sessionId, normalizeTerminalInputBytes(new TextEncoder().encode(data)));
-    });
+    terminal.onData((data) => extras.handlePaneDataText(paneId, data));
     terminal.open(host);
     try {
       fit.fit();
@@ -414,12 +437,6 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     }
     internal.runtime.terminal = undefined;
     internal.runtime.fit = undefined;
-  }
-
-  function handlePaneInput(paneId: string, data: Uint8Array): void {
-    const internal = internals.get(paneId);
-    if (!internal || internal.record.state !== "connected") return;
-    deps.enqueueInput(internal.record.sessionId, normalizeTerminalInputBytes(data));
   }
 
   function resizePane(paneId: string, cols: number, rows: number): void {
@@ -463,6 +480,8 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
   function closePane(paneId: string): void {
     const internal = internals.get(paneId);
     if (!internal) return;
+    cleanupPaneExtras(paneId);
+    if (pickOpen.value && pickTarget.value === paneId) closePicker();
     router.unbindSession(internal);
     internals.delete(paneId);
     panes.value = panes.value.filter((entry) => entry.id !== paneId);
@@ -472,10 +491,11 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     if (!internal.record.mirrored && internal.record.sessionId && internal.record.state !== "closed") {
       void deps.invoke("ssh/session/close", { sessionId: internal.record.sessionId }).catch(() => undefined);
     }
-    if (!panes.value.length) splitOpen.value = false;
+    if (!panes.value.length) { splitOpen.value = false; setBroadcastInput(false); closePicker(); }
   }
 
   function disposeAll(): void {
+    resetPaneExtras();
     for (const [paneId, internal] of [...internals.entries()]) {
       internals.delete(paneId);
       internal.runtime.terminal?.dispose();
@@ -490,15 +510,13 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     pickTarget.value = null;
   }
 
-  /** 主会话 transport 断开时的同连接兜底联动（主 shell exit/killed 不算 transport 断开）。 */
+  /** 主会话 transport 断开时的同连接兜底联动：同连接窗格自动进入重连梯子。 */
   function notifyMainDisconnected(connectionId?: string): void {
-    for (const internal of internals.values()) {
-      if (
-        !internal.record.mirrored &&
-        internal.record.state === "connected" &&
-        (!connectionId || internal.record.connectionId === connectionId)
-      ) {
-        markPaneClosed(internal.record.id, deps.t("splitPaneDisconnected"));
+    const target = connectionId || deps.connectionId();
+    if (!target) return;
+    for (const { record } of internals.values()) {
+      if (!record.mirrored && record.state === "connected" && record.connectionId === target) {
+        extras.markPaneClosed(record.id, deps.t("splitPaneDisconnected"), "ssh-transport-disconnected");
       }
     }
   }
@@ -523,6 +541,7 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     groupColumns: groupLayout.columns,
     setGroupColumns: groupLayout.setColumns,
     movePane: groupLayout.movePane,
+    swapPanes: groupLayout.swapPanes,
     pickOpen,
     pickLoading,
     pickRows,
@@ -542,10 +561,13 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     attachPane,
     attachSavedConnection,
     cloneSessionInto,
+    duplicatePane,
+    openPaneSession,
     canCloneSession,
     closePane,
     acceptFrame: router.acceptFrame,
     handlePaneInput,
+    handlePanePaste,
     resizePane,
     runtimeFor,
     mountPane,
@@ -558,6 +580,20 @@ export function useSplitPanes(deps: UseSplitPanesDeps) {
     markPaneClosed,
     applyPaneNoWrap,
     resyncPaneWidths,
+    // 插件侧增强（extras 已在上方解构并接线）
+    broadcastInput,
+    setBroadcastInput,
+    toggleBroadcastInput,
+    broadcastInputFromMain,
+    isBroadcastMuted,
+    togglePaneBroadcastMute,
+    sendCommandText,
+    maximizedPaneId,
+    toggleMaximizePane,
+    activePaneId,
+    setActivePane,
+    focusPane,
+    reconnectPaneNow, renamePane,
   };
 }
 

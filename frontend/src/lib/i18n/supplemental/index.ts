@@ -61,6 +61,7 @@ import { dockerContainerCommitMessages } from "./docker-container-commit";
 import { dockerFilesDownloadMessages } from "./docker-files-download";
 import { dockerResourceDetailsMessages } from "./docker-resource-details";
 import { editorFindMessages } from "./editor-find";
+import { splitExtrasMessages } from "./split-extras";
 
 /** 增量文案表（按合并顺序排列；i18n.ts 的 supplemental 声明在其后填充基础键）。 */
 export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, string>>> = [
@@ -124,6 +125,7 @@ export const SUPPLEMENTAL_TABLES: ReadonlyArray<Record<string, Record<string, st
   dockerContainerCommitMessages,
   dockerResourceDetailsMessages,
   editorFindMessages,
+  splitExtrasMessages,
 ];
 
 /** 按表清单顺序把各 locale 的增量键合并进目标表（原地修改并返回）。 */

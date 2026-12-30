@@ -184,6 +184,8 @@ export const PLUGIN_STORE_KEYS: readonly string[] = [
   // 只驱动卡片色点/对比表/issues 过滤，不影响采集频率。宿主 storage 不可用时
   // 会话内使用默认 90/90/90。
   "ssh-monitor-thresholds",
+  // 分屏布局模板（splitExtras.ts）：单键 JSON 数组，只在用户主动应用时恢复。
+  "ssh-split-layout-templates",
 ];
 
 export const pluginStore = createPluginKvStore([...PLUGIN_STORE_KEYS]);
