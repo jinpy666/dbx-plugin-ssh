@@ -50,6 +50,14 @@ export type WindowsShellEraseKind = "powershell" | "cmd" | null;
  * - cmd: the cooked console line editor only honors backspace, so erase the
  *   tracked model length.
  * - null (POSIX/unknown): Ctrl+U, unchanged behavior.
+ *
+ * Do NOT compose these into one "universal" sequence: readline/ZLE may
+ * partially match `\x1b[1;5H` (prefix of bound `\x1b[1~`) and flush the rest
+ * as literal input — measured `;5H;5F` inserted into the line on bash 3.2 and
+ * zsh 5.9 (the suffix then executed as a command). Nested editors (#378) are
+ * therefore handled at the detection layer: the prompt sampler classifies
+ * POSIX prompts so the Ctrl+U branch is picked instead of the Windows
+ * program-name fallback.
  */
 export function terminalLineEraseSequence(shellKind: WindowsShellEraseKind, modelLineLength: number): string {
   if (shellKind === "powershell") return "\u001b[1;5H\u001b[1;5F";
