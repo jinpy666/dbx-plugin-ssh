@@ -43,6 +43,8 @@ function readFrameSequence(payload: Uint8Array): number {
 export interface SplitFrameRouter {
   bindSession: (sessionId: string, internal: SplitPaneInternal) => void;
   unbindSession: (internal: SplitPaneInternal) => void;
+  /** 替换会话/连接时丢弃该窗格解码器，下一次 bindSession 按新连接重建（流式 carry 不串味）。 */
+  resetOutputDecoder: (internal: SplitPaneInternal) => void;
   acceptFrame: (sessionId: string, payload: Uint8Array) => void;
   /** 同步把 pending 里从 lastSequence+1 起连续可用的帧落到 xterm（mountPane 挂载后调用）。 */
   drain: (runtime: SplitPaneRuntime) => void;
@@ -56,7 +58,7 @@ export function createPaneRuntime(paneId: string): SplitPaneRuntime {
 
 export function useSplitFrameRouter(
   markPaneClosed: (paneId: string, message: string) => void,
-  decodeOutput?: (data: Uint8Array) => Uint8Array,
+  createOutputDecoder?: (connectionId: string) => (data: Uint8Array) => Uint8Array,
 ): SplitFrameRouter {
   const sessionIndex = new Map<string, SplitPaneInternal>();
   const internalSession = new WeakMap<SplitPaneInternal, string>();
@@ -72,6 +74,10 @@ export function useSplitFrameRouter(
       internalSession.delete(internal);
       return;
     }
+    // #374 每个窗格独立解码器：跨连接编码不同/多会话交错输出不能共用同一流式 carry。
+    if (createOutputDecoder && !internal.runtime.decodeOutput) {
+      internal.runtime.decodeOutput = createOutputDecoder(internal.record.connectionId);
+    }
     sessionIndex.set(sessionId, internal);
     internalSession.set(internal, sessionId);
   }
@@ -80,6 +86,13 @@ export function useSplitFrameRouter(
     const previous = internalSession.get(internal);
     if (previous && sessionIndex.get(previous) === internal) sessionIndex.delete(previous);
     internalSession.delete(internal);
+    internal.runtime.decodeOutput = undefined;
+  }
+
+  function resetOutputDecoder(internal: SplitPaneInternal): void {
+    internal.runtime.decodeOutput = createOutputDecoder
+      ? createOutputDecoder(internal.record.connectionId)
+      : undefined;
   }
 
   function trimPending(runtime: SplitPaneRuntime): void {
@@ -119,8 +132,8 @@ export function useSplitFrameRouter(
       if (!dataRun.length) return;
       for (const segment of mergeTerminalFrames(dataRun, MERGED_FLUSH_BYTES)) {
         try {
-          // #374：非 UTF-8 会话在渲染边界解码（utf-8 原引用透传，写入链零改动）。
-          runtime.terminal?.write(decodeOutput ? decodeOutput(segment.data) : segment.data);
+          // #374：非 UTF-8 会话在渲染边界按窗格独立解码（utf-8 原引用透传，写入链零改动）。
+          runtime.terminal?.write(runtime.decodeOutput ? runtime.decodeOutput(segment.data) : segment.data);
         } catch {
           /* 终端已释放：丢帧即可 */
         }
@@ -186,5 +199,5 @@ export function useSplitFrameRouter(
     dirty.clear();
   }
 
-  return { bindSession, unbindSession, acceptFrame, drain, reset };
+  return { bindSession, unbindSession, resetOutputDecoder, acceptFrame, drain, reset };
 }

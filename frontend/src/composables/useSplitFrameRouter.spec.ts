@@ -86,7 +86,10 @@ describe("split frame router", () => {
 
   it("#374 分屏落屏前经 decodeOutput 解码（GBK → UTF-8）", async () => {
     const { deps, written } = makePanes();
-    deps.decodeOutput = (data) => new TerminalStreamDecoder("gbk").decodeBytes(data);
+    deps.createOutputDecoder = () => {
+      const codec = new TerminalStreamDecoder("gbk");
+      return (data) => codec.decodeBytes(data);
+    };
     const pane = useSplitPanes(deps);
     await pane.attachPane({ sessionId: "live-gbk", connectionId: "conn-x", workbenchId: "wb-other" });
     const entry = pane.panes.value[0];
@@ -169,6 +172,137 @@ describe("split frame router", () => {
     expect(written[0].startsWith("2|")).toBe(true);
     expect(written[0].endsWith("4097|")).toBe(true);
     expect(written[0].split("|").length - 1).toBe(4096);
+  });
+
+  it("#374 每个窗格独立解码器：跨连接多会话交错输出不共享流式 carry", async () => {
+    const { deps, written } = makePanes();
+    const factory = vi.fn((id: string) => {
+      const codec = new TerminalStreamDecoder(id === "conn-gbk" ? "gbk" : "utf-8");
+      return (data: Uint8Array) => codec.decodeBytes(data);
+    });
+    deps.createOutputDecoder = factory;
+    const pane = useSplitPanes(deps);
+    await pane.openConnectionPanes([
+      { id: "conn-gbk", name: "gbk" },
+      { id: "conn-utf8", name: "utf8" },
+    ]);
+    const gbkPane = pane.panes.value.find((p) => p.connectionId === "conn-gbk")!;
+    const utfPane = pane.panes.value.find((p) => p.connectionId === "conn-utf8")!;
+    pane.mountPane(gbkPane.id, document.createElement("div"));
+    pane.mountPane(utfPane.id, document.createElement("div"));
+    const rawFrame = (seq: number, bytes: number[]) => {
+      const payload = new Uint8Array(9 + bytes.length);
+      payload[0] = 1;
+      new DataView(payload.buffer).setBigUint64(1, BigInt(seq), false);
+      payload.set(bytes, 9);
+      return payload;
+    };
+    pane.acceptFrame(gbkPane.sessionId, rawFrame(1, [0xc4]));
+    pane.acceptFrame(utfPane.sessionId, frameBytes(1, 1, "X"));
+    await nextFrame();
+    pane.acceptFrame(gbkPane.sessionId, rawFrame(2, [0xe3]));
+    await nextFrame();
+    expect(factory.mock.calls.map((call) => call[0]).sort()).toEqual(["conn-gbk", "conn-utf8"]);
+    expect(written.join("")).toBe("X你");
+  });
+
+  it("notifyMainDisconnected 只联动指定连接的非镜像已连接窗格", async () => {
+    const { deps } = makePanes();
+    const pane = useSplitPanes(deps);
+    await pane.openConnectionPanes([
+      { id: "conn-a", name: "A" },
+      { id: "conn-b", name: "B" },
+    ]);
+    pane.notifyMainDisconnected("conn-a");
+    const byId = new Map(pane.panes.value.map((entry) => [entry.connectionId, entry]));
+    expect(byId.get("conn-a")?.state).toBe("closed");
+    expect(byId.get("conn-b")?.state).toBe("connected");
+  });
+
+  it("同窗格并发替换：过期请求只回收自己刚开的后端会话，旧会话由最新请求关闭", async () => {
+    const gates = new Map<string, (value: { sessionId: string }) => void>();
+    let initialOpened = false;
+    const invoke = vi.fn((method: string, params?: unknown) => {
+      if (method === "ssh/session/open") {
+        const p = params as { reuseAuthenticatedSessionId?: string };
+        if (!initialOpened) {
+          initialOpened = true;
+          return Promise.resolve({});
+        }
+        const source = p.reuseAuthenticatedSessionId ?? "";
+        return new Promise<{ sessionId: string }>((resolve) => gates.set(source, resolve));
+      }
+      if (method === "ssh/sessions/list") {
+        return Promise.resolve({
+          sessions: [
+            { sessionId: "src-a", connectionId: "conn-a", connected: true },
+            { sessionId: "src-b", connectionId: "conn-b", connected: true },
+          ],
+        });
+      }
+      return Promise.resolve({});
+    });
+    const { deps } = makePanes({ invoke });
+    const pane = useSplitPanes(deps);
+    await pane.addPanes(1);
+    const target = pane.panes.value[0];
+    const oldSid = target.sessionId;
+    await pane.openPicker(target.id);
+    const first = pane.attachPane({ sessionId: "src-a", connectionId: "conn-a" });
+    await pane.openPicker(target.id);
+    const second = pane.attachPane({ sessionId: "src-b", connectionId: "conn-b" });
+    gates.get("src-b")!({ sessionId: "actual-b" });
+    await second;
+    expect(pane.panes.value[0].sessionId).toBe("actual-b");
+    expect(pane.panes.value[0].connectionId).toBe("conn-b");
+    gates.get("src-a")!({ sessionId: "actual-a" });
+    await first;
+    const closeIds = invoke.mock.calls
+      .filter((call) => call[0] === "ssh/session/close")
+      .map((call) => (call[1] as { sessionId: string }).sessionId);
+    expect(closeIds.filter((id) => id === oldSid)).toHaveLength(1);
+    expect(closeIds).toContain("actual-a");
+    expect(closeIds).not.toContain("actual-b");
+    expect(pane.panes.value[0].sessionId).toBe("actual-b");
+    expect(pane.panes.value[0].state).toBe("connected");
+  });
+
+  it("替换打开期间关闭窗格：返回后回收新旧两个后端会话", async () => {
+    let resolveOpen: ((value: { sessionId: string }) => void) | undefined;
+    let initialOpened = false;
+    const invoke = vi.fn((method: string, _params?: unknown) => {
+      if (method === "ssh/session/open") {
+        if (!initialOpened) {
+          initialOpened = true;
+          return Promise.resolve({});
+        }
+        return new Promise<{ sessionId: string }>((resolve) => {
+          resolveOpen = resolve;
+        });
+      }
+      if (method === "ssh/sessions/list") {
+        return Promise.resolve({
+          sessions: [{ sessionId: "src-x", connectionId: "conn-x", connected: true }],
+        });
+      }
+      return Promise.resolve({});
+    });
+    const { deps } = makePanes({ invoke });
+    const pane = useSplitPanes(deps);
+    await pane.addPanes(1);
+    const target = pane.panes.value[0];
+    const oldSid = target.sessionId;
+    await pane.openPicker(target.id);
+    const opening = pane.attachPane({ sessionId: "src-x", connectionId: "conn-x" });
+    pane.closePane(target.id);
+    resolveOpen!({ sessionId: "actual-x" });
+    await opening;
+    const closeIds = invoke.mock.calls
+      .filter((call) => call[0] === "ssh/session/close")
+      .map((call) => (call[1] as { sessionId: string }).sessionId);
+    expect(closeIds).toContain(oldSid);
+    expect(closeIds).toContain("actual-x");
+    expect(pane.panes.value).toHaveLength(0);
   });
 
   it("挂载前整段回放 601 帧（后端 2 MiB 环形缓冲实测帧数）全部保留、不触发裁剪", async () => {

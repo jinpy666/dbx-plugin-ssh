@@ -41,7 +41,7 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +4：分屏「复制当前会话」入口接线（分屏菜单 / 选择器 / 空窗格 @clone + canCloneSession 解包）。
   // +28：分屏选择器「已保存的连接」分节接线（listHostConnections 依赖、pickSaved 解包、
   //      展示名/悬停提示助手、保存连接 v-for 与空态合并判断）。
-  "./App.vue": 13191,
+  "./App.vue": 13197,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。

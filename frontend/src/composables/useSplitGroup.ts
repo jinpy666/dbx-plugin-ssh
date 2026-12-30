@@ -113,7 +113,14 @@ export async function openSplitGroupPanes(ctx: SplitGroupContext, targets: Split
       }
       const actual = info?.sessionId && typeof info.sessionId === "string" ? info.sessionId : job.sessionId;
       const internal = internals.get(job.paneId);
-      if (!internal) return; // 打开期间窗格已被用户关闭：后端会话由 closePane 路径负责
+      if (!internal || internal.record.sessionId !== job.sessionId) {
+        // 打开期间窗格已被关闭或替换：closePane 发出的 close 可能早于后端建会话，
+        // 这里补关实际返回的会话，避免后端会话泄漏。
+        if (actual) {
+          void deps.invoke("ssh/session/close", { sessionId: actual }).catch(() => undefined);
+        }
+        return;
+      }
       internal.record.sessionId = actual;
       internal.record.state = "connected";
       if (actual !== job.sessionId) router.bindSession(actual, internal);
