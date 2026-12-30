@@ -4,6 +4,25 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.26-beta.4] — 2026-12-30
+
+预发版：macOS 中文输入法终端加固 · 命令历史/建议按使用频次排序 · 持久化历史敏感过滤收紧 · 传输阶段文案细分 · 编辑器语法着色扩展（跟进 RemoteX fork 0.1.7–0.1.9）。
+
+Beta release: hardened CJK IME handling in the terminal · command history & suggestions ranked by usage · stricter secret filtering for persisted history · per-phase transfer labels · richer editor syntax colors (following the RemoteX fork 0.1.7–0.1.9).
+
+### 新功能与增强
+
+- **终端中文输入法加固（macOS）**：简体拼音等组合中途按 Caps Lock（含 WKWebView 把 Caps Lock 报成 macOS 虚拟键码 57 的形态）不再把未上屏预输入提前发进 PTY、组合结束再提交一遍（`dock` → `dockdock`）——锁定键不再交给 xterm，组合期间任何非 229、非修饰键的 keydown 在捕获层吞掉；keyCode=229 判定前移并收紧提交后抑制窗内的 textarea 清空时机，中英文切换、提交候选词后的重复输入一并治理；**分屏窗格此前完全没装 WebKit 输入兜底，本版补齐**（装载与释放随窗格生命周期）。真实 xterm CompositionHelper 集成测试端到端锁死回归。
+  **Hardened CJK IME handling in the terminal (macOS).** Pressing Caps Lock mid-composition (including WKWebView reporting it as macOS virtual key code 57) no longer leaks the unfinished pinyin pre-edit to the PTY and commits it again on compositionend (`dock` → `dockdock`) — lock keys never reach xterm and any non-229, non-modifier keydown is swallowed at capture phase during composition; the keyCode=229 check moved ahead of the direct-key path with a tighter textarea-clear guard inside the post-commit window, covering duplicate input after IME switches and candidate commits; **split panes, which previously had no WebKit input fallback at all, now install one** with pane-lifecycle-bound cleanup. Real-xterm integration tests lock the regression end to end.
+- **命令历史与建议按使用频次排序**：命令使用次数按连接分桶持久化（仅记可落盘命令），模糊建议给高频命令 log2 封顶加分——跑过千次的 grep 不会永久压过精确前缀命中；↑ 历史面板条目右侧显示 ×N 次数徽标（悬停提示七语），面板模糊检索同样穿频次排序。
+  **Command history & suggestions ranked by usage.** Per-connection usage counts persist (persistable commands only); fuzzy suggestions add a log2-capped bonus for frequently used commands so a thousand-run grep never permanently outranks a precise prefix hit; the ↑ history panel shows an ×N count badge per entry (tooltip localized in seven languages) and its fuzzy search honors the same ranking.
+- **持久化历史敏感过滤收紧**：除既有的 `password:`/`token=` 冒号形态外，旗标形态（`--token=xxx`、行尾裸词）、`bearer`/`authorization:`、`aws_secret`、`tskey-` 前缀、PEM 私钥头、URL 内嵌凭据（`://user:pass@host`）与 `sshpass` 命令不再写入持久层（内存历史保留，读档时按新规则重滤旧条目）。
+  **Stricter secret filtering for persisted history.** Beyond the existing `password:`/`token=` colon shapes, flag forms (`--token=xxx`, bare trailing words), `bearer`/`authorization:`, `aws_secret`, `tskey-` prefixes, PEM private-key headers, embedded URL credentials (`://user:pass@host`) and `sshpass` commands no longer reach the persistent store (in-memory history is kept; stored entries are re-filtered on load).
+- **传输阶段文案细分**：上传「传了两遍」观感治理的收尾——进度条/字节口径此前已只跟真实网络字节，本版把本机不定态的状态文案按阶段细分：缓冲中 / 压缩中 / 解压中 / 准备中（七语），切换计数器的瞬间不再统一显示「缓冲中」。
+  **Per-phase transfer labels.** Finishing the "transferred twice" fix: the progress bar/byte counters already follow real network bytes only; the status text for local indeterminate phases now distinguishes Buffering / Compressing / Extracting / Preparing (seven languages) instead of showing a single "Buffering" label.
+- **编辑器语法着色扩展**：新增 meta（markdown 标点/预处理行/diff 头）、inserted/deleted（diff 行）配色，宏与内建（Rust `println!`、Python `print`、shell 内建）走函数色，shell 变量/properties 键等定义名显式给色——暗色主题下不再出现「几乎看不见、像被注释掉」的行。
+  **Richer editor syntax colors.** New meta (markdown punctuation/preprocessor lines/diff headers) and inserted/deleted (diff lines) palettes; macros and builtins (Rust `println!`, Python `print`, shell builtins) take the function color and definition names (shell variables, properties keys) get explicit colors — no more near-invisible "looks commented out" lines on dark themes.
+
 ## [0.7.26-beta.3] — 2026-12-30
 
 预发版：SFTP sudo 会话级持久特权 shell（每会话认证一次）· 分屏补全与交互增强 · 本地 PowerShell→WSL 历史回填追加修复（#378）。
