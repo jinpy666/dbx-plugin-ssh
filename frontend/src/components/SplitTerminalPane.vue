@@ -317,15 +317,17 @@ function onHostWheel(event: WheelEvent): void {
         @click.stop="split.closePane(pane.id)"
       ><X :size="14" /></button>
     </header>
-    <div
-      v-if="pane.state !== 'empty'"
-      ref="host"
-      class="split-pane-host"
-      :class="{ 'terminal-h-scroll': noWrap }"
-      @contextmenu.prevent.stop="emit('host-contextmenu', $event)"
-      @mousedown.middle="emit('host-middleclick', $event)"
-      @wheel="onHostWheel"
-    />
+    <div v-if="pane.state !== 'empty'" class="split-pane-body">
+      <div
+        ref="host"
+        class="split-pane-host"
+        :class="{ 'terminal-h-scroll': noWrap }"
+        @contextmenu.prevent.stop="emit('host-contextmenu', $event)"
+        @mousedown.middle="emit('host-middleclick', $event)"
+        @wheel="onHostWheel"
+      />
+      <div class="split-pane-overlay"><slot name="overlay" /></div>
+    </div>
     <div v-else class="split-pane-empty">
       <button
         v-if="canClone"

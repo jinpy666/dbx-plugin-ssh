@@ -45,7 +45,8 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +2：分屏二轮审查（布局选择器补齐差额格、窗格数变化同步 scrollback、Esc 关闭会话选择器）。
   // +11：分屏三轮审查（右键分屏方向退出田字、广播粘贴逐端括号粘贴、最大化焦点还原/选择器可见）。
   // +41：分屏五轮审查（窗格输入编码接线、文件拖放拦截与提示接线）。
-  "./App.vue": 13474,
+  // +187：分屏窗格命令建议/补全接线（活动窗格行缓冲、浮层 slot 与动态目标切换）。
+  "./App.vue": 13661,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -62,7 +63,7 @@ const LINE_ALLOWLIST: Record<string, number> = {
   "./mockDbxHost.ts": 2455,
   // +3：issue #371 export-quick-commands 事件透传（emit 类型 + 转发）。
   "./components/SettingsDialog.vue": 1883,
-  "./composables/useCommandSuggestions.ts": 652,
+  "./composables/useCommandSuggestions.ts": 657,
 };
 
 /**
