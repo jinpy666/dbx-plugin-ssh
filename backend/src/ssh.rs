@@ -114,6 +114,8 @@ mod sftp_ops;
 mod sftp_session;
 mod ssh_client;
 mod state;
+mod sudo_lane;
+mod sudo_shell_lane;
 mod sudo_support;
 mod terminal;
 mod terminal_batch;

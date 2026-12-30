@@ -14,7 +14,7 @@ use dbx_plugin_sdk::PluginEmitter;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::exec::{ExecWatch, SUDO_PTY_PROMPT};
+use crate::exec::{ExecWatch, SUDO_PASSWORD_PROMPT};
 use crate::model::normalize_remote_path;
 use crate::sftp_ext::{contains_unsafe_members, tar_z_flag, unique_top_level_entries};
 use crate::sftp_tar_job::{
@@ -145,7 +145,7 @@ pub(crate) struct JobEnd {
 }
 
 fn strip_pty_prompt(mut line: &str) -> &str {
-    while let Some(rest) = line.strip_prefix(SUDO_PTY_PROMPT) {
+    while let Some(rest) = line.strip_prefix(SUDO_PASSWORD_PROMPT) {
         line = rest;
     }
     line

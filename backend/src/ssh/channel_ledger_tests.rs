@@ -612,9 +612,18 @@ fn production_channel_sites_are_wired_to_the_ledger() {
             include_str!("../exec.rs"),
             &[
                 "open_session_guarded(handle, \"exec\")",
-                "open_session_guarded(handle, \"sudo\")",
                 "open_session_guarded(handle, \"sudo/keepalive\")",
             ],
+        ),
+        (
+            "exec/sudo_start.rs",
+            include_str!("../exec/sudo_start.rs"),
+            &["open_session_guarded(handle, label)"],
+        ),
+        (
+            "exec/sudo_shell.rs",
+            include_str!("../exec/sudo_shell.rs"),
+            &["\"sudo/shell\""],
         ),
         (
             "docker/logs_stream.rs",

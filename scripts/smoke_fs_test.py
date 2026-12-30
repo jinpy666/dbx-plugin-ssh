@@ -751,6 +751,58 @@ def main() -> None:
                     raise
             print(f"    removed {sudo_dir}")
 
+        def privileged_shell_pids() -> list[str]:
+            """PIDs of the privileged shell loops on the host, seen through a
+            plain exec: `ps` shows every user's argv unless /proc is hidepid."""
+            result = req("ssh/exec", {
+                "sessionId": session_id,
+                "command": "ps -eo pid,args | grep -E '^[ ]*[0-9]+ [^ ]*sh -c stty -echo -icanon' "
+                           "| grep -v grep | sed -E 's/^ *//; s/ .*//'",
+            }, timeout=30)
+            return (result.get("output") or "").split()
+
+        def case_sudo_shell_reuse():
+            # 插件自己的 sudo 车道（SFTP 文件族）跑在会话级持久特权 shell 里：
+            # 一次认证，之后每条命令都在同一个 shell 进程内执行。新开一个会话，
+            # 对比它的 shell 循环进程 PID：四条 sudo 调用前后 PID 不变（复用，不是
+            # 每条再认证起一个新 sudo），会话关闭后进程即回收。
+            before = privileged_shell_pids()
+            opened = req("ssh/session/open", {
+                "connectionId": connection_id, "workbenchId": "smoke-fs-sudo-shell",
+                "cols": 80, "rows": 24,
+            })
+            shell_session = opened.get("sessionId") or "smoke-fs-sudo-shell"
+            spawned: list[str] = []
+            try:
+                if req("sudo/exists", {"sessionId": shell_session, "path": home}).get("exists") is not True:
+                    raise AssertionError("sudo/exists through the privileged shell did not answer")
+                after_first = privileged_shell_pids()
+                spawned = [pid for pid in after_first if pid not in before]
+                if len(spawned) != 1:
+                    if not spawned and not after_first:
+                        raise SkipSignal("persistent privileged shell is not visible to ps (hidepid or no procps)")
+                    raise AssertionError(
+                        f"expected exactly one new privileged shell, saw {len(spawned)}: {before} -> {after_first}")
+                for method, params in (("sudo/stat", {"path": home}),
+                                       ("sudo/listDir", {"path": home}),
+                                       ("sudo/exists", {"path": f"{home}/no-such-path-xyz"})):
+                    req(method, {"sessionId": shell_session, **params})
+                if privileged_shell_pids() != after_first:
+                    raise AssertionError("sudo calls did not reuse the session's privileged shell: "
+                                         f"{after_first} -> {privileged_shell_pids()}")
+                print(f"    one privileged shell (pid {spawned[0]}) served 4 sudo calls")
+            finally:
+                try:
+                    req("ssh/session/close", {"sessionId": shell_session})
+                except SidecarError:
+                    pass
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and spawned and spawned[0] in privileged_shell_pids():
+                time.sleep(0.25)
+            if spawned and spawned[0] in privileged_shell_pids():
+                raise AssertionError(f"privileged shell {spawned[0]} outlived its session")
+            print("    session close reclaimed it")
+
         # -- sftp/deleteMany / sudo/removeMany 批删组（W03）---------------------
         # 契约以 PROTOCOL 为准：默认（UTF-8）快车道 `rm -f/-rf` 把已不存在的
         # 路径静默并入 deleted（「已不存在视为已删，不误报失败」），缺失项报
@@ -1814,6 +1866,8 @@ def main() -> None:
                    needs="sudo/chmod 0700 + verify mode")
         report.run("sudo/removeAll .sudo-test", "sudo/removeAll", case_sudo_remove_all,
                    needs="sudo/mkdir .sudo-test")
+        report.run("sudo family reuses one privileged shell", "ssh/exec", case_sudo_shell_reuse,
+                   needs="sudo/exists true/false")
 
         print("\n--- sftp/deleteMany batch group ---")
         report.run("sftp/deleteMany basic batch", "sftp/deleteMany",

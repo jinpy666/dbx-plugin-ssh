@@ -1,3 +1,5 @@
+use super::sudo_lane::{needs_credentials_fallback, remember_sudo_lane, SudoLane};
+use super::sudo_shell_lane::ShellAttempt;
 use super::*;
 
 impl SshRuntime {
@@ -34,6 +36,7 @@ impl SshRuntime {
             timeout_secs,
             None,
             false,
+            true,
         )
         .await
     }
@@ -58,6 +61,7 @@ impl SshRuntime {
             timeout_secs,
             None,
             read_only_sudo_confirmed,
+            false,
         )
         .await
     }
@@ -85,6 +89,7 @@ impl SshRuntime {
             Some(idle_secs),
             Some(watch),
             false,
+            false,
         )
         .await
     }
@@ -99,6 +104,7 @@ impl SshRuntime {
         timeout_secs: Option<u64>,
         watch: Option<exec::ExecWatch>,
         read_only_sudo_confirmed: bool,
+        persistent_shell: bool,
     ) -> Result<Value, String> {
         let session = self.session(session_id).await?;
         let timeout = Duration::from_secs(
@@ -162,32 +168,115 @@ impl SshRuntime {
         // Channel——drop 不发 SSH_MSG_CHANNEL_CLOSE，远端进程残留，sudo 还
         // 会持有 timestamp 锁死锁后续 sudo（exec.rs abort_exec_channel 的
         // 自述场景）。
+        // 权限探测（仅 sudo 车道，每会话一次）：登录用户已是 root 则直通不加 sudo，
+        // sudo 免密则走 `sudo -n`，否则才由 Quick Sudo 应答。停在无人应答的提示上
+        // 曾让每次调用等满命令超时，见 `exec.rs` 的认证阶段看门狗。
+        let lane = if sudo {
+            Self::sudo_lane_for(&session, &connection.set_env).await
+        } else {
+            SudoLane::Unknown
+        };
+        let lane_session = session.clone();
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let run = async move {
-            let outcome = if sudo {
-                exec::exec_with_sudo_watched(
-                    &handle,
-                    &orchestration,
-                    &command,
-                    timeout,
-                    use_pty,
-                    &connection.set_env,
-                    &mut cancel_rx,
-                    watch.as_ref(),
-                )
-                .await?
-            } else {
-                exec::exec_plain_watched(
-                    &handle,
-                    &command,
-                    timeout,
-                    &connection.set_env,
-                    &mut cancel_rx,
-                    watch.as_ref(),
-                )
-                .await?
-            };
-            Ok(outcome)
+            let mut lane = lane;
+            loop {
+                // Internal sudo lanes (the SFTP file family and its likes) run
+                // in the session's persistent privileged shell: one Quick Sudo
+                // authentication per session instead of one per command — on a
+                // 2FA host that is one code per session, not one per directory
+                // entry. The user's own workbench commands keep the per-command
+                // exec: they may run for long, and the shell must stay free.
+                if sudo && persistent_shell && lane != SudoLane::Root {
+                    match Self::exec_in_sudo_shell(
+                        &lane_session,
+                        lane,
+                        &orchestration,
+                        &connection,
+                        &command,
+                        timeout,
+                        use_pty,
+                        &mut cancel_rx,
+                    )
+                    .await
+                    {
+                        ShellAttempt::Handled(result) => return result,
+                        // sudoers 例外：探测免密，这条 shell 启动却要密码——凭据
+                        // 车道是唯一出路，交给下面的循环（标记为 Credentials）。
+                        ShellAttempt::CredentialsRequired => {
+                            remember_sudo_lane(&lane_session, SudoLane::Credentials);
+                            lane = SudoLane::Credentials;
+                        }
+                        // shell 被一条长命令占着：这条改走一次性 exec，与引入
+                        // 持久 shell 之前的行为完全一致。
+                        ShellAttempt::Busy => {
+                            eprintln!(
+                                "[ssh] sudo lane: privileged shell busy, running this \
+                                 command as a one-shot exec"
+                            );
+                        }
+                    }
+                }
+                let attempted = match (sudo, lane) {
+                    // Plain exec and an already-root session: no sudo, no prompts.
+                    (false, _) | (true, SudoLane::Root) => {
+                        exec::exec_plain_watched(
+                            &handle,
+                            &command,
+                            timeout,
+                            &connection.set_env,
+                            &mut cancel_rx,
+                            watch.as_ref(),
+                        )
+                        .await
+                    }
+                    // An empty Quick Sudo auth selects the `sudo -n` branch.
+                    (true, SudoLane::Passwordless) => {
+                        exec::exec_with_sudo_watched(
+                            &handle,
+                            &SudoAuth::default(),
+                            &command,
+                            timeout,
+                            use_pty,
+                            &connection.set_env,
+                            &mut cancel_rx,
+                            watch.as_ref(),
+                        )
+                        .await
+                    }
+                    (true, _) => {
+                        exec::exec_with_sudo_watched(
+                            &handle,
+                            &orchestration,
+                            &command,
+                            timeout,
+                            use_pty,
+                            &connection.set_env,
+                            &mut cancel_rx,
+                            watch.as_ref(),
+                        )
+                        .await
+                    }
+                };
+                match attempted {
+                    // sudoers 例外：`sudo -n true` 免密，却对这条命令要密码。sudo 在
+                    // 启动命令之前就退出了，换凭据车道重跑一次是安全的。
+                    Err(error)
+                        if sudo
+                            && lane == SudoLane::Passwordless
+                            && needs_credentials_fallback(&error)
+                            && !orchestration.password.is_empty() =>
+                    {
+                        eprintln!(
+                            "[ssh] sudo lane: this command needs a password after all, \
+                             retrying through Quick Sudo"
+                        );
+                        remember_sudo_lane(&lane_session, SudoLane::Credentials);
+                        lane = SudoLane::Credentials;
+                    }
+                    other => return other,
+                }
+            }
         };
 
         let outcome = match exec_id.filter(|id| !id.is_empty()) {
