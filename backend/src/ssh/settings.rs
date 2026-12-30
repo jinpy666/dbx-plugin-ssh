@@ -418,6 +418,11 @@ impl SshRuntime {
     /// prompts without a reconnect. Re-arming starts from fresh prompt state,
     /// which matches the user having just changed the configuration.
     pub(super) fn sync_auto_sudo(entry: &SessionEntry, connection: &StoredConnection) {
+        // Quick Sudo 设置变了：权限车道下次用时重新探测（凭据来源可能换了）。
+        *entry
+            .sudo_lane
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = None;
         let useful = entry
             .orchestration
             .read()

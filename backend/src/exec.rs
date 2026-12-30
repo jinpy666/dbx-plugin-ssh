@@ -16,6 +16,22 @@ use tokio::sync::watch;
 
 use crate::ssh::{channel_ledger, SshClient};
 
+mod sudo_auth_phase;
+mod sudo_shell;
+mod sudo_shell_frame;
+mod sudo_start;
+
+use sudo_auth_phase::{
+    password_shaped_prompt_kind, schedule_deferred_otp, sudo_auth_deadline,
+    sudo_auth_stall_message, PromptAction, SudoDialog, SUDO_AUTH_PHASE_TIMEOUT,
+    SUDO_AUTH_STALL_TIMEOUT,
+};
+pub(crate) use sudo_shell::{ShellRunError, SudoShell};
+use sudo_start::{
+    start_sudo_exec, sudo_command_body, sudo_exit_error, sudo_start_marker, SudoOutputStream,
+};
+pub(crate) use sudo_start::{sudo_refused_for_password, SUDO_PASSWORD_PROMPT};
+
 pub const SUDO_EXEC_TIMEOUT: Duration = Duration::from_secs(90);
 pub const PLAIN_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_AUTH_ROUNDS: u32 = 3;
@@ -36,7 +52,7 @@ pub fn never_cancels() -> watch::Receiver<bool> {
 /// Resolves once a cancellation is requested. A dropped sender (the exec
 /// registry entry was removed because the task already finished) counts as
 /// "never" so the select arms fall through to normal completion.
-async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
+pub(crate) async fn wait_cancelled(cancel: &mut watch::Receiver<bool>) {
     loop {
         if *cancel.borrow() {
             return;
@@ -102,33 +118,14 @@ pub fn sanitize_sudo_command(command: &str) -> String {
     format!("sh -c '{escaped}'")
 }
 
-/// Prompt rendered by the PTY sudo lane. With a PTY the sudo/PAM password
-/// reader flushes typed-ahead input (termios TCSAFLUSH), so phase 1's pipe
-/// cannot be relied on and recovery rides prompt detection — which needs a
-/// prompt that actually renders and matches [`PASSWORD_PROMPT_PATTERNS`].
-/// The pipe path's `-p ''` renders nothing and left sudo blocked on the TTY
-/// until the exec deadline (every SFTP sudo op hung for its full timeout).
-pub(crate) const SUDO_PTY_PROMPT: &str = "[sudo] password: ";
-
-/// Builds the `sudo -S` command line: a silent prompt on the pipe path
-/// (password arrives via stdin before any prompt is watched), a detectable
-/// prompt on the PTY path (the watcher answers what it can see).
-fn sudo_command_line(use_pty: bool, command: &str) -> String {
-    let prompt_flag = if use_pty {
-        format!("-p '{}'", SUDO_PTY_PROMPT)
-    } else {
-        "-p ''".to_string()
-    };
-    format!("sudo -S {prompt_flag} {}", sanitize_sudo_command(command))
-}
-
-/// Removes the PTY lane's rendered prompt(s) from the head of exec output so
+/// Removes the rendered prompt(s) from the head of a marker-less sudo output so
 /// downstream consumers (base64 reads, `echo 1` probes, ls/stat parsers) see
 /// only the command's own output. Retry rounds stack several prompts; only
-/// leading echoes are stripped.
+/// leading echoes are stripped. Outputs that carry the start marker are already
+/// clean (see [`SudoOutputStream`]).
 fn strip_sudo_pty_prompt(output: &str) -> &str {
     let mut current = output;
-    while let Some(rest) = current.strip_prefix(SUDO_PTY_PROMPT) {
+    while let Some(rest) = current.strip_prefix(SUDO_PASSWORD_PROMPT) {
         current = rest;
     }
     current
@@ -1105,7 +1102,7 @@ pub async fn exec_plain_watched(
                 .map_err(|error| format!("Failed to start command: {error}"))
         } => started?,
     }
-    match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
+    match run_to_completion(&mut channel, timeout, None, cancel, watch, None, false).await {
         Ok(outcome) => Ok(outcome),
         Err(error) => Err(abort_exec_channel(&mut channel, false, error).await),
     }
@@ -1167,144 +1164,38 @@ pub async fn exec_with_sudo_watched(
     cancel: &mut watch::Receiver<bool>,
     watch: Option<&ExecWatch>,
 ) -> Result<ExecOutcome, String> {
-    if auth.password.is_empty() {
-        let command_line = format!("sudo -n {}", sanitize_sudo_command(command));
-        let (mut channel, _ledger) = tokio::select! {
-            biased;
-            _ = wait_cancelled(cancel) => return Err(EXEC_CANCELLED_MESSAGE.to_string()),
-            opened = channel_ledger::open_session_guarded(handle, "sudo") =>
-                opened.map_err(|error| format!("Failed to open sudo channel: {error}"))?,
-        };
-        tokio::select! {
-            biased;
-            _ = wait_cancelled(cancel) => {
-                // 取消落在 env/exec 启动竞速里：统一走 abort 兜住竞态（W02，
-                // 见 exec_plain_watched 同款注释）。
-                return Err(
-                    abort_exec_channel(&mut channel, false, EXEC_CANCELLED_MESSAGE.to_string())
-                        .await
-                );
-            }
-            started = async {
-                apply_connection_env(&mut channel, set_env).await?;
-                channel
-                    .exec(true, command_line.as_bytes())
-                    .await
-                    .map_err(|error| format!("Failed to start sudo command: {error}"))
-            } => started?,
-        }
-        let outcome = match run_to_completion(&mut channel, timeout, None, cancel, watch).await {
-            Ok(outcome) => outcome,
-            Err(error) => return Err(abort_exec_channel(&mut channel, false, error).await),
-        };
-        if outcome.exit_code != 0 {
-            return Err(format!(
-                "sudo exited {}: {} (no password configured - run sudo in the terminal first or configure Quick Sudo)",
-                outcome.exit_code, outcome.output
-            ));
-        }
-        return Ok(outcome);
-    }
-
-    let command_line = sudo_command_line(use_pty, command);
-    let (mut channel, _ledger) = tokio::select! {
-        biased;
-        _ = wait_cancelled(cancel) => return Err(EXEC_CANCELLED_MESSAGE.to_string()),
-        opened = channel_ledger::open_session_guarded(handle, "sudo") =>
-            opened.map_err(|error| format!("Failed to open sudo channel: {error}"))?,
-    };
-    if use_pty {
-        // Some PAM stacks only prompt correctly with a TTY. With a PTY the
-        // prompt arrives on the merged stdout stream instead of stderr.
-        let _ = channel
-            .request_pty(true, "xterm-256color", 24, 80, 0, 0, &[])
-            .await;
-    }
-    // Client setEnv entries are merged with (and win over) the internal
-    // SUDO_ASKPASS clear: each variable is requested exactly once with the
-    // user value taking precedence, so the two env sources cannot fight
-    // over the same key via server-side ordering of duplicate requests.
-    let env = merge_channel_env(&[("SUDO_ASKPASS", "")], set_env);
-    tokio::select! {
-        biased;
-        _ = wait_cancelled(cancel) => {
-            // 取消落在 env/exec 启动竞速里：统一走 abort 兜住竞态（W02，
-            // 见 exec_plain_watched 同款注释）。
-            return Err(
-                abort_exec_channel(&mut channel, false, EXEC_CANCELLED_MESSAGE.to_string()).await
-            );
-        }
-        started = async {
-            apply_channel_env(&mut channel, &env).await?;
-            channel
-                .exec(true, command_line.as_bytes())
-                .await
-                .map_err(|error| format!("Failed to start sudo command: {error}"))
-        } => started?,
-    }
-
-    // Phase 1 (pipe path only): hand sudo the password, with the OTP code
-    // (when configured) queued right behind it - `sudo -S` and its PAM stack
-    // read the factors sequentially from stdin. With a PTY nothing is
-    // pre-piped: the password reader flushes typed-ahead input (termios
-    // TCSAFLUSH in the password readers), so the write would be discarded
-    // (and echoed into the output stream before the flush) — the watcher
-    // below answers the rendered prompt instead.
-    let otp_piped = if !use_pty {
-        let mut payload = format!("{}\n", auth.password).into_bytes();
-        let mut otp_piped = false;
-        if let Some(code) = auth.totp_answer_logged() {
-            // Already-committed codes inside their replay window are skipped by
-            // the watcher path below instead.
-            let mut otp_line = code.into_bytes();
-            otp_line.push(b'\n');
-            payload.extend_from_slice(&otp_line);
-            otp_piped = true;
-        }
-        if let Err(error) = channel.data(payload.as_slice()).await {
-            return Err(abort_exec_channel(
-                &mut channel,
-                false,
-                format!("Failed to write sudo password: {error}"),
-            )
-            .await);
-        }
-        otp_piped
-    } else {
-        false
-    };
-
-    // Phase 2: watch for follow-up prompts and collect output. On the pipe
-    // path both factors were piped, so the watcher only answers hosts that
-    // re-prompt and reports sudo's authentication failures; on the PTY path
-    // it answers the rendered password/OTP prompts from scratch.
+    let marker = sudo_start_marker();
+    let (mut channel, start) = start_sudo_exec(
+        handle,
+        "sudo",
+        auth,
+        &sudo_command_body(command, &marker),
+        &marker,
+        use_pty,
+        set_env,
+        cancel,
+    )
+    .await?;
     let outcome = match run_to_completion(
         &mut channel,
         timeout,
-        Some((auth, use_pty, otp_piped)),
+        start.prompt_context(auth),
         cancel,
         watch,
+        Some(&start.marker),
+        false,
     )
     .await
     {
         Ok(outcome) => outcome,
-        Err(error) => return Err(abort_exec_channel(&mut channel, use_pty, error).await),
+        Err(error) => return Err(abort_exec_channel(&mut channel, start.use_pty, error).await),
     };
     if outcome.exit_code != 0 {
-        return Err(format!(
-            "sudo exited {}: {}",
-            outcome.exit_code, outcome.output
-        ));
+        return Err(sudo_exit_error(&start, &outcome));
     }
-    if use_pty {
-        // The rendered prompt rode the merged PTY stream ahead of the
-        // command's own output; strip it so base64 reads, `echo 1` probes
-        // and ls/stat parsers see only the command output.
-        return Ok(ExecOutcome {
-            output: strip_sudo_pty_prompt(&outcome.output).to_string(),
-            exit_code: outcome.exit_code,
-        });
-    }
+    // Everything ahead of the start marker (prompts, echoed answers) was
+    // dropped inside `run_to_completion`, so base64 reads, `echo 1` probes and
+    // ls/stat parsers only ever see the command's own output.
     Ok(outcome)
 }
 
@@ -1359,55 +1250,18 @@ pub fn is_pre_exec_transport_error(error: &str) -> bool {
 /// secret's code on the same prompt.
 type PromptContext<'a> = (&'a SudoAuth, bool, bool);
 
+/// Error for a sudo-lane command that could not get the session's privileged
+/// shell within its own time budget. Unlike [`SUDO_WAIT_TIMEOUT_MESSAGE`] the
+/// command never started: another sudo command is still running in the shell.
+pub(crate) const SUDO_SHELL_BUSY_MESSAGE: &str =
+    "Timed out waiting for this session's privileged shell: another sudo command is \
+     still running in it. Retry once that command has finished.";
+
 const SUDO_WAIT_TIMEOUT_MESSAGE: &str =
     "Timed out waiting for the remote command to finish. The command may \
      STILL be running on the remote host - check for stray processes or \
      package-manager locks before retrying; for long jobs start them \
      detached (ssh_run_bg + ssh_task_status) instead of extending the wait.";
-
-/// Extra time granted to an exec whose OTP answer has to wait for the next
-/// TOTP window. One full code period (60s in the slowest common setup) plus
-/// margin; a boundary farther away than this cannot plausibly belong to the
-/// configured secret, so the call fails fast instead of stretching the wait.
-const OTP_DEFER_GRACE: Duration = Duration::from_secs(70);
-
-/// Result of inspecting one output chunk for an authentication prompt.
-enum PromptAction {
-    /// Nothing recognized, or a prompt this auth/mode must not answer.
-    Ignore,
-    /// The answer was written to the channel stdin.
-    Answered,
-    /// The only usable TOTP code was already submitted for this target. The
-    /// prompt is still displayed remotely; ask again at the returned unix
-    /// second (next code window) instead of leaving it unanswered until the
-    /// exec deadline.
-    Deferred { kind: PromptKind, at: u64 },
-    /// The prompt can never be answered automatically, or the channel write
-    /// failed; abort the exec with this message.
-    Failure(String),
-}
-
-/// Scheduling outcome for a deferred OTP prompt.
-#[derive(Debug, PartialEq, Eq)]
-enum OtpRetryPlan {
-    /// The next window lands inside the original deadline.
-    Wait,
-    /// The next window lands past the deadline but within [`OTP_DEFER_GRACE`];
-    /// the deadline may be pushed once to cover it.
-    Extend,
-    /// Too far away to be a window of the configured secret.
-    TooLate,
-}
-
-fn plan_otp_retry(wait: Duration, remaining: Duration) -> OtpRetryPlan {
-    if wait <= remaining {
-        OtpRetryPlan::Wait
-    } else if wait <= remaining.saturating_add(OTP_DEFER_GRACE) {
-        OtpRetryPlan::Extend
-    } else {
-        OtpRetryPlan::TooLate
-    }
-}
 
 /// Observer for a long-running remote command (folder-archive extraction):
 /// stdout chunks are forwarded in arrival order instead of buffered in the
@@ -1450,31 +1304,30 @@ async fn run_to_completion(
     prompt_context: Option<PromptContext<'_>>,
     cancel: &mut watch::Receiver<bool>,
     watch: Option<&ExecWatch>,
+    start_marker: Option<&str>,
+    stop_at_marker: bool,
 ) -> Result<ExecOutcome, String> {
     let mut deadline = tokio::time::Instant::now() + timeout;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_code: Option<i32> = None;
     let mut closed = false;
-    let mut auth_rounds = 0_u32;
     // A deferred OTP answer: the prompt stays on screen remotely and becomes
     // answerable at the next code window. Storing the kind lets the timer arm
     // retry without re-classifying (the prompt line is already gone).
     let mut pending_otp: Option<(PromptKind, tokio::time::Instant)> = None;
     let mut deadline_extended = false;
     // The pipe path pre-pipes the password before any prompt is watched
-    // (`password_answered` starts true); on the PTY path nothing is
-    // pre-piped — the flushed write never reached sudo — so the rendered
-    // prompt must be answered from scratch.
-    let mut password_answered = prompt_context
-        .as_ref()
-        .map(|(_, use_pty, _)| !use_pty)
-        .unwrap_or(false);
-    let mut otp_answered = prompt_context
-        .as_ref()
-        .map(|(_, _, otp_piped)| *otp_piped)
-        .unwrap_or(false);
+    // (`password_answered` starts true); on the PTY path nothing is pre-piped —
+    // the flushed write never reached sudo — so the rendered prompt must be
+    // answered from scratch.
+    let mut dialog =
+        prompt_context.map(|(_, use_pty, otp_piped)| SudoDialog::new(use_pty, otp_piped));
     let prompt_auth = prompt_context.as_ref().map(|(auth, _, _)| *auth);
+    // sudo lane: everything ahead of the start marker is the authentication
+    // phase — sudo may be parked on a prompt there. After the marker the
+    // command is running and no prompt is ever answered again.
+    let mut sudo_stream = start_marker.map(SudoOutputStream::new);
 
     while !closed {
         // A deferred prompt comes due: answer it with a code from the new
@@ -1482,23 +1335,18 @@ async fn run_to_completion(
         if let Some((kind, at)) = pending_otp {
             if tokio::time::Instant::now() >= at {
                 pending_otp = None;
-                let auth = prompt_auth.expect("deferred OTP requires a prompt context");
-                match answer_prompt(
-                    channel,
-                    auth,
-                    kind,
-                    &mut auth_rounds,
-                    &mut password_answered,
-                    &mut otp_answered,
-                )
-                .await
-                {
-                    PromptAction::Answered | PromptAction::Ignore => {}
+                let (auth, dialog) = prompt_auth
+                    .zip(dialog.as_mut())
+                    .expect("deferred OTP requires a prompt context");
+                match answer_prompt(channel, auth, kind, dialog).await {
+                    PromptAction::Answered | PromptAction::Ignore | PromptAction::Unanswered(_) => {
+                    }
                     PromptAction::Deferred { kind, at } => {
                         schedule_deferred_otp(
                             &mut pending_otp,
                             &mut deadline,
                             &mut deadline_extended,
+                            dialog,
                             kind,
                             at,
                         )?;
@@ -1513,6 +1361,31 @@ async fn run_to_completion(
                 None => std::future::pending::<()>().await,
             }
         };
+        // Auth-phase watchdog, armed only while the start marker is still
+        // missing: a sudo parked on a prompt nobody answers, or stuck in PAM
+        // without printing anything, fails here with the reason instead of
+        // waiting out the command timeout.
+        let watchdog = match (sudo_stream.as_ref(), dialog.as_ref()) {
+            (Some(stream), Some(dialog)) if !stream.is_started() => {
+                let unanswered = dialog.unanswered.map(|(kind, _)| kind);
+                let stall_first = matches!(
+                    dialog.unanswered,
+                    Some((_, since)) if since + SUDO_AUTH_STALL_TIMEOUT <= dialog.silent_deadline()
+                );
+                let limit = if stall_first {
+                    SUDO_AUTH_STALL_TIMEOUT
+                } else {
+                    SUDO_AUTH_PHASE_TIMEOUT
+                };
+                let at = sudo_auth_deadline(
+                    dialog.started_at,
+                    dialog.unanswered.map(|(_, since)| since),
+                    dialog.deferral,
+                );
+                Some((tokio::time::Instant::from_std(at), unanswered, limit))
+            }
+            _ => None,
+        };
         let message = tokio::select! {
             biased;
             // Cancel lands here even mid-collection: returning Err routes
@@ -1523,6 +1396,11 @@ async fn run_to_completion(
             // so the `channel.wait()` future's mutable borrow is released
             // before stdin is written.
             _ = retry_sleep, if pending_otp.is_some() => continue,
+            _ = tokio::time::sleep_until(watchdog.map_or(deadline, |(at, _, _)| at)), if watchdog.is_some() => {
+                let (_, unanswered, limit) = watchdog.expect("guarded by the select precondition");
+                let auth = prompt_auth.expect("a start marker without an auth is not watched");
+                return Err(sudo_auth_stall_message(unanswered, auth, limit));
+            }
             waited = tokio::time::timeout_at(deadline, channel.wait()) =>
                 waited.map_err(|_| SUDO_WAIT_TIMEOUT_MESSAGE.to_string())?,
         };
@@ -1530,56 +1408,83 @@ async fn run_to_completion(
             Some(message) => message,
             None => break,
         };
-        match message {
-            ChannelMsg::Data { ref data } => {
-                match watch {
-                    // Streamed instead of buffered; the idle limit re-arms.
-                    Some(watched) => {
-                        watched.forward(data);
-                        deadline = tokio::time::Instant::now() + timeout;
-                    }
-                    None => append_capped(&mut stdout, data),
+        // With a start marker the chunk is split first: only the bytes ahead of
+        // the marker are authentication-phase text, and only those reach the
+        // prompt watcher. The chunk that carries the marker is command output
+        // from the marker on — a first line that looks like a prompt must not
+        // be answered (it would type the Quick Sudo password or an OTP code
+        // into the running command).
+        let (auth_phase, data): (Vec<u8>, std::borrow::Cow<[u8]>) =
+            match (&message, sudo_stream.as_mut()) {
+                (
+                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. },
+                    Some(stream),
+                ) => {
+                    let chunk = stream.push(data);
+                    (chunk.auth, std::borrow::Cow::Owned(chunk.output))
                 }
-                if let Some((auth, use_pty, _)) = prompt_context.as_ref() {
-                    if *use_pty {
+                (ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }, None) => {
+                    (Vec::new(), std::borrow::Cow::Borrowed(&data[..]))
+                }
+                _ => (Vec::new(), std::borrow::Cow::Borrowed(&[][..])),
+            };
+        match message {
+            ChannelMsg::Data { .. } => {
+                if watch.is_some() {
+                    deadline = tokio::time::Instant::now() + timeout;
+                }
+                // With a PTY the prompt rides the merged stdout stream.
+                if let (Some((auth, true, _)), Some(dialog)) =
+                    (prompt_context.as_ref(), dialog.as_mut())
+                {
+                    if !auth_phase.is_empty() {
                         apply_prompt_action(
                             maybe_answer_prompt(
                                 channel,
                                 auth,
-                                &String::from_utf8_lossy(data),
-                                &mut auth_rounds,
-                                &mut password_answered,
-                                &mut otp_answered,
+                                dialog,
+                                &String::from_utf8_lossy(&auth_phase),
                             )
                             .await,
                             &mut pending_otp,
                             &mut deadline,
                             &mut deadline_extended,
+                            dialog,
                         )?;
                     }
                 }
+                if !data.is_empty() {
+                    match watch {
+                        // Streamed instead of buffered; the idle limit re-arms.
+                        Some(watched) => watched.forward(&data),
+                        None => append_capped(&mut stdout, &data),
+                    }
+                }
             }
-            ChannelMsg::ExtendedData { ref data, .. } => {
-                append_capped(&mut stderr, data);
+            ChannelMsg::ExtendedData { .. } => {
                 if watch.is_some() {
                     deadline = tokio::time::Instant::now() + timeout;
                 }
-                if let Some((auth, _, _)) = prompt_context.as_ref() {
-                    apply_prompt_action(
-                        maybe_answer_prompt(
-                            channel,
-                            auth,
-                            &String::from_utf8_lossy(data),
-                            &mut auth_rounds,
-                            &mut password_answered,
-                            &mut otp_answered,
-                        )
-                        .await,
-                        &mut pending_otp,
-                        &mut deadline,
-                        &mut deadline_extended,
-                    )?;
+                if let (Some((auth, _, _)), Some(dialog)) =
+                    (prompt_context.as_ref(), dialog.as_mut())
+                {
+                    if !auth_phase.is_empty() {
+                        apply_prompt_action(
+                            maybe_answer_prompt(
+                                channel,
+                                auth,
+                                dialog,
+                                &String::from_utf8_lossy(&auth_phase),
+                            )
+                            .await,
+                            &mut pending_otp,
+                            &mut deadline,
+                            &mut deadline_extended,
+                            dialog,
+                        )?;
+                    }
                 }
+                append_capped(&mut stderr, &data);
             }
             ChannelMsg::ExitStatus { exit_status } => {
                 exit_code = Some(exit_status as i32);
@@ -1591,15 +1496,61 @@ async fn run_to_completion(
             // server that never closes.
             ChannelMsg::Close => {
                 closed = true;
+                // A stream observer never saw the authentication-phase text
+                // while the marker was missing (an auth failure, or a host
+                // whose sudo never prints the marker): hand it over verbatim —
+                // a line-protocol consumer needs the final line break.
+                if let (Some(stream), Some(watched)) = (sudo_stream.as_ref(), watch) {
+                    if !stream.is_started() {
+                        watched.forward(stream.auth_bytes());
+                    }
+                }
             }
             _ => {}
         }
+        // The authentication phase alone was wanted (a persistent privileged
+        // shell): the marker is the proof it succeeded. What followed the
+        // marker inside the same chunk is handed back — the caller keeps
+        // reading the channel for the rest.
+        if stop_at_marker
+            && sudo_stream
+                .as_ref()
+                .is_some_and(SudoOutputStream::is_started)
+        {
+            return Ok(ExecOutcome {
+                output: String::from_utf8_lossy(&stdout)
+                    .trim_end_matches('\n')
+                    .to_string(),
+                exit_code: 0,
+            });
+        }
     }
 
-    let mut output = String::from_utf8_lossy(&stdout)
-        .trim_end_matches('\n')
-        .to_string();
-    let stderr_text = String::from_utf8_lossy(&stderr).trim().to_string();
+    let stdout_text = match sudo_stream.as_ref() {
+        // The marker showed up: stdout holds the command's own output only.
+        Some(stream) if stream.is_started() => String::from_utf8_lossy(&stdout)
+            .trim_end_matches('\n')
+            .to_string(),
+        // Never started: authentication failed, the watchdog cut it short, or
+        // the host's sudo is not the real thing — hand back the
+        // authentication-phase text minus the leading prompt echoes.
+        Some(stream) => strip_sudo_pty_prompt(&stream.auth_text()).to_string(),
+        None => String::from_utf8_lossy(&stdout)
+            .trim_end_matches('\n')
+            .to_string(),
+    };
+    Ok(ExecOutcome {
+        output: finish_output(stdout_text, &stderr, exit_code),
+        exit_code: exit_code.unwrap_or(0),
+    })
+}
+
+/// Folds the collected streams into one outcome text: `stdout` as collected,
+/// stderr when stdout is empty, and stderr appended after stdout on a failing
+/// exit.
+fn finish_output(stdout: String, stderr: &[u8], exit_code: Option<i32>) -> String {
+    let mut output = stdout;
+    let stderr_text = String::from_utf8_lossy(stderr).trim().to_string();
     if output.is_empty() {
         if !stderr_text.is_empty() {
             output = stderr_text;
@@ -1608,84 +1559,51 @@ async fn run_to_completion(
         output.push('\n');
         output.push_str(&stderr_text);
     }
-    Ok(ExecOutcome {
-        output,
-        exit_code: exit_code.unwrap_or(0),
-    })
+    output
 }
 
-/// Applies one [`PromptAction`] to the exec loop state, scheduling a deferred
-/// OTP retry or propagating a terminal failure.
+/// Applies one [`PromptAction`] to the exec loop state: records a prompt left
+/// unanswered (the auth-phase stall timer's trigger), schedules a deferred OTP
+/// retry, or propagates a terminal failure.
 fn apply_prompt_action(
     action: PromptAction,
     pending_otp: &mut Option<(PromptKind, tokio::time::Instant)>,
     deadline: &mut tokio::time::Instant,
     deadline_extended: &mut bool,
+    dialog: &mut SudoDialog,
 ) -> Result<(), String> {
     match action {
-        PromptAction::Ignore | PromptAction::Answered => Ok(()),
+        PromptAction::Ignore => Ok(()),
+        PromptAction::Answered => {
+            dialog.unanswered = None;
+            Ok(())
+        }
+        PromptAction::Unanswered(kind) => {
+            // The first unanswered prompt is when the stall began; later
+            // re-renders of it do not restart the clock.
+            if dialog.unanswered.is_none() {
+                dialog.unanswered = Some((kind, std::time::Instant::now()));
+            }
+            Ok(())
+        }
         PromptAction::Deferred { kind, at } => {
-            schedule_deferred_otp(pending_otp, deadline, deadline_extended, kind, at)
+            dialog.unanswered = None;
+            schedule_deferred_otp(pending_otp, deadline, deadline_extended, dialog, kind, at)
         }
         PromptAction::Failure(error) => Err(error),
     }
 }
 
-/// Arms the retry timer for a replay-blocked OTP prompt. The deadline is
-/// pushed at most once, by no more than [`OTP_DEFER_GRACE`]; a boundary
-/// farther away than that is a configuration problem (static code, mismatched
-/// secret) and fails immediately with an actionable message instead of
-/// silently burning the whole exec timeout.
-fn schedule_deferred_otp(
-    pending_otp: &mut Option<(PromptKind, tokio::time::Instant)>,
-    deadline: &mut tokio::time::Instant,
-    deadline_extended: &mut bool,
-    kind: PromptKind,
-    at: u64,
-) -> Result<(), String> {
-    let now_unix = unix_now();
-    let wait = Duration::from_secs(at.saturating_sub(now_unix));
-    let now = tokio::time::Instant::now();
-    let retry_at = now + wait;
-    let remaining = deadline.saturating_duration_since(now);
-    match plan_otp_retry(wait, remaining) {
-        OtpRetryPlan::Wait => {
-            *pending_otp = Some((kind, retry_at));
-            Ok(())
-        }
-        OtpRetryPlan::Extend if !*deadline_extended => {
-            // Preserve the command's original budget after the auth wait, plus
-            // a small margin for the window edge itself.
-            *deadline = retry_at + remaining + Duration::from_secs(1);
-            *deadline_extended = true;
-            *pending_otp = Some((kind, retry_at));
-            eprintln!(
-                "[ssh] otp auto-answer deferred: next code window in {}s, extending the command deadline",
-                wait.as_secs()
-            );
-            Ok(())
-        }
-        OtpRetryPlan::Extend | OtpRetryPlan::TooLate => Err(format!(
-            "sudo authentication timed out: the current one-time code was already used for this \
-             target and the next code window is {}s away, past the command deadline. Retry after \
-             {}s (or check the Quick Sudo TOTP configuration).",
-            wait.as_secs(),
-            wait.as_secs()
-        )),
-    }
-}
-
 /// Detects auth prompts in a freshly received chunk and answers them on the
-/// channel stdin. A replay-blocked TOTP prompt is reported as
+/// channel stdin. A prompt this auth cannot answer is reported as
+/// [`PromptAction::Unanswered`]; a replay-blocked TOTP prompt as
 /// [`PromptAction::Deferred`] so the caller can wait for the next window
 /// instead of leaving sudo blocked until the exec deadline.
 async fn maybe_answer_prompt(
     channel: &mut russh::Channel<russh::client::Msg>,
     auth: &SudoAuth,
+    dialog: &mut SudoDialog,
     chunk: &str,
-    auth_rounds: &mut u32,
-    password_answered: &mut bool,
-    otp_answered: &mut bool,
 ) -> PromptAction {
     let normalized = normalize_auth_prompt_text(chunk).to_lowercase();
     if normalized.is_empty() {
@@ -1698,34 +1616,41 @@ async fn maybe_answer_prompt(
         return PromptAction::Failure(format!("sudo authentication failed: {normalized}"));
     }
     let mode = auth.flow_mode();
-    let Some(kind) = auth.classify(&normalized) else {
+    let Some(classified) = auth.classify(&normalized) else {
         return PromptAction::Ignore;
     };
     // 管道路径把密码预灌进 stdin（`password_answered` 已为 true），没有 tty
     // 就没有回显换行，sudo 的密码提示与 PAM 的 OTP 提示会拼在同一个 chunk
     // 里，被 classify 判成 Combined；而 Combined + 密码已答会被
-    // `can_respond_to_prompt` 整体忽略——远端于是永远等验证码直到 exec 超时
-    // （SFTP sudo 卡死的第二个触发点）。密码半边已付过时，真正待答的是
-    // OTP，按 Totp 处理；mode 不允许 OTP 时下面的 can_respond 仍会拒绝。
-    let kind = effective_prompt_kind(kind, *password_answered);
-    if *auth_rounds >= MAX_AUTH_ROUNDS {
+    // `can_respond_to_prompt` 整体忽略——远端于是永远等验证码直到 exec 超时。
+    // 密码半边已付过时，真正待答的是 OTP，按 Totp 处理；mode 不允许 OTP 时
+    // 下面的 can_respond 仍会拒绝。
+    let kind = effective_prompt_kind(classified, dialog.password_answered);
+    if dialog.auth_rounds >= MAX_AUTH_ROUNDS {
         return PromptAction::Ignore;
     }
-    if matches!(kind, PromptKind::Totp | PromptKind::Combined) && *otp_answered {
+    if matches!(kind, PromptKind::Totp | PromptKind::Combined) && dialog.otp_answered {
         return PromptAction::Ignore;
     }
-    if !can_respond_to_prompt(mode, kind, *password_answered) {
-        return PromptAction::Ignore;
+    // 密码形提示靠位置分辨因子（见 `password_shaped_prompt_kind`）：预灌过的
+    // 因子对号入座、不再作答；密码已付之后再来的，是下一个提问（OTP）。
+    let kind = if classified == PromptKind::Password && kind == PromptKind::Password {
+        dialog.password_prompts += 1;
+        match password_shaped_prompt_kind(
+            dialog.password_prompts,
+            dialog.piped,
+            dialog.password_answered,
+        ) {
+            Some(kind) => kind,
+            None => return PromptAction::Ignore,
+        }
+    } else {
+        kind
+    };
+    if !can_respond_to_prompt(mode, kind, dialog.password_answered) {
+        return PromptAction::Unanswered(kind);
     }
-    answer_prompt(
-        channel,
-        auth,
-        kind,
-        auth_rounds,
-        password_answered,
-        otp_answered,
-    )
-    .await
+    answer_prompt(channel, auth, kind, dialog).await
 }
 
 /// Writes the answer for an already-classified prompt. Split from detection so
@@ -1735,9 +1660,7 @@ async fn answer_prompt(
     channel: &mut russh::Channel<russh::client::Msg>,
     auth: &SudoAuth,
     kind: PromptKind,
-    auth_rounds: &mut u32,
-    password_answered: &mut bool,
-    otp_answered: &mut bool,
+    dialog: &mut SudoDialog,
 ) -> PromptAction {
     let (answer, retry_at) = auth.answer_for_with_retry(kind);
     let Some(answer) = answer else {
@@ -1763,7 +1686,7 @@ async fn answer_prompt(
         // secret configured) — keep the historical fallback instead of
         // abandoning a prompt the old code answered.
         let Some(fallback) = auth.answer_for(kind) else {
-            return PromptAction::Ignore;
+            return PromptAction::Unanswered(kind);
         };
         return send_auth_answer(
             channel,
@@ -1771,9 +1694,7 @@ async fn answer_prompt(
             kind,
             auth.flow_mode(),
             auth.totp_configured(),
-            auth_rounds,
-            password_answered,
-            otp_answered,
+            dialog,
         )
         .await;
     };
@@ -1783,23 +1704,18 @@ async fn answer_prompt(
         kind,
         auth.flow_mode(),
         auth.totp_configured(),
-        auth_rounds,
-        password_answered,
-        otp_answered,
+        dialog,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn send_auth_answer(
     channel: &mut russh::Channel<russh::client::Msg>,
     answer: String,
     kind: PromptKind,
     mode: AuthFlowMode,
     totp_configured: bool,
-    auth_rounds: &mut u32,
-    password_answered: &mut bool,
-    otp_answered: &mut bool,
+    dialog: &mut SudoDialog,
 ) -> PromptAction {
     let mut payload = answer.into_bytes();
     payload.push(b'\n');
@@ -1807,18 +1723,18 @@ async fn send_auth_answer(
         return PromptAction::Failure(format!("Failed to write auth answer: {error}"));
     }
     match kind {
-        PromptKind::Password => *password_answered = true,
-        PromptKind::Totp => *otp_answered = true,
+        PromptKind::Password => dialog.password_answered = true,
+        PromptKind::Totp => dialog.otp_answered = true,
         PromptKind::Combined => {
-            *password_answered = true;
+            dialog.password_answered = true;
             // OTP 模式下的合并应答携带了验证码：标记已用，避免后续提示
             // 在同一窗口里再烧一码。
             if mode.answers_merged_prompt_with_otp() && totp_configured {
-                *otp_answered = true;
+                dialog.otp_answered = true;
             }
         }
     }
-    *auth_rounds += 1;
+    dialog.auth_rounds += 1;
     PromptAction::Answered
 }
 
@@ -1838,6 +1754,8 @@ pub async fn validate_sudo_timestamp(handle: &Handle<SshClient>) -> Result<(), S
         None,
         &mut never_cancels(),
         None,
+        None,
+        false,
     )
     .await?;
     if outcome.exit_code == 0 {
@@ -4663,30 +4581,6 @@ C:/Program Files/Git   100955784  60314920  40640864      60% /
     }
 
     #[test]
-    fn sudo_command_line_keeps_silent_prompt_on_the_pipe_path() {
-        // 无 PTY 时密码经管道预灌，`-p ''` 避免提示词污染输出——既有契约。
-        assert_eq!(
-            sudo_command_line(false, "ls -la"),
-            "sudo -S -p '' sh -c 'ls -la'"
-        );
-    }
-
-    #[test]
-    fn sudo_command_line_renders_detectable_prompt_on_the_pty_path() {
-        // PTY 密码读取器会冲掉预灌输入（TCSAFLUSH），兜底只能靠提示词检测；
-        // 提示词必须真的渲染且能被 PASSWORD_PROMPT_PATTERS 命中——`-p ''`
-        // 会让 sudo 在 TTY 上等一个永远等不到的密码，直到 exec 超时。
-        let line = sudo_command_line(true, "ls -la");
-        assert!(!line.contains("-p ''"));
-        assert!(line.contains(SUDO_PTY_PROMPT));
-        assert!(line.starts_with("sudo -S -p '"));
-        assert!(line.ends_with("sh -c 'ls -la'"));
-        // 提示词必须命中内置密码提示匹配（watcher 分类的前提）。
-        let lowered = SUDO_PTY_PROMPT.to_lowercase();
-        assert!(PASSWORD_PROMPT_PATTERS.iter().any(|p| lowered.contains(p)));
-    }
-
-    #[test]
     fn strip_sudo_pty_prompt_removes_only_leading_prompt_echoes() {
         // 认证后命令输出从提示词同一行继续：单次提示词被剥掉。
         assert_eq!(
@@ -4788,28 +4682,6 @@ C:/Program Files/Git   100955784  60314920  40640864      60% /
     }
 
     #[test]
-    fn deferred_otp_retry_plan_respects_the_deadline_and_grace() {
-        assert_eq!(
-            plan_otp_retry(Duration::from_secs(5), Duration::from_secs(10)),
-            OtpRetryPlan::Wait
-        );
-        // Next window past the deadline but inside the one-window grace.
-        assert_eq!(
-            plan_otp_retry(Duration::from_secs(30), Duration::from_secs(10)),
-            OtpRetryPlan::Extend
-        );
-        assert_eq!(
-            plan_otp_retry(Duration::from_secs(80), Duration::from_secs(10)),
-            OtpRetryPlan::Extend
-        );
-        // Beyond the grace (e.g. a static/foreign secret): fail fast.
-        assert_eq!(
-            plan_otp_retry(Duration::from_secs(81), Duration::from_secs(10)),
-            OtpRetryPlan::TooLate
-        );
-    }
-
-    #[test]
     fn password_already_answered_downgrades_a_coalesced_chunk_to_otp() {
         // Pipe lane: password prompt + OTP prompt in one chunk after the
         // pre-piped password. The OTP half must still be actionable.
@@ -4830,40 +4702,6 @@ C:/Program Files/Git   100955784  60314920  40640864      60% /
             effective_prompt_kind(PromptKind::Totp, false),
             PromptKind::Totp
         );
-    }
-
-    #[test]
-    fn deferred_otp_deadline_is_extended_at_most_once() {
-        let now = tokio::time::Instant::now();
-        let mut deadline = now + Duration::from_secs(10);
-        let mut extended = false;
-        let mut pending = None;
-
-        // 30s window edge: past the 10s deadline, inside the grace.
-        let at = unix_now() + 30;
-        schedule_deferred_otp(
-            &mut pending,
-            &mut deadline,
-            &mut extended,
-            PromptKind::Totp,
-            at,
-        )
-        .expect("one extension is allowed");
-        assert!(pending.is_some());
-        assert!(extended);
-        assert!(deadline > now + Duration::from_secs(10));
-
-        // A later boundary that still misses the (extended) deadline fails
-        // instead of extending the wait again forever.
-        let error = schedule_deferred_otp(
-            &mut pending,
-            &mut deadline,
-            &mut extended,
-            PromptKind::Totp,
-            unix_now() + 200,
-        )
-        .expect_err("second extension must be refused");
-        assert!(error.contains("one-time code was already used"), "{error}");
     }
 
     #[test]

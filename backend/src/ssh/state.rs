@@ -24,6 +24,15 @@ pub(super) struct SessionEntry {
     /// Live Quick Sudo / 2FA orchestration, updatable at runtime through
     /// `ssh/settings/set` and shared by the terminal and exec paths.
     pub(super) orchestration: Arc<RwLock<SudoAuth>>,
+    /// Privilege lane for sudo-lane commands, probed once per session with
+    /// [`sudo_lane::SUDO_LANE_PROBE`] and cleared when Quick Sudo settings
+    /// change. `None` = not probed yet.
+    pub(super) sudo_lane: Mutex<Option<sudo_lane::SudoLane>>,
+    /// Persistent privileged shell for the session's sudo-lane commands
+    /// (`exec::SudoShell`): sudo authenticates once, later commands run
+    /// inside it. `None` until the first such command and after every
+    /// teardown; the lock serialises the commands run on it.
+    pub(super) sudo_shell: Arc<AsyncMutex<Option<exec::SudoShell>>>,
     /// In-terminal Quick Sudo watcher. Shared so `sync_auto_sudo` can attach
     /// or detach it at runtime (a password configured after the session was
     /// opened, or the Quick Sudo toggle, must apply without reconnecting);

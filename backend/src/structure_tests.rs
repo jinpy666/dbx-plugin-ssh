@@ -37,7 +37,16 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // SSH signal（HUP→TERM→KILL）再关闭（预启动臂兜「exec 请求已发出未回执」
     // 的启动竞态；PTY 会话 sshd 关闭时已对进程组发信号，保持 EOF+CLOSE）。
     // -1：channel ledger 接线把4处通道打开收口为 open_session_guarded 同线调用。
-    ("exec.rs", 5230),
+    // -91：SFTP 切 sudo 卡死修复——sudo 启动标记/命令行/输出流下沉
+    // exec/sudo_start.rs，认证阶段看门狗/对话框状态/OTP 推迟下沉
+    // exec/sudo_auth_phase.rs；exec.rs 只留 run_to_completion 接线与提示应答循环。
+    // -75：会话级持久特权 shell（exec/sudo_shell.rs）——sudo exec 的开启/启动
+    // （start_sudo_exec）一并下沉 exec/sudo_start.rs，一次性 exec 与持久 shell
+    // 共用同一套认证编排。新文件各 <600 行，按通用预算登记；条目随之收紧。
+    // +4：持久 shell 的 key 公布行常与启动标记同块到达——run_to_completion 的
+    // 标记早退把同块里标记之后的字节交还调用方（exec/sudo_shell.rs 读 key，
+    // key 不再经进程参数传递）。
+    ("exec.rs", 5068),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -103,7 +112,11 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +13：channel ledger 接线（PTY 通道守卫/传输租约 ledger key/SFTP 守卫槽）。
     // +7：#373 读循环收尾接线 stop_session_forwards——自发断开时随会话
     //     teardown 会话绑定的端口映射（监听口释放/状态落 stopped）。
-    ("ssh/open_session.rs", 1126),
+    // +1：SFTP 切 sudo 卡死修复——会话级权限车道缓存 SessionEntry.sudo_lane
+    //     （构造字面量补 None；探测逻辑在 ssh/sudo_lane.rs）。
+    // +1：会话级持久特权 shell 槽位 SessionEntry.sudo_shell（构造字面量补 None；
+    //     路由在 ssh/sudo_shell_lane.rs、实现在 exec/sudo_shell.rs）。
+    ("ssh/open_session.rs", 1128),
     ("otp_store.rs", 1029),
     ("rdp/session.rs", 1024),
     ("x11.rs", 1024),

@@ -257,6 +257,8 @@ impl SshRuntime {
             phase_clock: phase_clock.clone(),
             transport_lease,
             orchestration: orchestration.clone(),
+            sudo_lane: Mutex::new(None),
+            sudo_shell: Arc::new(AsyncMutex::new(None)),
             auto_sudo: Arc::new(Mutex::new(None)),
             auto_sudo_approval: Arc::new(Mutex::new(None)),
             triggers: Arc::new(Mutex::new(None)),

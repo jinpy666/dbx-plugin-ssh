@@ -41,6 +41,14 @@ impl SshRuntime {
             .await
             .remove(session_id)
             .ok_or("SSH session was not found")?;
+        // 持久特权 shell 随会话回收：连接可能仍在池中供其它会话使用，不显式
+        // 关闭会留下一个无人使用的 root shell。正在其中执行命令时不动它——
+        // 会话条目随那个任务结束后释放，`SudoShell` 的析构会兜底关闭 channel。
+        if let Ok(mut slot) = session.sudo_shell.try_lock() {
+            if let Some(shell) = slot.take() {
+                shell.quit().await;
+            }
+        }
         // 限时投递：读循环可能正阻塞在死 transport 的 channel.data() 上且
         // 输入队列（容量 256）已被灌满——无超时的 send 会无限期挂起，而
         // disconnect_connection 是逐会话串行 await，一个僵尸会话就能拖死
