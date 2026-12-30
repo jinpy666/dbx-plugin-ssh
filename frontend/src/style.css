@@ -1519,8 +1519,8 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  /* 16ch 保底（含状态点）：失败窗格的错误徽标不再把主机名挤成 "split-host-0("；徽标自身可省略。 */
-  min-width: 16ch;
+  /* 标题可收缩：分屏组/田字窄格下优先保住关闭、最大化等操作按钮可见。 */
+  min-width: 0;
   flex: 1;
   overflow: hidden;
   white-space: nowrap;
@@ -1543,6 +1543,7 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 }
 .split-pane-close {
   margin-left: auto;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   border: 0;
@@ -1717,6 +1718,8 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .terminal-pane.batch-bar-open:has(.split-column.split-row) .terminal-host { bottom: calc(var(--dbx-split-height, 0px) + 42px); }
 .terminal-pane.marker-visible:has(.split-column.split-row) .terminal-host { bottom: calc(var(--dbx-split-height, 0px) + 24px); }
 .terminal-pane.batch-bar-open.marker-visible:has(.split-column.split-row) .terminal-host { bottom: calc(var(--dbx-split-height, 0px) + 66px); }
+.terminal-pane.batch-bar-tall:has(.split-column.split-row) .terminal-host { bottom: calc(var(--dbx-split-height, 0px) + 84px); }
+.terminal-pane.batch-bar-tall.marker-visible:has(.split-column.split-row) .terminal-host { bottom: calc(var(--dbx-split-height, 0px) + 108px); }
 .split-divider.split-divider-row {
   top: auto;
   bottom: calc(var(--dbx-split-height, 0px) - 3px);
@@ -1779,10 +1782,23 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 }
 .split-column.split-tile .split-pane { pointer-events: auto; }
 .split-column.split-tile .split-picker { pointer-events: auto; }
-/* 田字形：主窗格的底部状态条只铺主窗格那一格，不横跨到副窗格下面。 */
+/* 田字形：主窗格的底部状态条与浮层只铺主窗格那一格，不横跨到副窗格下面。 */
 .terminal-pane:has(.split-column.split-tile) .batch-bar,
-.terminal-pane:has(.split-column.split-tile) .terminal-command-marker { right: var(--dbx-tile-right, 0%); }
-.terminal-pane:has(.split-column.split-tile) .zmodem-status { right: calc(var(--dbx-tile-right, 0%) + 8px); }
+.terminal-pane:has(.split-column.split-tile) .terminal-command-marker {
+  right: var(--dbx-tile-right, 0%);
+  bottom: var(--dbx-tile-bottom, 0%);
+}
+.terminal-pane.batch-bar-open:has(.split-column.split-tile) .terminal-command-marker { bottom: calc(var(--dbx-tile-bottom, 0%) + 50px); }
+.terminal-pane.batch-bar-tall:has(.split-column.split-tile) .terminal-command-marker { bottom: calc(var(--dbx-tile-bottom, 0%) + 92px); }
+.terminal-pane:has(.split-column.split-tile) .zmodem-status {
+  right: calc(var(--dbx-tile-right, 0%) + 8px);
+  bottom: calc(var(--dbx-tile-bottom, 0%) + 8px);
+}
+.terminal-pane.marker-visible:has(.split-column.split-tile) .zmodem-status { bottom: calc(var(--dbx-tile-bottom, 0%) + 28px); }
+.terminal-pane.batch-bar-open:has(.split-column.split-tile) .zmodem-status { bottom: calc(var(--dbx-tile-bottom, 0%) + 50px); }
+.terminal-pane.batch-bar-open.marker-visible:has(.split-column.split-tile) .zmodem-status { bottom: calc(var(--dbx-tile-bottom, 0%) + 70px); }
+.terminal-pane.batch-bar-tall:has(.split-column.split-tile) .zmodem-status { bottom: calc(var(--dbx-tile-bottom, 0%) + 92px); }
+.terminal-pane.batch-bar-tall.marker-visible:has(.split-column.split-tile) .zmodem-status { bottom: calc(var(--dbx-tile-bottom, 0%) + 112px); }
 .split-column.split-tile .split-pane {
   min-width: 0;
   min-height: 0;
@@ -1842,3 +1858,170 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
 .terminal-pane.batch-bar-open .split-divider.split-divider-row { bottom: calc(var(--dbx-split-height, 0px) + 42px - 3px); }
 .terminal-pane.marker-visible .split-divider.split-divider-row { bottom: calc(var(--dbx-split-height, 0px) + 24px - 3px); }
 .terminal-pane.batch-bar-open.marker-visible .split-divider.split-divider-row { bottom: calc(var(--dbx-split-height, 0px) + 66px - 3px); }
+.terminal-pane.batch-bar-tall .split-column { bottom: 84px; }
+.terminal-pane.batch-bar-tall.marker-visible .split-column { bottom: 108px; }
+.terminal-pane.batch-bar-tall .split-divider.split-divider-row { bottom: calc(var(--dbx-split-height, 0px) + 84px - 3px); }
+.terminal-pane.batch-bar-tall.marker-visible .split-divider.split-divider-row { bottom: calc(var(--dbx-split-height, 0px) + 108px - 3px); }
+/* 田字模式下批量条/标记只占用主窗格所在格内部，不能把整个副屏网格往上顶（否则主/副格错位）。 */
+.terminal-pane:has(.split-column.split-tile) > .split-column { bottom: 0 !important; }
+
+/* —— 分屏插件侧人性化增强 —— */
+.split-pane { position: relative; }
+.split-pane.is-active {
+  border-color: color-mix(in srgb, var(--primary) 70%, var(--border));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.split-pane-title { cursor: text; }
+.split-pane-title:focus-visible { outline: 1px solid var(--primary); outline-offset: -1px; border-radius: 3px; }
+.split-pane-title-input {
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 20px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  outline: none;
+}
+.split-pane[data-state="reconnecting"] .split-pane-dot { background: #f59e0b; animation: split-pane-pulse 1s ease-in-out infinite; }
+@keyframes split-pane-pulse { 50% { opacity: 0.35; } }
+.split-pane-key {
+  flex: 0 0 auto;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+  white-space: nowrap;
+}
+.split-pane-order,
+.split-pane-order-btn { display: inline-flex; align-items: center; }
+.split-pane-order { gap: 1px; }
+.split-pane-order-btn,
+.split-pane-action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.split-pane-order-btn:hover,
+.split-pane-action:hover { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 10%, transparent); }
+.split-pane-action.is-muted { color: var(--destructive); }
+.split-pane-close { margin-left: 0; }
+.split-pane-reconnect-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--foreground);
+  background: color-mix(in srgb, #f59e0b 16%, var(--background));
+  border-top: 1px solid color-mix(in srgb, #f59e0b 45%, var(--border));
+}
+.split-pane-reconnect-bar.is-closed {
+  background: color-mix(in srgb, var(--destructive) 12%, var(--background));
+  border-top-color: color-mix(in srgb, var(--destructive) 40%, var(--border));
+}
+.split-pane-reconnect-error { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-pane-reconnect-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--background);
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.split-pane-reconnect-now:hover { border-color: var(--primary); color: var(--primary); }
+.split-broadcast-bar {
+  position: absolute;
+  top: 32px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 3px 6px 3px 8px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--foreground);
+  background: color-mix(in srgb, #f59e0b 28%, var(--background));
+  border: 1px solid color-mix(in srgb, #f59e0b 55%, var(--border));
+  border-radius: 999px;
+  box-shadow: 0 2px 10px rgb(0 0 0 / 25%);
+  pointer-events: auto;
+}
+.split-broadcast-bar > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.split-broadcast-off {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.split-broadcast-off:hover { background: color-mix(in srgb, var(--foreground) 15%, transparent); }
+.split-footer:has(.split-popover-anchor.is-open),
+.split-footer:focus-within { opacity: 1; }
+.split-footer-button.is-active { color: var(--foreground); background: color-mix(in srgb, var(--foreground) 12%, transparent); }
+/* 当前窗格最大化：保留主终端与其它窗格 DOM（不丢 xterm 历史），仅隐藏并用 flex 铺满。 */
+.terminal-pane.split-maximized > .terminal-host,
+.terminal-pane.split-maximized .split-divider,
+.terminal-pane.split-maximized .split-tile-main-slot,
+.terminal-pane.split-maximized .split-grid-bar { display: none !important; }
+.terminal-pane.split-maximized .split-picker { display: flex; z-index: 10; }
+.terminal-pane.split-maximized > .split-column,
+.terminal-pane.split-maximized > .split-column.split-tile,
+.terminal-pane.split-maximized > .split-column.split-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: none !important;
+  grid-template-rows: none !important;
+  inset: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  padding: 0 !important;
+  border-left: 0 !important;
+  background: var(--background);
+  pointer-events: auto !important;
+  z-index: 9;
+}
+.terminal-pane.split-maximized .split-column > .split-pane { display: none; }
+.terminal-pane.split-maximized .split-column > .split-pane.is-maximized {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.terminal-pane.split-maximized .split-column > .split-broadcast-bar { top: 32px; }
+.split-pane-head[draggable="true"] { cursor: grab; }
+.split-pane-head.is-drop-target { outline: 1px dashed var(--primary); outline-offset: -1px; background: color-mix(in srgb, var(--primary) 13%, var(--background)); }
+/* tile 模式下 split-column 默认 pointer-events:none/overflow:hidden：
+   放开工具条点击与已展开弹层，避免布局/快捷命令/广播按钮点不到或被裁切。 */
+.split-column.split-tile .split-footer { pointer-events: auto; }
+.split-column.split-tile:has(.split-popover-anchor.is-open) { overflow: visible; }

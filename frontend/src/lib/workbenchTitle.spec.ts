@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWorkbenchTitleSync, readListedConnectionName } from "./workbenchTitle";
+import { createWorkbenchTitleSync, readListedConnectionName, resolveWorkbenchTitle } from "./workbenchTitle";
 
 describe("workbenchTitle", () => {
   it("reads the current connection name from host and mock list payloads", () => {
@@ -56,5 +56,11 @@ describe("workbenchTitle", () => {
     });
     await sync("New name");
     expect(setTitle).toHaveBeenCalledWith("New name");
+  });
+
+  it("prefers a custom session title over the connection name and falls back when both are blank", () => {
+    expect(resolveWorkbenchTitle("  我的会话  ", "prod-ssh", "SSH")).toEqual({ title: "我的会话", shouldSync: true });
+    expect(resolveWorkbenchTitle("", " prod-ssh ", "SSH")).toEqual({ title: "prod-ssh", shouldSync: true });
+    expect(resolveWorkbenchTitle("   ", undefined, "SSH")).toEqual({ title: "SSH", shouldSync: false });
   });
 });

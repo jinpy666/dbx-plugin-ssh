@@ -215,7 +215,10 @@ describe("split frame router", () => {
     ]);
     pane.notifyMainDisconnected("conn-a");
     const byId = new Map(pane.panes.value.map((entry) => [entry.connectionId, entry]));
-    expect(byId.get("conn-a")?.state).toBe("closed");
+    expect(byId.get("conn-a")?.state).toBe("reconnecting");
+    expect(byId.get("conn-a")?.reconnectAttempt).toBe(1);
+    expect(byId.get("conn-b")?.state).toBe("connected");
+    pane.disposeAll();
     expect(byId.get("conn-b")?.state).toBe("connected");
   });
 

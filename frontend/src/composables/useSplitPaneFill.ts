@@ -34,6 +34,8 @@ export interface SplitPaneFillContext {
   router: SplitFrameRouter;
   /** 断开态落账由 useSplitPanes 提供（它同时管标题栏与帧队列）。 */
   markPaneClosed: (paneId: string, message: string) => void;
+  /** 替换已有窗格前取消其进行中的断线重连/计时器，避免旧回包接管新会话。 */
+  cancelReconnect?: (paneId: string) => void;
 }
 
 /** 解析 host.listConnections 响应（裸数组 / {connections} 双兼容），只保留 SSH 已保存连接。 */
@@ -74,7 +76,7 @@ function parseSavedSshConnections(payload: unknown): SplitSavedConnection[] {
   return rows;
 }
 
-export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed }: SplitPaneFillContext) {
+export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, markPaneClosed, cancelReconnect }: SplitPaneFillContext) {
   const pickOpen = ref(false);
   const pickLoading = ref(false);
   const pickRows = ref<SplitPaneSessionSummary[]>([]);
@@ -128,6 +130,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
       const record: SplitPaneRecord = {
         id: paneId,
         sessionId: "",
+        terminalKey: "",
         connectionId: "",
         ownerWorkbenchId: workbenchId,
         title: deps.t("splitPanePaneTitle", { n: panes.value.length + created.length + 2 }),
@@ -225,6 +228,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     host?: string;
     username?: string;
     port?: number;
+    subtitle?: string;
     title?: string;
     reopenBeforeOpen?: boolean;
     reopenIfFailed?: boolean;
@@ -243,11 +247,13 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     const host = typeof options.host === "string" && options.host ? options.host : "";
     const user = typeof options.username === "string" && options.username ? options.username : "";
     const endpoint = user && host ? `${user}@${host}` : host || "";
-    const subtitle = typeof options.port === "number" && options.port > 0 && endpoint ? `${endpoint}:${options.port}` : endpoint;
+    const fallbackSubtitle = typeof options.port === "number" && options.port > 0 && endpoint ? `${endpoint}:${options.port}` : endpoint;
+    const subtitle = options.subtitle?.trim() || fallbackSubtitle;
     let internal: SplitPaneInternal;
     let created: SplitPaneRecord | null = null;
     let oldSessionId = "";
     if (existing) {
+      cancelReconnect?.(existing.record.id);
       const previous = existing.record;
       const pending = pendingOpens.get(existing);
       // 并发替换沿用首次替换前仍存活的旧会话，防止中间请求把 requestedSessionId
@@ -265,6 +271,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
       runtime.replayInFlight = false;
       const index = panes.value.findIndex((entry) => entry.id === previous.id);
       internal.record.sessionId = requestedSessionId;
+      internal.record.terminalKey = requestedSessionId;
       internal.record.connectionId = options.connectionId;
       internal.record.ownerWorkbenchId = workbenchId;
       internal.record.title = options.title?.trim() || deps.t("splitPanePaneTitle", { n: (index >= 0 ? index : panes.value.length) + 2 });
@@ -280,6 +287,7 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
       const record: SplitPaneRecord = {
         id: paneId,
         sessionId: requestedSessionId,
+        terminalKey: requestedSessionId,
         connectionId: options.connectionId,
         ownerWorkbenchId: workbenchId,
         title: options.title?.trim() || deps.t("splitPanePaneTitle", { n: panes.value.length + 2 }),
@@ -361,15 +369,18 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
         return;
       }
       closeOldSession();
+      if (internal.record.state !== "connecting") {
+        closeSessionQuietly(actual);
+        return;
+      }
       if (actual !== requestedSessionId) {
         // 后端改写了会话 id（requestedSessionId 被占用等）：以返回值为准。
         internal.record.sessionId = actual;
+        internal.record.terminalKey = actual;
         router.bindSession(actual, internal);
       }
-      if (internal.record.state === "connecting") {
-        internal.record.state = "connected";
-        syncRecord(internal.record);
-      }
+      internal.record.state = "connected";
+      syncRecord(internal.record);
     } catch (cause) {
       if (pendingOpens.get(internal)?.token !== openToken) return;
       pendingOpens.delete(internal);
@@ -389,6 +400,22 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     const connectionId = deps.connectionId();
     if (!connectionId || !deps.workbenchId() || !deps.connected()) return;
     await openPaneSession({ targetPaneId: paneId ?? null, connectionId, originSessionId: deps.mainSessionId() });
+  }
+
+  /** 「复制当前窗格为独立会话」：以该窗格的连接/会话为来源，新建一个独立副屏。 */
+  async function duplicatePane(paneId: string): Promise<void> {
+    if (!deps.isSshMode()) {
+      deps.notify(deps.t("splitPaneSshOnly"));
+      return;
+    }
+    const source = internals.get(paneId);
+    if (!source || source.record.mirrored || source.record.state !== "connected" || !source.record.connectionId) return;
+    await openPaneSession({
+      targetPaneId: null,
+      connectionId: source.record.connectionId,
+      originSessionId: source.record.sessionId,
+      title: source.record.title,
+    });
   }
 
   /** 选择器点击某条存活会话：以该会话为来源复制新会话，挂到目标窗格或新窗格。 */
@@ -446,6 +473,8 @@ export function useSplitPaneFill({ deps, panes, splitOpen, internals, router, ma
     attachPane,
     attachSavedConnection,
     cloneSessionInto,
+    duplicatePane,
+    openPaneSession,
   };
 }
 

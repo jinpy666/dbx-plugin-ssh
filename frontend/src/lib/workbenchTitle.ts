@@ -18,6 +18,18 @@ export function readListedConnectionName(payload: unknown, connectionId: string)
   return "";
 }
 
+export function resolveWorkbenchTitle(
+  customTitle: string,
+  connectionName: string | undefined,
+  fallback: string,
+): { title: string; shouldSync: boolean } {
+  const custom = customTitle.trim();
+  if (custom) return { title: custom, shouldSync: true };
+  const connection = connectionName?.trim() ?? "";
+  if (connection) return { title: connection, shouldSync: true };
+  return { title: fallback, shouldSync: false };
+}
+
 export function createWorkbenchTitleSync(api: WorkbenchTitleApi): (name: string) => Promise<void> {
   let sessionSuffix: Promise<string> | undefined;
   let revision = 0;

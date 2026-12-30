@@ -31,6 +31,7 @@ describe("ssh pluginStore wiring", () => {
         "ssh-sftp-side-tab",
         "ssh-sftp-side-collapsed",
         "ssh-split-group-layout",
+    "ssh-split-layout-templates",
         "ssh-terminal-select-copy",
         "ssh-keyword-highlight",
         // 关键词显示方式（#180）：与 pluginStore 白名单镜像同步。

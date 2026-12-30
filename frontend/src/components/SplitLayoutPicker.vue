@@ -14,7 +14,7 @@
 import { computed, ref } from "vue";
 
 const props = defineProps<{
-  /** 含主窗格在内的总窗格上限（剩余配额 + 1，已按分屏组上限截断）。 */
+  /** 含主窗格在内的最终总窗格上限（默认分屏组上限 SPLIT_GROUP_MAX）。 */
   maxTotal: number;
   t: (key: string, values?: Record<string, string | number>) => string;
 }>();
@@ -26,6 +26,7 @@ const LAYOUT_ROWS = 4;
 const columnOptions = Array.from({ length: LAYOUT_COLS }, (_, index) => index + 1);
 const rowOptions = Array.from({ length: LAYOUT_ROWS }, (_, index) => index + 1);
 
+const anchor = ref<HTMLElement>();
 /** 默认停在 1×1（只含主窗格），鼠标进入矩阵后再铺选区。 */
 const hoverRow = ref(1);
 const hoverCol = ref(1);
@@ -54,15 +55,21 @@ function highlight(row: number, col: number): void {
   hoverCol.value = col;
 }
 
-function pick(): void {
+function onMouseLeave(): void {
+  // 键盘焦点仍在矩阵内时保留高亮，避免 Enter 触发的格子与提示不一致。
+  if (anchor.value?.contains(document.activeElement)) return;
+  highlight(1, 1);
+}
+
+function pick(row = hoverRow.value, col = hoverCol.value): void {
   // 只选 1 格意味着「只有主窗格」，没有可分的，点了也不该有任何动作。
-  if (total.value < 2) return;
-  emit("create", hoverRow.value, hoverCol.value);
+  if (Math.min(row * col, maxTotal.value) < 2) return;
+  emit("create", row, col);
 }
 </script>
 
 <template>
-  <div class="split-layout-picker" @mouseleave="highlight(1, 1)">
+  <div ref="anchor" class="split-layout-picker" @mouseleave="onMouseLeave">
     <button
       v-for="cell in cells"
       :key="cell.key"
@@ -72,7 +79,7 @@ function pick(): void {
       :aria-label="`${cell.col} × ${cell.row}`"
       @mouseenter="highlight(cell.row, cell.col)"
       @focus="highlight(cell.row, cell.col)"
-      @click="pick"
+      @click="pick(cell.row, cell.col)"
     />
     <p class="split-layout-preview-hint" :class="{ 'is-clamped': clamped }">
       {{ hoverCol }} × {{ hoverRow }} · {{ hint }}

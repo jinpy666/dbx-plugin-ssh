@@ -65,5 +65,21 @@ export function useSplitGroupLayout(panes: Ref<Array<{ id: string; connectionId:
     writeLayout(layout.value);
   }
 
-  return { columns, setColumns, orderTargets, movePane };
+  /** 拖拽窗格标题互换位置（同样以 pane.id 为 key，不重建终端）。 */
+  function swapPanes(sourceId: string, targetId: string): void {
+    if (sourceId === targetId) return;
+    const from = panes.value.findIndex((pane) => pane.id === sourceId);
+    const to = panes.value.findIndex((pane) => pane.id === targetId);
+    if (from < 0 || to < 0) return;
+    const next = [...panes.value];
+    [next[from], next[to]] = [next[to], next[from]];
+    panes.value = next as typeof panes.value;
+    layout.value = {
+      ...layout.value,
+      order: mergeLayoutOrder(next.map((pane) => pane.connectionId), layout.value.order),
+    };
+    writeLayout(layout.value);
+  }
+
+  return { columns, setColumns, orderTargets, movePane, swapPanes };
 }

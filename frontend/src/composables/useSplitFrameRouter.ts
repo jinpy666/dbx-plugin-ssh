@@ -51,13 +51,15 @@ export interface SplitFrameRouter {
   reset: () => void;
 }
 
+type MarkPaneClosed = (paneId: string, message: string, state?: string) => void;
+
 /** 新建窗格运行时（useSplitPanes / useSplitPaneFill / useSplitGroup 共用同一份形状）。 */
 export function createPaneRuntime(paneId: string): SplitPaneRuntime {
   return { paneId, lastSequence: 0, pending: new Map(), pendingBytes: 0, replayInFlight: false };
 }
 
 export function useSplitFrameRouter(
-  markPaneClosed: (paneId: string, message: string) => void,
+  markPaneClosed: MarkPaneClosed,
   createOutputDecoder?: (connectionId: string) => (data: Uint8Array) => Uint8Array,
 ): SplitFrameRouter {
   const sessionIndex = new Map<string, SplitPaneInternal>();
@@ -145,7 +147,7 @@ export function useSplitFrameRouter(
         flushDataRun();
         const state = decoder.decode(frame.data);
         if (state !== "directory-tracking-unavailable") {
-          markPaneClosed(runtime.paneId, controlText(state));
+          markPaneClosed(runtime.paneId, controlText(state), state);
         }
         continue;
       }
