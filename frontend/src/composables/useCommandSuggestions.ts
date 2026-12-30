@@ -14,7 +14,7 @@ import { figCompletionSource, figSpecProvider } from "../lib/completion/fig/figC
 import { GeneratorScheduler } from "../lib/completion/fig/generatorScheduler";
 import { resolveCompletionKey, type CompletionKeyboardState } from "../lib/completion/keyboard";
 import { withShellBuiltinsSource, detectShellKind } from "../lib/completion/shell/shellBuiltins";
-import { createTerminalShellSniffer } from "../lib/completion/shell/shellSniff";
+import { createEraseShellKindSniffer, createTerminalShellSniffer } from "../lib/completion/shell/shellSniff";
 import { createEngineRunner } from "../lib/completion/worker/engineRunner";
 import { withDescriptionOverlay } from "../lib/completion/i18n/descriptionOverlay";
 import { pluginStore, loadCompletionEngine } from "../lib/pluginStore";
@@ -82,6 +82,8 @@ export function useCommandSuggestions(options: {
 // 依赖，状态与调度仍在本 composable。
 const { suggestionViewport, readTerminalCellFrame, readTerminalSuggestionAnchor } = useTerminalSuggestionAnchor({ terminal: terminalGet, getTerminalHost });
 const sniffTerminalShell = createTerminalShellSniffer(terminalGet);
+// 整行替换擦除分支（#378）：Windows 采样 + POSIX 形态 + 程序名兜底。
+const eraseShellKind = createEraseShellKindSniffer(terminalGet, getLocalShellEraseKind);
 
 // 命令输入建议浮层（P1-1）运行时状态：条目/选中项/光标锚点与抑制门锁存。
 // 开关与长度上下限的权威值在上方 suggestions*State（sidecar 偏好）。
@@ -568,18 +570,16 @@ function handleSuggestionKey(event: KeyboardEvent): boolean {
 }
 
 /** 把当前输入行替换为建议命令（readline 清行后重新写入）。清行字节按 shell
- *  行编辑能力选择（issue #317）：POSIX/未知 shell 用 Ctrl+U（\u0015，bash/
- *  zsh/busybox/fish 均默认绑定为删至行首）；Windows PowerShell 的 PSReadLine
- *  Windows 编辑模式不绑定 Ctrl+U、cmd 的 cooked 行编辑同样不认它——那里
- *  Ctrl+U 是 no-op，替换文本会追加到现有行上（上下键切历史越拼越乱），
- *  改用 Ctrl+Home+Ctrl+End（PSReadLine Windows 模式默认绑定，与模型无关地
- *  清整行）或按模型长度退格（cmd）。pendingTerminalInput 是纯键入模型，Tab
- *  补全/历史展开等回显改写不进模型，按模型长度退格会擦不干净或擦过头——
- *  Ctrl+U 让远端 readline 自己删，天然与屏幕一致（issue #169），仅在不认
- *  Ctrl+U 的 shell 上退化到模型。 */
+ *  行编辑能力选择（issue #317）：POSIX/未知 shell 用 Ctrl+U（\u0015）；而
+ *  Windows PSReadLine/cmd cooked 不认 Ctrl+U——单发会追加，改用
+ *  Ctrl+Home+Ctrl+End 或模型退格（cmd）。采样判出 POSIX 提示符（含本地
+ *  PowerShell/cmd 里进入的 wsl/bash，issue #378）时固定走 Ctrl+U、跳过
+ *  程序名兜底。pendingTerminalInput 是纯键入模型（Tab 补全/历史展开等回显
+ *  改写不进模型，按模型长度退格会擦不干净或擦过头）——Ctrl+U 让远端
+ *  readline 自己删，天然与屏幕一致（issue #169）。 */
 function replaceTerminalLineWith(nextLine: string, pressEnter: boolean) {
   if (!terminalGet()) return;
-  const erase = terminalLineEraseSequence(sniffTerminalShell() ?? getLocalShellEraseKind(), getPendingTerminalInput().length);
+  const erase = terminalLineEraseSequence(eraseShellKind(), getPendingTerminalInput().length);
   const payload = erase + nextLine + (pressEnter ? "\r" : "");
   setPendingTerminalInput(pressEnter ? "" : nextLine);
   if (pressEnter) {
