@@ -359,6 +359,7 @@ import { createCrossSurfaceStorageReader, subscribeStorageEvents } from "./lib/a
 import { attachWebglRenderer, loadWebglEnabled, persistWebglEnabled, syncWebglRenderer, type WebglRecoveryOptions, type WebglRendererLike } from "./lib/terminalWebgl";
 import { activeProfileId, loadTerminalAppearance, persistTerminalAppearance, terminalOptionPatch, type TerminalAppearanceState } from "./lib/terminalAppearance";
 import { LineTrustTracker, readTerminalEchoBeforeCursor, readTerminalPromptSlice, terminalWordEditingInput } from "./lib/terminalWordEditing";
+import { advanceSplitSuggestionLine } from "./lib/splitSuggestionLine";
 import { BUILTIN_TERMINAL_SCHEMES, schemeTone } from "./lib/terminalScheme";
 import {
   loadTerminalBehavior,
@@ -1115,30 +1116,29 @@ const {
   resetSuggestionsForSession,
   ignoreSuggestion,
 } = useCommandSuggestions({
-  terminal: () => terminal,
-  getTerminalHost: () => terminalHost.value,
-  sendTerminalBytes,
-  getPendingTerminalInput: () => pendingTerminalInput,
-  isInputLineTrusted: () => !lineTrustTracker.untrusted,
+  terminal: () => splitSuggestionTerminal(),
+  getTerminalHost: () => splitSuggestionHost(),
+  sendTerminalBytes: (data) => sendSuggestionTerminalBytes(data),
+  getPendingTerminalInput: () => (splitSuggestionPaneId() ? splitSuggestionState()?.line ?? "" : pendingTerminalInput),
+  isInputLineTrusted: () => (splitSuggestionPaneId() ? !splitSuggestionState()?.tracker.untrusted : !lineTrustTracker.untrusted),
   getLocale: () => locale.value,
-  setPendingTerminalInput: (value) => {
-    pendingTerminalInput = value;
-    lineTrustTracker.reset(true);
-    // 同 trackPendingInput：整行替换（回填/接受）也改变行空态。
-    promptHintsLineEmpty.value = value === "";
-    flagHintLine.value = value;
-  },
+  setPendingTerminalInput: (value) => setSuggestionPendingInput(value),
   commandRunning,
-  isTerminalTransferBusy: () => terminalTransferBusy.value,
+  isCommandRunning: () => (splitSuggestionPaneId() ? false : commandRunning.value),
+  isTerminalTransferBusy: () => (splitSuggestionPaneId() ? false : terminalTransferBusy.value),
   terminalCwd, commandHistory, quickCommands,
   suggestionsEnabledState, suggestionMinCharsState, suggestionMaxCharsState,
   session,
-  getSessionId: () => session.value?.sessionId ?? localSession.value?.sessionId ?? serialSession.value?.sessionId ?? "",
-  getLocalSessionId: () => localSession.value?.sessionId,
+  getSessionId: () =>
+    splitSuggestionPaneId()
+      ? splitSuggestionPane()?.sessionId ?? ""
+      : session.value?.sessionId ?? localSession.value?.sessionId ?? serialSession.value?.sessionId ?? "",
+  getSshSessionId: () => (splitSuggestionPaneId() ? undefined : session.value?.sessionId),
+  getLocalSessionId: () => (splitSuggestionPaneId() ? undefined : localSession.value?.sessionId),
   // issue #317：本地 Windows shell（PSReadLine/cmd 不认 Ctrl+U 清行）的
-  // 行清字节能力兜底；SSH 会话恒 null（readline Ctrl+U 语义不变）。
+  // 行清字节能力兜底；SSH 会话（含分屏窗格）恒 null（readline Ctrl+U 语义不变）。
   getLocalShellEraseKind: () =>
-    isLocalMode.value ? shellKindFromProgramName(localSession.value?.shell) : null,
+    splitSuggestionPaneId() ? null : isLocalMode.value ? shellKindFromProgramName(localSession.value?.shell) : null,
   persistCommandHistory,
   isHistoryPanelOpen: () => historyPanelOpen.value,
   updateHistoryPanelFilter,
@@ -1146,10 +1146,11 @@ const {
   syncHistoryPanelAnchor: () => { historyPanelAnchor.value = readTerminalSuggestionAnchor(); },
   // 数据分工（#138 批 2）：ghost 开启时前缀延伸命中让位行内 ghost，模糊
   // 浮层不弹。ghostEnabled 在下方 useGhostSuggest 才创建，惰性求值闭包
-  // 仅在 onData 期调用，无初始化顺序问题。
-  inlineGhostActive: () => ghostEnabled.value,
+  // 仅在 onData 期调用，无初始化顺序问题；分屏窗格不做行内 ghost，关闭
+  // 让位后历史建议/结构化补全照常显示。
+  inlineGhostActive: () => (splitSuggestionPaneId() ? false : ghostEnabled.value),
   // 终端交互提示待答（issue #150 及其反馈扩展）：询问输入/选择处不开建议/补全。
-  isInteractivePromptPending: () => interactivePromptGatePending(),
+  isInteractivePromptPending: () => interactivePromptGatePending(splitSuggestionTerminal()),
 });
 
 // —— 快速命令数据面（M32-A3）：RPC 全部留在 App，编辑器/导入视图在
@@ -1909,6 +1910,123 @@ const {
   activePaneId: splitPaneActivePaneId,
 } = splitPane;
 useSplitShortcuts(splitPane);
+// —— 分屏窗格命令建议/补全上下文：全局只保留一份 useCommandSuggestions，
+// 当前激活窗格有自己的行缓冲（含回显失配恢复）与锚点；切回主终端/其他窗格
+// 时复位浮层。 ——
+interface SplitSuggestionLine {
+  sessionId: string;
+  line: string;
+  tracker: LineTrustTracker;
+}
+const splitSuggestionLines = new Map<string, SplitSuggestionLine>();
+
+function splitSuggestionPaneId(): string | null {
+  return splitPaneActivePaneId.value;
+}
+function splitSuggestionPane() {
+  const id = splitPaneActivePaneId.value;
+  return id ? splitPaneRecords.value.find((entry) => entry.id === id) : undefined;
+}
+function splitSuggestionStateFor(paneId: string, sessionId: string): SplitSuggestionLine {
+  let state = splitSuggestionLines.get(paneId);
+  if (!state || state.sessionId !== sessionId) {
+    state = { sessionId, line: "", tracker: new LineTrustTracker() };
+    splitSuggestionLines.set(paneId, state);
+  }
+  return state;
+}
+function splitSuggestionState(): SplitSuggestionLine | undefined {
+  const pane = splitSuggestionPane();
+  return pane?.sessionId ? splitSuggestionStateFor(pane.id, pane.sessionId) : undefined;
+}
+function splitSuggestionTerminal(): Terminal | undefined {
+  const id = splitPaneActivePaneId.value;
+  return id ? splitPane.runtimeFor(id)?.terminal : terminal;
+}
+function splitSuggestionHostFor(paneId: string): HTMLElement | null | undefined {
+  const parent = splitPane.runtimeFor(paneId)?.terminal?.element?.parentElement;
+  if (parent instanceof HTMLElement) return parent;
+  return document.querySelector<HTMLElement>(`.split-pane[data-split-pane-id="${paneId}"] .split-pane-host`);
+}
+function splitSuggestionHost(): HTMLElement | null | undefined {
+  const id = splitPaneActivePaneId.value;
+  return id ? splitSuggestionHostFor(id) : terminalHost.value;
+}
+function setSuggestionPendingInput(value: string): void {
+  if (splitSuggestionPaneId()) {
+    const state = splitSuggestionState();
+    if (state) {
+      state.line = value;
+      state.tracker.reset(true);
+    }
+    return;
+  }
+  pendingTerminalInput = value;
+  lineTrustTracker.reset(true);
+  // 同 trackPendingInput：整行替换（回填/接受）也改变行空态。
+  promptHintsLineEmpty.value = value === "";
+  flagHintLine.value = value;
+}
+function sendSuggestionTerminalBytes(bytes: Uint8Array): void {
+  const id = splitSuggestionPaneId();
+  if (!id) {
+    sendTerminalBytes(bytes);
+    return;
+  }
+  const pane = splitSuggestionPane();
+  if (!pane || pane.state !== "connected" || !splitPane.runtimeFor(id)?.terminal) return;
+  const text = new TextDecoder().decode(bytes);
+  if (/[^\x00-\x7f]/.test(text)) {
+    const encoded = encodeSplitPaneText(pane.connectionId, text);
+    if (encoded instanceof Uint8Array) {
+      if (splitSuggestionPaneId() === id && splitSuggestionPane()?.sessionId === pane.sessionId) {
+        splitPane.handlePaneInput(id, encoded);
+      }
+      return;
+    }
+    void encoded.then((value) => {
+      if (splitSuggestionPaneId() === id && splitSuggestionPane()?.sessionId === pane.sessionId) {
+        splitPane.handlePaneInput(id, value);
+      }
+    }).catch((cause: unknown) => showError(cause, "terminal"));
+    return;
+  }
+  splitPane.handlePaneInput(id, bytes);
+}
+function handleSplitTerminalInputData(paneId: string, data: string): void {
+  const pane = splitPaneRecords.value.find((entry) => entry.id === paneId);
+  if (!pane?.sessionId || pane.state !== "connected") return;
+  if (splitPaneActivePaneId.value !== paneId) splitPane.setActivePane(paneId);
+  const state = splitSuggestionStateFor(paneId, pane.sessionId);
+  const term = splitPane.runtimeFor(paneId)?.terminal;
+  state.tracker.onInput(data, state.line, readTerminalPromptSlice(term));
+  const lineBefore = state.line;
+  state.line = advanceSplitSuggestionLine(state.line, data);
+  completionController.lineChanged();
+  refreshSuggestionsAfterInput(data, lineBefore);
+}
+function splitSuggestionKey(paneId: string | null): string {
+  const pane = paneId ? splitPaneRecords.value.find((entry) => entry.id === paneId) : undefined;
+  return pane ? `${pane.id}:${pane.sessionId ?? ""}:${pane.terminalKey ?? ""}:${pane.state}` : "";
+}
+let activeSplitSuggestionKey = "";
+watch(splitPaneActivePaneId, (id) => {
+  activeSplitSuggestionKey = splitSuggestionKey(id);
+  resetSuggestionsForSession();
+}, { flush: "sync" });
+watch(splitPaneRecords, (panes) => {
+  const live = new Set(panes.map((entry) => entry.id));
+  for (const id of splitSuggestionLines.keys()) {
+    if (!live.has(id)) splitSuggestionLines.delete(id);
+  }
+  if (splitPaneActivePaneId.value) {
+    const nextKey = splitSuggestionKey(splitPaneActivePaneId.value);
+    if (nextKey !== activeSplitSuggestionKey) {
+      activeSplitSuggestionKey = nextKey;
+      resetSuggestionsForSession();
+    }
+  }
+});
 // —— 跨会话分屏菜单（工具条「服务器监控」旁的一级入口 + 右键）——
 const splitPaneMenuOpen = ref(false);
 /** 还能再开几个窗格（含主窗格上限 SPLIT_GROUP_MAX）。 */
@@ -4012,6 +4130,29 @@ function createSplitPaneTerminal(paneId: string) {
   paneTerminal.loadAddon(paneFit);
   paneTerminal.loadAddon(new Unicode11Addon());
   paneTerminal.unicode.activeVersion = "11";
+  const originalWrite = paneTerminal.write.bind(paneTerminal);
+  paneTerminal.write = ((data: string | Uint8Array, callback?: () => void) => {
+    const state = splitSuggestionLines.get(paneId);
+    const settledEpoch = state?.tracker.inputEpoch ?? 0;
+    originalWrite(data, () => {
+      callback?.();
+      const current = splitSuggestionLines.get(paneId);
+      const pane = splitPaneRecords.value.find((entry) => entry.id === paneId);
+      if (current && pane?.sessionId === current.sessionId) {
+        const recovered = current.tracker.tryRecoverOnSettle(settledEpoch, readTerminalPromptSlice(paneTerminal));
+        if (recovered !== null) {
+          current.line = recovered;
+          if (recovered && splitPaneActivePaneId.value === paneId) {
+            refreshSuggestionsAfterInput(recovered.slice(-1), recovered.slice(0, -1));
+          }
+        }
+      }
+      if (splitPaneActivePaneId.value === paneId) syncSuggestionAnchorsOnSettle();
+    });
+  }) as typeof paneTerminal.write;
+  paneTerminal.onData((data) => {
+    if (data) handleSplitTerminalInputData(paneId, data);
+  });
   // 分屏与主终端一致的选中复制 / 键盘复制粘贴（Ctrl+V 放行原生 paste 事件）。
   paneTerminal.onSelectionChange(() => {
     if (!terminalBehavior.value.copyOnSelect || !paneTerminal.hasSelection()) return;
@@ -4022,6 +4163,25 @@ function createSplitPaneTerminal(paneId: string) {
   });
   paneTerminal.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
+    if (splitPaneActivePaneId.value !== paneId) splitPane.setActivePane(paneId);
+    if (splitPaneActivePaneId.value === paneId) {
+      const consume = () => {
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      };
+      if (completionOpen.value && handleCompletionKey(event)) return consume();
+      if (suggestionOpen.value && handleSuggestionKey(event)) return consume();
+      const combo = keyComboFromEvent(event);
+      const hotkey = combo ? matchTerminalHotkey(terminalHotkeys.value, combo) : null;
+      if (hotkey === "completions") {
+        if (!(historyPanelOpen.value || searchOpen.value) && paneTerminal.buffer.active.type !== "alternate") {
+          dismissPromptHints();
+          openCompletionsManually();
+        }
+        return consume();
+      }
+    }
     const action = resolveTerminalKeyAction({
       mod: applePlatform ? event.metaKey : event.ctrlKey,
       shiftKey: event.shiftKey,
@@ -10129,9 +10289,9 @@ function passwordPromptOnScreen(): boolean {
 // 终端交互提示采样（issue #150 及其反馈扩展）：光标行邻域命中询问输入/
 // 选择提示（动态码、密码、选择菜单、y/n 确认）→「交互待答态」。纯判定在
 // lib/interactivePromptGuard，这里只做 xterm buffer 读取。
-function interactivePromptOnScreen(): boolean {
+function interactivePromptOnScreen(term: Terminal | undefined = terminal): boolean {
   try {
-    const buffer = terminal?.buffer.active;
+    const buffer = term?.buffer.active;
     if (!buffer || buffer.type !== "normal") return false;
     const row = buffer.baseY + Math.min(buffer.cursorY, buffer.length - 1);
     return interactivePromptNearCursor(row, (line) => buffer.getLine(line)?.translateToString(true) ?? "");
@@ -10141,10 +10301,10 @@ function interactivePromptOnScreen(): boolean {
 }
 /** 「终端交互提示待答」门：交互提示行在场（远端询问输入/要求选择）或连接
  *  挑战弹窗未决（host-key/连接挑战 workbench 回退）任一成立。惰性求值：仅
- *  键入/按键期采样，无 setup 顺序约束。 */
-function interactivePromptGatePending(): boolean {
+ *  键入/按键期采样，无 setup 顺序约束；分屏上下文传入活动窗格终端。 */
+function interactivePromptGatePending(term: Terminal | undefined = terminal): boolean {
   return isInteractivePromptPending({
-    promptLineOnScreen: interactivePromptOnScreen(),
+    promptLineOnScreen: interactivePromptOnScreen(term),
     challengeDialogPending: !!hostKeyPrompt.value,
   });
 }
@@ -10921,7 +11081,34 @@ function flagHintsSource(command: string): string {
               @host-contextmenu="(event) => onSplitPaneHostContextMenu(entry.id, event)"
               @host-middleclick="(event) => onSplitPaneHostMiddleClick(entry.id, event)"
               @host-wheel="(event) => adjustTerminalZoom(event.deltaY < 0 ? 1 : -1)"
-            />
+            >
+              <template #overlay>
+                <template v-if="splitPaneActivePaneId === entry.id">
+                  <CommandSuggestions
+                    v-if="suggestionOpen && suggestionItems.length"
+                    :items="suggestionItems"
+                    :active-index="suggestionActiveIndex"
+                    :anchor="suggestionAnchor"
+                    :viewport="suggestionViewport"
+                    :t="t"
+                    @activate="(index) => (suggestionActiveIndex = index)"
+                    @fill="fillSuggestion"
+                    @ignore="ignoreSuggestion"
+                  />
+                  <CompletionMenu
+                    v-if="completionOpen && (completionItems.length || completionLoading)"
+                    :items="completionItems"
+                    :active-index="completionActiveIndex"
+                    :anchor="completionAnchor"
+                    :viewport="suggestionViewport"
+                    :loading="completionLoading"
+                    :t="t"
+                    @activate="activateCompletion"
+                    @accept="acceptCompletionRow"
+                  />
+                </template>
+              </template>
+            </SplitTerminalPane>
             <div v-if="splitPanePickOpen" class="split-picker">
               <header class="split-picker-head">
                 <h3>{{ splitPanePickTitle }}</h3>
@@ -11031,7 +11218,7 @@ function flagHintsSource(command: string): string {
         <!-- 命令模糊建议浮层（P1-1）：锚点为光标像素坐标，读不到时贴终端底部；
              键盘（↑↓/Tab/Enter/Esc）由 handleTerminalKey 在浮层开启时优先消费。 -->
         <CommandSuggestions
-          v-if="suggestionOpen && suggestionItems.length"
+          v-if="!splitPaneActivePaneId && suggestionOpen && suggestionItems.length"
           :items="suggestionItems"
           :active-index="suggestionActiveIndex"
           :anchor="suggestionAnchor"
@@ -11047,7 +11234,7 @@ function flagHintsSource(command: string): string {
              generator 在途且无静态候选时显示 loading 占位行（Tab/Enter 放行
              shell，keyboard.ts loading 态）。 -->
         <CompletionMenu
-          v-if="completionOpen && (completionItems.length || completionLoading)"
+          v-if="!splitPaneActivePaneId && completionOpen && (completionItems.length || completionLoading)"
           :items="completionItems"
           :active-index="completionActiveIndex"
           :anchor="completionAnchor"

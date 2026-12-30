@@ -47,6 +47,10 @@ export function useCommandSuggestions(options: {
   terminalCwd: Ref<string>;
   session: Ref<{ sessionId?: string } | undefined>;
   getSessionId: () => string;
+  /** 当前 SSH 会话 id（分屏激活时返回 undefined，generator 目标随之关闭）。 */
+  getSshSessionId?: () => string | undefined;
+  /** 命令运行中门（分屏激活时切到窗格上下文）；缺省沿用 commandRunning。 */
+  isCommandRunning?: () => boolean;
   getLocalSessionId: () => string | undefined;
   persistCommandHistory: () => void;
   /** Warp 式 history 面板开启时，锚点同步帧连带刷新面板锚点。 */
@@ -70,6 +74,7 @@ export function useCommandSuggestions(options: {
   isInteractivePromptPending: () => boolean;
 }) {
   const { terminal: terminalGet, terminalCwd, getTerminalHost, sendTerminalBytes, getPendingTerminalInput, setPendingTerminalInput, commandRunning, isTerminalTransferBusy, commandHistory, quickCommands, suggestionsEnabledState, suggestionMinCharsState, suggestionMaxCharsState, session, getSessionId, getLocalSessionId, getLocalShellEraseKind, persistCommandHistory, isHistoryPanelOpen, syncHistoryPanelAnchor, updateHistoryPanelFilter, pushTerminalCommandHistory, inlineGhostActive, isInteractivePromptPending } = options;
+  const commandBusy = () => (options.isCommandRunning ? options.isCommandRunning() : commandRunning.value);
 
 // 浮层光标锚点（issue #120，.xterm-screen 原点 + 渲染尺寸/DOM 实测兜底）下沉
 // useTerminalSuggestionAnchor；Windows shell 提示符采样（shellBuiltins 兜底源
@@ -130,7 +135,7 @@ const completionScheduler = new GeneratorScheduler({
   // 执行面在目标机（completion/execute），collect 维持主线程直引单例。
   collect: (request) => figCompletionSource.collectGenerators(request),
   target: () => {
-    const sshSessionId = session.value?.sessionId;
+    const sshSessionId = options.getSshSessionId ? options.getSshSessionId() : session.value?.sessionId;
     if (sshSessionId) return { kind: "ssh", sessionId: sshSessionId };
     const localSessionId = getLocalSessionId();
     if (localSessionId) return { kind: "local", sessionId: localSessionId };
@@ -230,7 +235,7 @@ function activateCompletion(index: number) {
  *  传输占用都在此核对。任一不满足 → 不做本地替换，把 Tab 交还 shell。 */
 function completionAcceptAllowed(): boolean {
   if (options.isInputLineTrusted?.() === false) return false;
-  if (commandRunning.value || isTerminalTransferBusy()) return false;
+  if (commandBusy() || isTerminalTransferBusy()) return false;
   if (completionSessionSnapshot !== getSessionId()) return false;
   return completionLineSnapshot === getPendingTerminalInput();
 }
@@ -329,7 +334,7 @@ const completionController = new CompletionController({
     completionInputAllowed &&
     options.isInputLineTrusted?.() !== false &&
     !isTerminalTransferBusy() &&
-    !commandRunning.value,
+    !commandBusy(),
   generators: completionGeneratorChannel,
   onResponse: handleCompletionResponse,
   onAcceptEdit: (edit: CompletionEdit) => {

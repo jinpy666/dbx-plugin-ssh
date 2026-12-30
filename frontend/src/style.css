@@ -1553,13 +1553,29 @@ body.sftp-marquee-active { user-select: none; cursor: crosshair; }
   padding: 2px;
 }
 .split-pane-close:hover { color: var(--foreground); }
+.split-pane-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
 .split-pane-host {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   padding-left: 6px;
   background: var(--ssh-terminal-background);
 }
+/* 浮层定位层与 host 盒完全重合：菜单锚点由 host 坐标计算，覆盖层本身不拦指针。 */
+.split-pane-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.split-pane-overlay > * { pointer-events: auto; }
 .split-pane-host .xterm { position: absolute; inset: 2px 0 0 0; }
 /* 分屏窗格同样要压掉 xterm 6.1-beta 的 viewport 库默认 #000（同 397 行注释）：
    fit 按行高取整后 canvas 底部与窗格底边的富余（可达一个行高）露出 viewport
