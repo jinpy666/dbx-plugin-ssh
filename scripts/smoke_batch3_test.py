@@ -193,6 +193,11 @@ def main() -> None:
             for field in ("pid", "user", "cpuPercent", "memPercent", "command"):
                 if field not in first:
                     raise AssertionError(f"process entry missing {field}: {json.dumps(first)[:160]}")
+            for entry in processes:
+                for field in ("exe", "cwd", "displayName"):
+                    if field in entry and not isinstance(entry[field], str):
+                        raise AssertionError(
+                            f"process entry {field} must be a string: {json.dumps(entry)[:160]}")
             if len(processes) > 8:
                 raise AssertionError(f"want at most 8 processes, got {len(processes)}")
             print(f"    top process: pid={first.get('pid')} {str(first.get('command'))[:60]}")
@@ -202,11 +207,17 @@ def main() -> None:
             top_memory = metrics.get("topMemory")
             if not isinstance(top_memory, list):
                 raise AssertionError(f"topMemory missing: {json.dumps(metrics)[:160]}")
+            if len(top_memory) > 10:
+                raise AssertionError(f"want at most 10 topMemory rows, got {len(top_memory)}")
             for entry in top_memory:
                 for field in ("pid", "user", "cpuPercent", "memPercent", "command"):
                     if field not in entry:
                         raise AssertionError(
                             f"topMemory entry missing {field}: {json.dumps(entry)[:160]}")
+                for field in ("exe", "cwd", "displayName"):
+                    if field in entry and not isinstance(entry[field], str):
+                        raise AssertionError(
+                            f"topMemory entry {field} must be a string: {json.dumps(entry)[:160]}")
             disks = metrics.get("disks") or []
             with_inode = [d for d in disks if isinstance(d.get("inodeUsePercent"), (int, float))]
             if disks and not with_inode:

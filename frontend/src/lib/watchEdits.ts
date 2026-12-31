@@ -16,6 +16,12 @@ export interface ExternalWatchEntry {
   name: string;
   /** 远端绝对路径（dedup 粒度与上传目标）。 */
   remotePath: string;
+  /** 打开外部编辑器时远端文件的基准快照（字节大小 / 修改时间秒）：
+   *  stat 失败或缺省时不参与冲突判定（兼容旧监听记录）。 */
+  remoteSize?: number;
+  remoteMtime?: number;
+  /** 发起打开时的会话 id（当前会话切走后仍能定位原连接的远端）。 */
+  sessionId?: string;
 }
 
 /** watchId -> 条目。 */
@@ -77,4 +83,58 @@ export function popWatchModified(queue: ModifiedPrompt[], watchId: string): Modi
   const head = queue[0];
   if (!head || head.watchId !== watchId) return null;
   return queue.slice(1);
+}
+
+/** 远端快照：sidecar `sftp/stat` / `sudo/stat` 回传的稳定子集。 */
+export interface RemoteStamp {
+  size?: number;
+  modifiedAt?: number;
+}
+
+/** 上传前冲突判定结果：none=可直传；missing=远端已删/读不到；changed=内容元数据变了。 */
+export type RemoteConflict =
+  | { kind: "none" }
+  | { kind: "changed"; current: RemoteStamp }
+  | { kind: "missing" };
+
+/** 该监听是否记录过远端基线（无基线时无法判定冲突，跳过检查）。 */
+export function hasRemoteBaseline(entry: ExternalWatchEntry | undefined): entry is ExternalWatchEntry {
+  return !!entry && (typeof entry.remoteSize === "number" || typeof entry.remoteMtime === "number");
+}
+
+/**
+ * 基线 vs 当前远端快照：
+ * - 无基线（旧监听 / 打开时 stat 失败）：none（不阻断上传）；
+ * - current=null（stat 失败/文件消失/不可读）：missing；
+ * - size 或 modifiedAt 与基线不一致：changed；
+ * - 否则 none。
+ * 只比较基线里实际记录的字段，避免旧记录缺 modifiedAt 时误报。
+ */
+export function detectRemoteConflict(
+  entry: ExternalWatchEntry,
+  current: RemoteStamp | null,
+): RemoteConflict {
+  if (!hasRemoteBaseline(entry)) return { kind: "none" };
+  if (!current) return { kind: "missing" };
+  const sizeChanged =
+    typeof entry.remoteSize === "number" && current.size !== entry.remoteSize;
+  const mtimeChanged =
+    typeof entry.remoteMtime === "number" && current.modifiedAt !== entry.remoteMtime;
+  if (sizeChanged || mtimeChanged) return { kind: "changed", current };
+  return { kind: "none" };
+}
+
+/** 上传成功后刷新（或清空）某监听的远端基线：传入 undefined 表示 stat
+ *  读不到新基线，清掉旧基线避免下次编辑拿过期基线误报冲突。 */
+export function updateWatchBaseline(
+  watches: WatchRegistry,
+  watchId: string,
+  stamp: RemoteStamp | undefined,
+): WatchRegistry {
+  const entry = watches[watchId];
+  if (!entry) return watches;
+  return {
+    ...watches,
+    [watchId]: { ...entry, remoteSize: stamp?.size, remoteMtime: stamp?.modifiedAt },
+  };
 }

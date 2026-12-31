@@ -159,6 +159,7 @@ describe("SSH workbench protocol helpers", () => {
       splitRatio: 62,
       sftpPaneOpen: true,
       visibleColumns: ["size", "modified"],
+      sftpColumnOrder: ["name", "size", "modified", "kind", "owner", "group"],
       sftpColumnWidths: { size: 90, modified: 140 },
       sftpNameWidth: 260,
       showHidden: true,
@@ -169,11 +170,13 @@ describe("SSH workbench protocol helpers", () => {
       splitRatio: 62,
       sftpPaneOpen: true,
       visibleColumns: ["size", "modified"],
+      sftpColumnOrder: ["name", "size", "modified", "kind", "owner", "group"],
       sftpColumnWidths: { size: 90, modified: 140 },
       sftpNameWidth: 260,
       showHidden: true,
       sort: { column: "modified", direction: "desc" },
     });
+    expect(sanitizeWorkbenchLayoutPrefs({ sftpColumnOrder: ["name", 42] })).toEqual({});
     // 越界/非法字段逐个丢弃，其余保留；排序仅认三种列与两个方向。
     expect(sanitizeWorkbenchLayoutPrefs({
       paneOrder: "top-left",

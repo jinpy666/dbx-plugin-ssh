@@ -117,6 +117,12 @@ function refreshSideTree() {
   void expandSideTreeNode(root);
 }
 
+/** 只把树标记为陈旧（下次展开时重拉），不折叠根节点。右侧列表刷新时同步
+ *  用它，避免「列表刷新了、树还停在旧快照」。 */
+function invalidateSideTree() {
+  markTreeStale(sftpTree.value);
+}
+
 
 // 侧栏形态偏好：pluginStore 全局持久化（不可用时仅当前会话生效，默认 tree/展开）。
 function loadSftpSideTab(): "tree" | "quick" {
@@ -165,6 +171,7 @@ function setSftpSideCollapsed(collapsed: boolean) {
     expandSideTreeNode,
     ensureSideTreeRoot,
     refreshSideTree,
+    invalidateSideTree,
     setSftpSideTab,
     setSftpSideCollapsed,
   };

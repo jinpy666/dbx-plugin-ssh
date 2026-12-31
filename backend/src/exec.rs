@@ -1263,6 +1263,29 @@ const SUDO_WAIT_TIMEOUT_MESSAGE: &str =
      package-manager locks before retrying; for long jobs start them \
      detached (ssh_run_bg + ssh_task_status) instead of extending the wait.";
 
+/// Timeout text carrying the remote's own words. A bare timeout made the
+/// sudo stall indistinguishable from a silent command; the tail names the
+/// prompt or error the remote was sitting on.
+fn timeout_message(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut tail = String::from_utf8_lossy(stderr).trim_end().to_string();
+    let head = String::from_utf8_lossy(stdout).trim_end().to_string();
+    if tail.is_empty() {
+        tail = head;
+    } else if !head.is_empty() {
+        tail = format!("{head}\n{tail}");
+    }
+    let tail = tail.trim();
+    if tail.is_empty() {
+        return SUDO_WAIT_TIMEOUT_MESSAGE.to_string();
+    }
+    let clipped: String = {
+        let chars: Vec<char> = tail.chars().collect();
+        let start = chars.len().saturating_sub(400);
+        chars[start..].iter().collect()
+    };
+    format!("{SUDO_WAIT_TIMEOUT_MESSAGE}\n--- remote output so far ---\n{clipped}")
+}
+
 /// Observer for a long-running remote command (folder-archive extraction):
 /// stdout chunks are forwarded in arrival order instead of buffered in the
 /// outcome, and the exec `timeout` turns into an idle limit that every
@@ -1402,7 +1425,7 @@ async fn run_to_completion(
                 return Err(sudo_auth_stall_message(unanswered, auth, limit));
             }
             waited = tokio::time::timeout_at(deadline, channel.wait()) =>
-                waited.map_err(|_| SUDO_WAIT_TIMEOUT_MESSAGE.to_string())?,
+                waited.map_err(|_| timeout_message(&stdout, &stderr))?,
         };
         let message = match message {
             Some(message) => message,
@@ -4578,6 +4601,19 @@ C:/Program Files/Git   100955784  60314920  40640864      60% /
     #[test]
     fn shell_quotes_paths() {
         assert_eq!(shell_quote("/var/log/it's"), "'/var/log/it'\\''s'");
+    }
+
+    #[test]
+    fn timeout_message_carries_the_remote_tail() {
+        // 裸超时无法区分「远端沉默」与「远端停在某个提示符上」，尾部输出
+        // 才是定位凭据/挂载问题的证据。
+        let message = timeout_message(b"partial ls output\n", b"[sudo] password: ");
+        assert!(message.starts_with(SUDO_WAIT_TIMEOUT_MESSAGE));
+        assert!(message.contains("partial ls output"));
+        // 尾部按 trim_end 归一（提示符自带尾空格）。
+        assert!(message.contains("[sudo] password:"));
+        // 完全没有输出时保持原有的单行契约。
+        assert_eq!(timeout_message(b"", b""), SUDO_WAIT_TIMEOUT_MESSAGE);
     }
 
     #[test]

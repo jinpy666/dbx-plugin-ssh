@@ -8,6 +8,7 @@ import { formatBytes } from "../lib/format";
 import { MIB } from "../lib/settingsModel";
 import { folderDownloadOutcome, type FolderDownloadFinish } from "../lib/sftpFolderDownload";
 import { standaloneArrayBuffer } from "../lib/standaloneBuffer";
+import type { DownloadChunkWaiter } from "./useTransferQueue";
 import { isLiveTransferStatus } from "../lib/transferOrder";
 import {
   classifyDownloadChunkWait,
@@ -31,7 +32,7 @@ export function useSftpDownload(options: {
   localCanSave: Ref<boolean>;
   transferTasks: Record<string, TransferTask>;
   cancelledTransferTasks: Set<string>;
-  downloadChunkWaiters: Map<string, { offset: number; resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: number }>;
+  downloadChunkWaiters: Map<string, DownloadChunkWaiter[]>;
   waitWhilePaused: (taskId: string) => Promise<void> | undefined;
   /** 自主下载：挂起直到终态 progress 事件（事件丢失时由状态轮询兜底结算）。 */
   waitForTransferCompletion: (taskId: string, status?: string) => Promise<void>;
@@ -199,38 +200,48 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
       cancelledTransferTasks.add(info.taskId);
       throw new Error(t("transferStatus.cancelled"));
     }
+    // 两段流水线：每块一次 host↔sidecar↔WebView 往返（256 KiB/块 + 二进制帧
+    // 解码）是低 RTT 链路上的固定成本，远端预取/多流都掩盖不了。拿到第 N 块
+    // 的响应后先发第 N+1 块请求，再等/写第 N 块的帧，让请求与帧交付重叠；
+    // 发新请求前仍检查暂停，暂停后不再继续拉流。
     let offset = 0;
-    while (offset < info.size) {
-      await waitWhilePaused(info.taskId);
-      const chunkPromise = waitForDownloadChunk(info.taskId, offset);
-      const nextPromise = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: info.taskId, offset });
+    const chunkTaskId = info.taskId;
+    const issueChunk = (chunkOffset: number) => {
+      const chunk = waitForDownloadChunk(chunkTaskId, chunkOffset);
+      const result = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: chunkTaskId, offset: chunkOffset });
       // Cancellation interrupts via the chunk waiter; swallow the rejection of the
       // in-flight request so it cannot surface as an unhandled promise rejection.
-      nextPromise.catch(() => undefined);
-      const result = await nextPromise;
-      const chunk = await chunkPromise;
-      if (chunk.byteLength !== result.length) throw new Error(t("errors.downloadChunkLength"));
+      result.catch(() => undefined);
+      return { chunk, result };
+    };
+    let pending: ReturnType<typeof issueChunk> | undefined = offset < info.size ? issueChunk(0) : undefined;
+    while (pending) {
+      await waitWhilePaused(info.taskId);
+      const current = pending;
+      const result = await current.result;
       if (!result.eof && result.length === 0) throw new Error(t("errors.downloadEmptyChunk"));
+      const nextOffset = offset + result.length;
+      pending = undefined;
+      if (!result.eof && nextOffset < info.size) {
+        await waitWhilePaused(info.taskId);
+        pending = issueChunk(nextOffset);
+      }
+      const chunk = await current.chunk;
+      if (chunk.byteLength !== result.length) throw new Error(t("errors.downloadChunkLength"));
       if (chunks) {
         chunks.push(chunk);
         offset += chunk.byteLength;
-        const task = transferTasks[info.taskId];
-        if (task) {
-          task.status = "running";
-          task.transferred = offset;
-        }
       } else if (fileTransfer && target) {
         // issue #116：同 trzsz 落盘——transfer 列表只收 ArrayBuffer，交独立 buffer。
         const write = await fileTransfer.write(target.handleId, offset, standaloneArrayBuffer(chunk));
         offset = write.nextOffset;
       } else {
-        // saveToLocal：字节已在 sidecar 侧写入暂存文件，这里只跟进进度。
         offset += chunk.byteLength;
-        const task = transferTasks[info.taskId];
-        if (task) {
-          task.status = "running";
-          task.transferred = offset;
-        }
+      }
+      const task = transferTasks[info.taskId];
+      if (task) {
+        task.status = "running";
+        task.transferred = offset;
       }
       if (result.eof) break;
     }
@@ -263,11 +274,9 @@ async function downloadEntry(entry: DownloadListEntry, forceSudo = false, expand
     if (setDefaultAfter) applyChosenDirAsDefault(dirOverride);
   } catch (cause) {
     if (info) {
-      const waiter = downloadChunkWaiters.get(info.taskId);
-      if (waiter) {
-        window.clearTimeout(waiter.timer);
-        downloadChunkWaiters.delete(info.taskId);
-      }
+      // 流水线下可能有 2 个在途等待器：全部摘掉并拒绝，避免悬挂到 30s 超时。
+      for (const waiter of downloadChunkWaiters.get(info.taskId) ?? []) window.clearTimeout(waiter.timer);
+      downloadChunkWaiters.delete(info.taskId);
     }
     if (target && fileTransfer) await fileTransfer.cancel(target.handleId).catch(() => undefined);
     if (info) await window.dbxPlugin.invoke("sftp/transfer/cancel", { taskId: info.taskId }).catch(() => undefined);
@@ -337,16 +346,28 @@ async function downloadDirectoryEntry(entry: DownloadListEntry) {
       outcome = folderDownloadOutcome(transferTasks[info.taskId]);
     } else {
     let offset = 0;
-    while (true) {
-      await waitWhilePaused(info.taskId);
-      const chunkPromise = waitForDownloadChunk(info.taskId, offset);
-      const nextPromise = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: info.taskId, offset });
+    const chunkTaskId = info.taskId;
+    const issueChunk = (chunkOffset: number) => {
+      const chunk = waitForDownloadChunk(chunkTaskId, chunkOffset);
+      const result = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: chunkTaskId, offset: chunkOffset });
       // 取消会通过分块等待器中断；吞掉在途请求的拒绝避免 unhandled rejection。
-      nextPromise.catch(() => undefined);
-      const result = await nextPromise;
-      const chunk = await chunkPromise;
+      result.catch(() => undefined);
+      return { chunk, result };
+    };
+    let pending: ReturnType<typeof issueChunk> | undefined = issueChunk(0);
+    while (pending) {
+      await waitWhilePaused(info.taskId);
+      const current = pending;
+      const result = await current.result;
       if (!result.eof && result.length === 0) throw new Error(t("errors.downloadEmptyChunk"));
-      offset += result.length;
+      const nextOffset = offset + result.length;
+      pending = undefined;
+      if (!result.eof) {
+        await waitWhilePaused(info.taskId);
+        pending = issueChunk(nextOffset);
+      }
+      const chunk = await current.chunk;
+      offset = nextOffset;
       if (chunk.byteLength && chunk.byteLength !== result.length) throw new Error(t("errors.downloadChunkLength"));
       const task = transferTasks[info.taskId];
       if (task) {
@@ -390,11 +411,8 @@ async function downloadDirectoryEntry(entry: DownloadListEntry) {
     if (setDefaultAfter) applyChosenDirAsDefault(dirOverride);
   } catch (cause) {
     if (info) {
-      const waiter = downloadChunkWaiters.get(info.taskId);
-      if (waiter) {
-        window.clearTimeout(waiter.timer);
-        downloadChunkWaiters.delete(info.taskId);
-      }
+      for (const waiter of downloadChunkWaiters.get(info.taskId) ?? []) window.clearTimeout(waiter.timer);
+      downloadChunkWaiters.delete(info.taskId);
       await window.dbxPlugin.invoke("sftp/transfer/cancel", { taskId: info.taskId }).catch(() => undefined);
       if (cancelledTransferTasks.delete(info.taskId)) {
         const task = transferTasks[info.taskId];
@@ -456,18 +474,30 @@ function waitForDownloadChunk(taskId: string, offset: number) {
     const startedAt = Date.now();
     let settled = false;
     let statusFailures = 0;
+    // 一个任务可同时有两个在途等待器（流水线预发的下一块 + 本块），按 offset
+    // 登记成数组：结算/超时只摘自己那一项，不误伤另一块（自定义流水线）。
+    const waiter = {
+      offset,
+      resolve: (bytes: Uint8Array) => settle(() => resolve(bytes)),
+      reject: (error: Error) => settle(() => reject(error)),
+      timer: 0,
+    } as DownloadChunkWaiter;
+    const dropWaiter = () => {
+      const current = downloadChunkWaiters.get(taskId);
+      if (!current) return;
+      const index = current.indexOf(waiter);
+      if (index >= 0) current.splice(index, 1);
+      if (current.length === 0) downloadChunkWaiters.delete(taskId);
+    };
     const settle = (outcome: () => void) => {
       if (settled) return;
       settled = true;
-      const waiter = downloadChunkWaiters.get(taskId);
-      if (waiter) {
-        window.clearTimeout(waiter.timer);
-        downloadChunkWaiters.delete(taskId);
-      }
+      window.clearTimeout(waiter.timer);
+      dropWaiter();
       outcome();
     };
     const arm = (step: number) => {
-      const timer = window.setTimeout(async () => {
+      waiter.timer = window.setTimeout(async () => {
         if (settled) return;
         if (Date.now() - startedAt >= DOWNLOAD_CHUNK_WAIT_MAX_MS) {
           settle(() => reject(new Error(t("errors.downloadChunkTimeout"))));
@@ -479,9 +509,9 @@ function waitForDownloadChunk(taskId: string, offset: number) {
         const snapshot = await window.dbxPlugin
           .invoke<{ status?: string; transferred?: number }>("sftp/transfer/status", { taskId })
           .catch(() => undefined);
-        // 状态 RPC 在途期间本片二进制帧可能已到达（App.vue 已结算并删除
+        // 状态 RPC 在途期间本片二进制帧可能已到达（App.vue 已结算并摘除本
         // 等待器）——此时不能再排下一轮。
-        if (settled || !downloadChunkWaiters.has(taskId)) return;
+        if (settled) return;
         const outcome = classifyDownloadChunkWait(snapshot, offset);
         if (outcome === "unavailable") statusFailures += 1;
         else statusFailures = 0;
@@ -495,13 +525,11 @@ function waitForDownloadChunk(taskId: string, offset: number) {
         }
         arm(step + 1);
       }, downloadChunkWaitDelayMs(step));
-      downloadChunkWaiters.set(taskId, {
-        offset,
-        resolve: (bytes) => settle(() => resolve(bytes)),
-        reject: (error) => settle(() => reject(error)),
-        timer,
-      });
     };
+    // 先登记再起表：预发的下一块可能在本等待器登记前就回来。
+    const existing = downloadChunkWaiters.get(taskId) ?? [];
+    existing.push(waiter);
+    downloadChunkWaiters.set(taskId, existing);
     arm(0);
   });
 }

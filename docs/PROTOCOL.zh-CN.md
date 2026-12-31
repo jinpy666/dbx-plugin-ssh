@@ -735,7 +735,7 @@ sudo 批量递归删除（单 RPC，Quick Sudo 认证只发生一次）。与 `s
 
 ## 服务器指标
 
-`ssh/metrics` 以单条 POSIX 只读命令采集：`/proc` 读取器、两次 `/proc/stat` 采样算 CPU 利用率，并按核心序号返回可选 `cpu.corePercents` 数组（Linux；无逐核数据时字段缺省）、`df -kP` 采集挂载、`df -iP` 采集 inode 使用率，另附网络与进程扩展——Linux 的 CPU 与网络计数共用同一段 1s 采样窗口（网络读 `/proc/net/dev`，macOS/BSD 回退 `netstat -ibn`），差分出每接口速率；`ps` 分别按 CPU 与内存排序取前 8 进程。GPU/NPU 只读探测与基础统计并行执行；GPU 段先探测 `nvidia-smi`，再按 `command -v` 依次探测国产加速卡 CLI（`mthreads-gmi`、`hy-smi`、`cnmon`、`mx-smi`、`ixsmi`、`brsmi`、`efsmi`，单工具 2s 限时并带 `timeout -k 1` 兜底，表格/CSV/KV/JSON/XML 多版式解析），对未被 CLI 覆盖的厂商回退 Linux DRM sysfs（按 PCI vendor `0x1ed5`/`0x1d94`/`0xcabc`/`0x9999`/`0x1e3e`/`0x1e36`/`0x0731`/`0x6766` 识别厂商，`lspci` 补型号）；脚本内置 6s 软截止以保留已采集的 GPU 段（外层 exec 硬顶 10s、NPU 3s），失败按不可用降级，不会拖垮基础指标。`gpu.gpus[]` 每项新增 `vendor` 字段（`nvidia` / `mthreads` / `hygon` / `cambricon` / `metax` / `iluvatar` / `biren` / `enflame` / `jingjia` / `glenfly`），旧 sidecar 缺省。`gpu.gpus[]` 每项另带 `processesTracked`（布尔；`false` 表示该厂商的进程列表未采集、`processes` 恒为空，前端据此显示「未采集」而非「暂无进程」；旧 sidecar 缺省按 `true` 处理）。
+`ssh/metrics` 以单条 POSIX 只读命令采集：`/proc` 读取器、两次 `/proc/stat` 采样算 CPU 利用率，并按核心序号返回可选 `cpu.corePercents` 数组（Linux；无逐核数据时字段缺省）、`df -kP` 采集挂载、`df -iP` 采集 inode 使用率，另附网络与进程扩展——Linux 的 CPU 与网络计数共用同一段 1s 采样窗口（网络读 `/proc/net/dev`，macOS/BSD 回退 `netstat -ibn`），差分出每接口速率；`ps` 一次采集四张榜共用（CPU 榜按 CPU 排序取前 8、内存榜按内存排序取前 10；`ps -eo` 不可用时回退 `ps aux`），并按 pid 读取 `/proc/<pid>/{exe,cwd,cmdline}` 生成可辨认短名。GPU/NPU 只读探测与基础统计并行执行；GPU 段先探测 `nvidia-smi`，再按 `command -v` 依次探测国产加速卡 CLI（`mthreads-gmi`、`hy-smi`、`cnmon`、`mx-smi`、`ixsmi`、`brsmi`、`efsmi`，单工具 2s 限时并带 `timeout -k 1` 兜底，表格/CSV/KV/JSON/XML 多版式解析），对未被 CLI 覆盖的厂商回退 Linux DRM sysfs（按 PCI vendor `0x1ed5`/`0x1d94`/`0xcabc`/`0x9999`/`0x1e3e`/`0x1e36`/`0x0731`/`0x6766` 识别厂商，`lspci` 补型号）；脚本内置 6s 软截止以保留已采集的 GPU 段（外层 exec 硬顶 10s、NPU 3s），失败按不可用降级，不会拖垮基础指标。`gpu.gpus[]` 每项新增 `vendor` 字段（`nvidia` / `mthreads` / `hygon` / `cambricon` / `metax` / `iluvatar` / `biren` / `enflame` / `jingjia` / `glenfly`），旧 sidecar 缺省。`gpu.gpus[]` 每项另带 `processesTracked`（布尔；`false` 表示该厂商的进程列表未采集、`processes` 恒为空，前端据此显示「未采集」而非「暂无进程」；旧 sidecar 缺省按 `true` 处理）。
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
@@ -752,13 +752,15 @@ sudo 批量递归删除（单 RPC，Quick Sudo 认证只发生一次）。与 `s
   "disks": [{ "filesystem", "mount", "totalBytes", "usedBytes", "availableBytes", "percentUsed",
               "inodeUsePercent" }],
   "network":  [{ "name", "rxRate", "txRate", "rxTotal", "txTotal" }],
-  "processes": [{ "pid", "user", "cpuPercent", "memPercent", "command" }],
-  "topMemory": [{ "pid", "user", "cpuPercent", "memPercent", "command" }],
+  "processes": [{ "pid", "user", "cpuPercent", "memPercent", "command",
+                  "exe", "cwd", "displayName" }],
+  "topMemory": [{ "pid", "user", "cpuPercent", "memPercent", "command",
+                  "exe", "cwd", "displayName" }],
   "cachedAt": 1756300000        // 仅 cached 命中时出现
 }
 ```
 
-`network` 速率为两次快照间的字节/秒；`rxTotal` / `txTotal` 为第二次快照的累计字节数。`processes` 为按 CPU 排序的前 8 进程，`topMemory` 为按内存占用排序的前 8 进程（两者字段同构，均为扩展字段，旧 sidecar 可能缺失——调用方按可选处理）。`disks[].inodeUsePercent` 为该挂载点的 inode 使用率（百分比数值），仅当 `df -iP` 采集到对应挂载时出现（GNU/busybox 列布局差异由解析端吸收）。`command` 截断到 120 字符。快照缓存仅存内存（每会话一份），会话关闭即清除。只读命令，只读连接同样可用。
+`network` 速率为两次快照间的字节/秒；`rxTotal` / `txTotal` 为第二次快照的累计字节数。`processes` 为按 CPU 排序的前 8 进程，`topMemory` 为按内存占用排序的前 10 进程（两者字段同构，均为扩展字段，旧 sidecar 可能缺失——调用方按可选处理）。行内 `exe`（`/proc/<pid>/exe` 可执行文件名）、`cwd`（`/proc/<pid>/cwd`）、`displayName`（可辨认短名：优先 `-jar` 文件名，其次 `-cp`/主类短名，其次 exe 名，泛用解释器 `java/python/node` 加 `(工作目录名)`，最后回退命令行首词）均为可选字段，读不到（他人进程/非 Linux/旧 sidecar）时缺省；`ps -eo` 不可用时 `ps aux` 兜底重建两榜。`disks[].inodeUsePercent` 为该挂载点的 inode 使用率（百分比数值），仅当 `df -iP` 采集到对应挂载时出现（GNU/busybox 列布局差异由解析端吸收）。`command` 截断到 120 字符。快照缓存仅存内存（每会话一份），会话关闭即清除。只读命令，只读连接同样可用。
 
 ## Docker 管理面板
 

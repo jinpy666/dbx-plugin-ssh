@@ -368,13 +368,14 @@ describe("SettingsDialog 文件浏览（双击行为）", () => {
     await flushPromises();
   };
 
-  it("默认勾选「预览」，渲染预览/编辑两个选项", async () => {
+  it("默认勾选「预览」，渲染预览/编辑/外部编辑器三个选项", async () => {
     const wrapper = mountSettings("sess-1", { loadDoubleClickAction: () => "preview", persistDoubleClickAction: () => {} });
     await openDialog(wrapper);
     const radios = doubleClickRadios();
-    expect(radios.map((r) => r.value)).toEqual(["preview", "edit"]);
+    expect(radios.map((r) => r.value)).toEqual(["preview", "edit", "external"]);
     expect(radios.find((r) => r.value === "preview")?.checked).toBe(true);
     expect(radios.find((r) => r.value === "edit")?.checked).toBe(false);
+    expect(radios.find((r) => r.value === "external")?.checked).toBe(false);
     wrapper.unmount();
   });
 

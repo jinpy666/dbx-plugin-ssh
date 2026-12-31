@@ -7,6 +7,7 @@ import {
   Cpu,
   HardDrive,
   Loader2,
+  MemoryStick,
   Pause,
   Play,
   RefreshCw,
@@ -27,6 +28,7 @@ import type { ProcessSortKey } from "../lib/processActions";
 import { formatBytes, formatRate } from "../lib/format";
 import { smoothSparklinePath } from "../lib/metricsSparkline";
 import { workbenchMessage } from "../lib/i18n";
+import { pluginStore } from "../lib/pluginStore";
 
 interface ProcessPanelRow {
   pid: number;
@@ -50,6 +52,54 @@ interface NetworkPanelRow {
 }
 
 type MetricsTab = "overview" | "processes" | "disks" | "network";
+
+const MEMORY_ROW_OPTIONS = [1, 3, 5, 10] as const;
+const DEFAULT_MEMORY_ROW_LIMIT = 5;
+const MEMORY_ROW_LIMIT_KEY = "metrics-memory-row-limit";
+
+/** 卡片右上角展示条数偏好：1/3/5/10，默认 5，pluginStore 记忆（跨重启）。 */
+function loadMemoryRowLimit(): number {
+  try {
+    const raw = pluginStore.getItem(MEMORY_ROW_LIMIT_KEY);
+    const parsed = Number.parseInt(raw ?? "", 10);
+    return (MEMORY_ROW_OPTIONS as readonly number[]).includes(parsed) ? parsed : DEFAULT_MEMORY_ROW_LIMIT;
+  } catch {
+    return DEFAULT_MEMORY_ROW_LIMIT;
+  }
+}
+/** 进程行悬停：完整命令行 + 可执行文件 + 工作目录（辨认 Java 应用最有效）。 */
+function processTooltip(row: { command: string; exe?: string; cwd?: string }): string {
+  return [row.command, row.exe ? `exe: ${row.exe}` : "", row.cwd ? `cwd: ${row.cwd}` : ""]
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+/** 可辨认短名：优先 displayName（服务端推导），否则命令行首词。 */
+function processLabel(row: { command: string; displayName?: string }): string {
+  const label = row.displayName?.trim();
+  if (label) return label;
+  return row.command.split(/\s+/)[0] ?? row.command;
+}
+
+const memoryRowLimit = ref(loadMemoryRowLimit());
+function selectMemoryRowLimit(value: string | number) {
+  const parsed = Number.parseInt(String(value), 10);
+  if (!(MEMORY_ROW_OPTIONS as readonly number[]).includes(parsed)) return;
+  memoryRowLimit.value = parsed;
+  try {
+    pluginStore.setItem(MEMORY_ROW_LIMIT_KEY, String(parsed));
+  } catch {
+    // 存储不可用时仅当前会话生效。
+  }
+}
+
+/** 概览「内存使用详细」：服务端已按 pmem 排序（最多 10 行），这里再兜一层
+ *  排序并按用户选择的条数截断，空列表时整卡不渲染。 */
+const memoryProcesses = computed(() =>
+  [...(props.metrics?.topMemory ?? [])]
+    .filter((row) => (row.memPercent ?? 0) > 0)
+    .sort((a, b) => (b.memPercent ?? 0) - (a.memPercent ?? 0))
+    .slice(0, memoryRowLimit.value),
+);
 
 const props = withDefaults(defineProps<{
   locale: string;
@@ -103,6 +153,14 @@ const tabs = [
 ];
 
 const cpuPercent = computed(() => Math.round(props.metrics?.cpu?.percent ?? 0));
+/** 内存总占用百分比（由 used/total 现算：sidecar 的 memory 段没有 percent 字段）。 */
+const memoryUsedPercent = computed(() => {
+  const mem = props.metrics?.memory;
+  const total = mem?.totalBytes ?? 0;
+  if (total <= 0) return 0;
+  const used = mem?.usedBytes ?? Math.max(0, total - (mem?.availableBytes ?? 0));
+  return Math.round((used / total) * 100);
+});
 const memoryPercent = computed(() => {
   const total = props.metrics?.memory?.totalBytes ?? 0;
   return total > 0 ? Math.round(((props.metrics?.memory?.usedBytes ?? 0) / total) * 100) : 0;
@@ -274,6 +332,26 @@ function onSelectProcessSort(value: unknown) {
             </div>
           </section>
 
+          <section v-if="memoryProcesses.length" class="metrics-core-card">
+            <div class="metrics-detail-heading">
+              <MemoryStick :size="14" /><strong>{{ t("metricsMemoryTopTitle") }}</strong>
+              <span>{{ memoryUsedPercent }}%</span>
+              <Select :model-value="String(memoryRowLimit)" @update:model-value="(v) => selectMemoryRowLimit(String(v))">
+                <SelectTrigger size="xs" class="metrics-memory-limit"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="option in MEMORY_ROW_OPTIONS" :key="option" :value="String(option)">{{ option }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <article v-for="row in memoryProcesses" :key="row.pid" class="metrics-detail-row">
+              <div class="metrics-detail-line">
+                <strong class="mono metrics-memory-command" :title="processTooltip(row)">{{ processLabel(row) }}</strong>
+                <span class="numeric">{{ (row.memPercent ?? 0).toFixed(1) }}% · {{ row.user }}</span>
+              </div>
+              <Progress :value="Math.min(100, row.memPercent ?? 0)" :tone="(row.memPercent ?? 0) >= 80 ? 'danger' : (row.memPercent ?? 0) >= 50 ? 'warning' : 'info'" />
+            </article>
+          </section>
+
           <section v-if="disks.length" class="metrics-overview-disks">
             <div class="metrics-detail-heading">
               <HardDrive :size="14" /><strong>{{ t("metricsDisk") }}</strong>
@@ -410,6 +488,8 @@ function onSelectProcessSort(value: unknown) {
 .network-tx { color: var(--info); }
 .metric-detail-link { display: flex; align-items: center; justify-content: space-between; border: 0; padding: 0; background: transparent; color: var(--muted-foreground); cursor: pointer; font-size: 10px; }
 .metric-detail-link:hover { color: var(--primary); }
+.metrics-memory-command { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.metrics-memory-limit { width: 60px; flex: none; }
 .metrics-core-card, .metrics-overview-disks { display: flex; flex-direction: column; gap: 10px; border: 1px solid color-mix(in srgb, var(--border) 78%, transparent); border-radius: var(--metrics-card-radius); padding: 12px 14px; background: color-mix(in srgb, var(--muted) 26%, transparent); }
 .metrics-core-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px; }
 .metrics-core-item { display: flex; min-width: 0; flex-direction: column; gap: 5px; }

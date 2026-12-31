@@ -21,6 +21,7 @@ export interface WorkbenchUiMirror {
   paneOrder?: "sftp-left" | "terminal-left";
   sftpPaneOpen?: boolean;
   visibleColumns?: string[];
+  sftpColumnOrder?: string[];
   columnsV2?: boolean;
   columnsV3?: boolean;
   sftpColumnWidths?: Record<string, number>;

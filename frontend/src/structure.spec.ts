@@ -46,7 +46,15 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +11：分屏三轮审查（右键分屏方向退出田字、广播粘贴逐端括号粘贴、最大化焦点还原/选择器可见）。
   // +41：分屏五轮审查（窗格输入编码接线、文件拖放拦截与提示接线）。
   // +187：分屏窗格命令建议/补全接线（活动窗格行缓冲、浮层 slot 与动态目标切换）。
-  "./App.vue": 13726,
+  // +77：custom 的监控内存卡、外部编辑器双击与冲突确认、侧键/滚动记忆等接线净增。
+  // +2：冲突确认弹窗补入 modalOpenStates 焦点表（两行：状态项 + 注释）。
+  // +27：SFTP 列拖拽排序（列顺序状态/恢复/持久化、表头与行模板按序渲染、拖拽样式）。
+  // -2：列拖拽改为 pointer 事件（去掉 draggable/drag 事件绑定，避免触发上传）。
+  // +28：列拖拽视觉反馈（源列高亮、插入指示线、全局 grabbing 光标；不用浮签）。
+  // +14：鼠标侧键后退/前进改为面板 capture 拦截（pointerdown/mousedown/mouseup/auxclick）。
+  // +5：普通按键按下清理侧键残留态（避免面板外松开后下一次左键误触发）。
+  // +8：列间分隔线 CSS（表头/行右缘细线）。
+  "./App.vue": 13885,
   // 4960 基线 + 28 行：Docker sudo 模式七语文案（每语 4 个 key）
   // +21：只读连接 sudo 逐条确认弹窗七语文案。
   // +14：issue #360 sftpBatch.selectAll/invert 七语（每语 2 个 key）。
@@ -69,6 +77,7 @@ const LINE_ALLOWLIST: Record<string, number> = {
   // +15：分屏 macOS WebKit IME fallback 装配/释放（attachPaneInputFallback 可选
   //      依赖 + runtime.disposeInputFallback 生命周期，吸收 dbx-plugin-remotex 0.1.9）。
   "./composables/useSplitPanes.ts": 615,
+  "./composables/useTransferQueue.ts": 611,
 };
 
 /**

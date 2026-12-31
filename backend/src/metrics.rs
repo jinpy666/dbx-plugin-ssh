@@ -29,6 +29,8 @@ const NET_SAMPLE_INTERVAL_SECS: f64 = 1.0;
 /// Cap for the process command column so the payload stays small.
 const PROCESS_COMMAND_MAX_CHARS: usize = 120;
 const PROCESS_TOP_LIMIT: usize = 8;
+/// 概览页「内存使用详细」卡的进程数上限（按 RSS 排序取前 10）。
+pub const PROCESS_MEMORY_TOP_LIMIT: usize = 10;
 
 const METRICS_SCRIPT: &str = concat!(
     "echo \"hostname=$(hostname 2>/dev/null)\"; ",
@@ -58,10 +60,37 @@ const METRICS_SCRIPT: &str = concat!(
     "echo '--cpu-end--'; echo '--net2--'; ",
     "if [ -r /proc/net/dev ]; then cat /proc/net/dev 2>/dev/null; ",
     "elif command -v netstat >/dev/null 2>&1; then netstat -ibn 2>/dev/null; fi; ",
+    // 两种列式的进程快照各只跑 **一次**，四张榜都从同一份输出里排序取头：
+    // 之前每张榜各起一个 ps（合计 6 个），连接后每 5s 一次的采集在远端要
+    // fork 6 个 ps 并对 100+ KB（含超长 java 命令行）各排一遍序，正好与
+    // 首屏文件列表抢 SSH 服务端 CPU。
     "echo '--ps--'; ",
-    "(ps -eo pid=,user=,pcpu=,pmem=,args= 2>/dev/null || true) | sort -k3,3nr | head -n 8; ",
+    "pseo=$(ps -eo pid=,user=,pcpu=,pmem=,args= 2>/dev/null || true); ",
+    "printf '%s\\n' \"$pseo\" | sort -k3,3nr | head -n 8; ",
     "echo '--psm--'; ",
-    "(ps -eo pid=,user=,pcpu=,pmem=,args= 2>/dev/null || true) | sort -k4,4nr | head -n 8; ",
+    "printf '%s\\n' \"$pseo\" | sort -k4,4nr | head -n 10; ",
+    // `ps -eo` 在某些发行版/受限环境里不可用时（输出被 2>/dev/null 吞掉），
+    // 用 `ps aux` 兜底：BSD 风格列固定，Linux/macOS 都认，解析走 parse_aux_lines。
+    "echo '--psc--'; ",
+    "psaux_out=$(ps aux 2>/dev/null || true); ",
+    "aux_cpu=$(printf '%s\\n' \"$psaux_out\" | sort -k3,3nr | head -n 9); ",
+    "aux_mem=$(printf '%s\\n' \"$psaux_out\" | sort -k4,4nr | head -n 11); ",
+    "printf '%s\\n' \"$aux_cpu\"; ",
+    "echo '--psx--'; ",
+    "printf '%s\\n' \"$aux_mem\"; ",
+    // 进程归属元数据：CPU/内存两榜涉及到的 pid，各自 readlink exe 与 cwd。
+    // 目的是让「java --add-opens …」这类命令行在 UI 上显示成可辨认的短名。
+    // pid 直接从上面已算好的两张 aux 榜里取，不再为取 pid 重跑 ps。
+    "echo '--psmeta--'; ",
+    "pids=$(printf '%s\\n' \"$aux_mem\" | awk 'NR>1{print $2}'; ",
+    "printf '%s\\n' \"$aux_cpu\" | awk 'NR>1{print $2}'); ",
+    "for pid in $(printf '%s\\n' \"$pids\" | sort -u); do ",
+    "exe=$(readlink /proc/$pid/exe 2>/dev/null); cwd=$(readlink /proc/$pid/cwd 2>/dev/null); ",
+    "cmd=$(tr '\\0\\n' '  ' < /proc/$pid/cmdline 2>/dev/null); ",
+    // 字段分隔用 ASCII 0x1F（unit separator）：路径/命令行里的 `|` 不再错位，
+    // 命令行里的换行在采集端已替换为空格（cmdline 的 NUL 分隔同理）。
+    "printf '%s\\037%s\\037%s\\037%s\\n' \"$pid\" \"$exe\" \"$cwd\" \"$cmd\"; ",
+    "done | sort -u; ",
     // Inode usage: `df -iP` keeps the portable layout on Linux; on macOS
     // `-P` silently forces block mode (inode columns vanish), so Darwin must
     // use bare `df -i` to get real iused/ifree/%iused. Column differences
@@ -187,11 +216,38 @@ pub fn parse_metrics_output(output: &str) -> serde_json::Value {
     if let Some(object) = root.as_object_mut() {
         let network = serde_json::to_value(parse_network_samples(output)).unwrap_or_default();
         object.insert("network".to_string(), network);
-        let processes = serde_json::to_value(parse_processes(output)).unwrap_or_default();
+        let ps_section = section_of(output, "--ps--");
+        let psmeta = parse_process_meta(section_of(output, "--psmeta--"));
+        let psm_section = section_of(output, "--psm--");
+        let psc_section = section_of(output, "--psc--");
+        let psx_section = section_of(output, "--psx--");
+
+        // CPU 榜：`ps -eo` 优先，`ps aux` 兜底。
+        let mut process_rows = parse_process_lines(ps_section);
+        if process_rows.is_empty() {
+            process_rows = parse_aux_lines(psc_section, PROCESS_TOP_LIMIT);
+        }
+        apply_process_meta(&mut process_rows, &psmeta);
+        let processes = serde_json::to_value(&process_rows).unwrap_or_default();
         object.insert("processes".to_string(), processes);
-        let top_memory = serde_json::to_value(parse_process_lines(section_of(output, "--psm--")))
-            .unwrap_or_default();
+
+        // 内存榜：`--psm--` → `--psx--`(aux) → 用 CPU 榜按内存重排。
+        let mut top_memory_rows = parse_process_lines_capped(psm_section, PROCESS_MEMORY_TOP_LIMIT);
+        if top_memory_rows.is_empty() {
+            top_memory_rows = parse_aux_lines(psx_section, PROCESS_MEMORY_TOP_LIMIT);
+        }
+        if top_memory_rows.is_empty() {
+            top_memory_rows = process_rows.clone();
+            top_memory_rows.sort_by(|a, b| {
+                b.mem_percent
+                    .partial_cmp(&a.mem_percent)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        apply_process_meta(&mut top_memory_rows, &psmeta);
+        let top_memory = serde_json::to_value(top_memory_rows).unwrap_or_default();
         object.insert("topMemory".to_string(), top_memory);
+
         let core_percents = parse_core_cpu_percents(output);
         if !core_percents.is_empty() {
             if let Some(cpu) = object.get_mut("cpu") {
@@ -350,6 +406,15 @@ pub struct ProcessMetrics {
     pub cpu_percent: f64,
     pub mem_percent: f64,
     pub command: String,
+    /// 真实可执行文件（`/proc/<pid>/exe`）；读不到（他人进程/非 Linux）时缺省。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
+    /// 工作目录（`/proc/<pid>/cwd`）；Java 应用常靠它辨认归属。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// 便于辨认的短名：Java 取 `-jar` 文件名，否则取 exe 文件名，最后回退命令行首词。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -470,6 +535,7 @@ pub fn parse_network_samples(output: &str) -> Vec<NetworkInterfaceMetrics> {
 }
 
 /// Parses the `ps` top-process section of the collector output.
+#[allow(dead_code)] // 供测试/后续复用保留；主流程按段解析以支持 aux 兜底
 pub fn parse_processes(output: &str) -> Vec<ProcessMetrics> {
     parse_process_lines(section_of(output, "--ps--"))
 }
@@ -477,6 +543,11 @@ pub fn parse_processes(output: &str) -> Vec<ProcessMetrics> {
 /// Parses `ps -eo pid=,user=,pcpu=,pmem=,args=` lines (already sorted and
 /// limited by the collector pipeline).
 pub fn parse_process_lines(text: &str) -> Vec<ProcessMetrics> {
+    parse_process_lines_capped(text, PROCESS_TOP_LIMIT)
+}
+
+/// 同 [`parse_process_lines`]，但行数上限由调用方给（内存榜取前 10）。
+pub fn parse_process_lines_capped(text: &str, limit: usize) -> Vec<ProcessMetrics> {
     let mut processes = Vec::new();
     for line in text.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -500,8 +571,188 @@ pub fn parse_process_lines(text: &str) -> Vec<ProcessMetrics> {
             cpu_percent,
             mem_percent,
             command,
+            exe: None,
+            cwd: None,
+            display_name: None,
         });
-        if processes.len() >= PROCESS_TOP_LIMIT {
+        if processes.len() >= limit {
+            break;
+        }
+    }
+    processes
+}
+
+/// 一个 pid 的归属信息：`exe` 文件名、工作目录、`/proc/<pid>/cmdline` 全文
+/// （`ps` 的 args 列会被宽度截断，`-jar`/主类常常正好被截掉）。
+struct ProcessMeta {
+    exe: String,
+    cwd: String,
+    cmdline: String,
+}
+
+/// 解析 `--psmeta--` 段（`pid<US>exe<US>cwd<US>cmdline`，后三项可空）。
+/// US = ASCII 0x1F（采集脚本用 `printf '%s\037...'` 输出），避免路径/命令行
+/// 里的 `|` 把字段切开。
+fn parse_process_meta(text: &str) -> std::collections::HashMap<u64, ProcessMeta> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(4, '\x1f');
+        let (Some(pid), Some(exe), Some(cwd)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(pid) = pid.trim().parse::<u64>() else {
+            continue;
+        };
+        let exe = exe.trim().trim_end_matches(" (deleted)");
+        let exe = exe.rsplit('/').next().unwrap_or(exe).trim().to_string();
+        let cmdline = parts.next().unwrap_or("").trim().to_string();
+        map.insert(
+            pid,
+            ProcessMeta {
+                exe,
+                cwd: cwd.trim().to_string(),
+                cmdline,
+            },
+        );
+    }
+    map
+}
+
+/// 主类短名：`com.vendor.fa6.dtl.Main` → `dtl.Main`（泛用的入口类名本身
+/// 不可区分）；`com.vendor.fa6.DtlServer` → `DtlServer`。
+fn class_display_name(class: &str) -> String {
+    const GENERIC: [&str; 8] = [
+        "Main",
+        "Application",
+        "App",
+        "Bootstrap",
+        "Launcher",
+        "Start",
+        "Startup",
+        "Server",
+    ];
+    let segments: Vec<&str> = class.split('.').filter(|part| !part.is_empty()).collect();
+    let simple = segments.last().copied().unwrap_or(class);
+    if GENERIC.contains(&simple) && segments.len() >= 2 {
+        return format!("{}.{}", segments[segments.len() - 2], simple);
+    }
+    simple.to_string()
+}
+
+/// 可辨认短名，按可信度从高到低：
+/// 1. `-jar app.jar` → `app`；
+/// 2. `-cp … com.vendor.App`（或 `java com.vendor.App`）→ `App`；
+/// 3. 可执行文件名（`mysqld`、`nginx`）；
+/// 4. 泛用解释器（java/python）+ 工作目录名，如 `java (dtl)`——同机多 JVM 时
+///    靠它区分；
+/// 5. 命令行首词。
+fn derive_display_name(cmdline: &str, exe: &str, cwd: &str) -> String {
+    let tokens: Vec<&str> = cmdline.split_whitespace().collect();
+    if let Some(position) = tokens.iter().position(|token| *token == "-jar") {
+        if let Some(jar) = tokens.get(position + 1) {
+            let base = jar.rsplit('/').next().unwrap_or(jar);
+            let stem = base.trim_end_matches(".jar");
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+    }
+    // `-cp/-classpath/--class-path`：取后面第一个非选项 token 当主类。
+    if let Some(position) = tokens
+        .iter()
+        .position(|token| matches!(*token, "-cp" | "-classpath" | "--class-path"))
+    {
+        if let Some(main) = tokens
+            .iter()
+            .skip(position + 2)
+            .find(|token| !token.starts_with('-') && token.contains('.'))
+        {
+            return class_display_name(main);
+        }
+    }
+    // `java com.vendor.App`（无 -jar/-cp）：第一个含点的非选项 token。
+    if let Some(position) = tokens
+        .iter()
+        .position(|token| *token == "java" || token.ends_with("/java"))
+    {
+        if let Some(main) = tokens
+            .iter()
+            .skip(position + 1)
+            .find(|token| !token.starts_with('-') && token.contains('.'))
+        {
+            return class_display_name(main);
+        }
+    }
+    if !exe.is_empty() {
+        let generic = matches!(exe, "java" | "python" | "python3" | "node");
+        let directory = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        if generic && !directory.is_empty() && directory != "/" {
+            return format!("{exe} ({directory})");
+        }
+        return exe.to_string();
+    }
+    let first = tokens.first().copied().unwrap_or_default();
+    let base = first.rsplit('/').next().unwrap_or(first);
+    if base.is_empty() {
+        cmdline.to_string()
+    } else {
+        base.to_string()
+    }
+}
+
+/// 把 exe / cwd / displayName 补进榜单行（读不到 meta 的行保持缺省）。
+fn apply_process_meta(
+    rows: &mut [ProcessMetrics],
+    meta: &std::collections::HashMap<u64, ProcessMeta>,
+) {
+    for row in rows.iter_mut() {
+        let Some(entry) = meta.get(&row.pid) else {
+            continue;
+        };
+        let source = if entry.cmdline.is_empty() {
+            &row.command
+        } else {
+            &entry.cmdline
+        };
+        row.display_name = Some(derive_display_name(source, &entry.exe, &entry.cwd));
+        if !entry.exe.is_empty() {
+            row.exe = Some(entry.exe.clone());
+        }
+        if !entry.cwd.is_empty() {
+            row.cwd = Some(entry.cwd.clone());
+        }
+    }
+}
+
+/// `ps aux` 回退解析（`USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND`）：
+/// 跳过表头行；`ps -eo ...` 不可用时的兜底路径。
+pub fn parse_aux_lines(text: &str, limit: usize) -> Vec<ProcessMetrics> {
+    let mut processes = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 11 || fields[0] == "USER" {
+            continue;
+        }
+        let Ok(pid) = fields[1].parse::<u64>() else {
+            continue;
+        };
+        let Some(cpu_percent) = parse_percent(fields[2]) else {
+            continue;
+        };
+        let Some(mem_percent) = parse_percent(fields[3]) else {
+            continue;
+        };
+        processes.push(ProcessMetrics {
+            pid,
+            user: fields[0].to_string(),
+            cpu_percent,
+            mem_percent,
+            command: truncate_chars(&fields[10..].join(" "), PROCESS_COMMAND_MAX_CHARS),
+            exe: None,
+            cwd: None,
+            display_name: None,
+        });
+        if processes.len() >= limit {
             break;
         }
     }
@@ -547,6 +798,10 @@ pub const PROCESS_PORTS_MAX: usize = 16;
 const PROCESS_LIST_SCRIPT: &str = concat!(
     "(ps -eo pid=,ppid=,user=,pcpu=,pmem=,etime=,state=,args= 2>/dev/null || true) ",
     "| sort -k3,3nr | head -n 500; ",
+    // 兜底：某些发行版/受限环境下 `ps -eo ...` 输出不可用（实测 CentOS7 目标机
+    // 只吐零散数字），此时用 `ps aux` 的固定列布局重建进程表（无 ppid/etime）。
+    "echo '--psaux--'; ",
+    "(ps aux 2>/dev/null || true) | head -n 501; ",
     "echo '--fds--'; ",
     "if [ -d /proc/1 ]; then for d in /proc/[0-9]*; do set -- \"$d\"/fd/*; ",
     "{ [ -L \"$1\" ] || [ -e \"$1\" ]; } || continue; c=0; ",
@@ -596,14 +851,19 @@ pub async fn collect_process_list(handle: &Handle<SshClient>) -> Result<serde_js
 /// `--fds--` (pid + fd count), `--sock--` (procfs fd symlink dump) and
 /// `--netp--` (/proc/net/tcp{,6} dump). Anything before the first marker is
 /// the `ps` part.
-fn split_process_sections(text: &str) -> (String, String, String, String) {
+fn split_process_sections(text: &str) -> (String, String, String, String, String) {
     let mut ps = String::new();
     let mut fds = String::new();
     let mut sock = String::new();
     let mut netp = String::new();
+    let mut aux = String::new();
     let mut target = &mut ps;
     for line in text.lines() {
         match line.trim_end() {
+            "--psaux--" => {
+                target = &mut aux;
+                continue;
+            }
             "--fds--" => {
                 target = &mut fds;
                 continue;
@@ -621,7 +881,7 @@ fn split_process_sections(text: &str) -> (String, String, String, String) {
         target.push_str(line);
         target.push('\n');
     }
-    (ps, fds, sock, netp)
+    (ps, fds, sock, netp, aux)
 }
 
 /// Parses `--fds--` rows (`<pid> <count>`) into a pid -> fd-count map.
@@ -723,14 +983,52 @@ fn attach_process_extras(
 /// final row list. Pure so the Linux/macOS shapes stay unit-testable without
 /// a server.
 pub fn parse_full_process_list(text: &str) -> Vec<ProcessListRow> {
-    let (ps, fds, sock, netp) = split_process_sections(text);
-    let rows = parse_process_list(&ps);
+    let (ps, fds, sock, netp, aux) = split_process_sections(text);
+    // `ps -eo ...` 不可用时（输出为空/不可解析）退回 `ps aux` 重建进程表。
+    let mut rows = parse_process_list(&ps);
+    if rows.is_empty() {
+        rows = parse_process_list_aux(&aux);
+    }
     attach_process_extras(
         rows,
         &parse_fd_counts(&fds),
         &parse_fd_socket_inodes(&sock),
         &parse_listening_inodes(&netp),
     )
+}
+
+/// `ps aux` 兜底解析（进程管理页）：`-eo` 输出不可用时用它重建列表。
+/// `ppid` 取不到填 0、`etime` 未知留空、`state` 直接透传 STAT 串（如 `Ss`）。
+pub fn parse_process_list_aux(text: &str) -> Vec<ProcessListRow> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        // USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
+        if fields.len() < 11 || fields[0] == "USER" {
+            continue;
+        }
+        let Ok(pid) = fields[1].parse::<u64>() else {
+            continue;
+        };
+        let cpu_percent = fields[2].parse::<f64>().unwrap_or(0.0);
+        let mem_percent = fields[3].parse::<f64>().unwrap_or(0.0);
+        rows.push(ProcessListRow {
+            pid,
+            ppid: 0,
+            user: fields[0].to_string(),
+            cpu_percent,
+            mem_percent,
+            etime: String::new(),
+            state: fields[7].to_string(),
+            command: truncate_chars(&fields[10..].join(" "), PROCESS_LIST_COMMAND_MAX_CHARS),
+            fd_count: None,
+            listen_ports: Vec::new(),
+        });
+        if rows.len() >= PROCESS_LIST_LIMIT {
+            break;
+        }
+    }
+    rows
 }
 
 /// Parses the process-list `ps` output. Pure so it can be unit-tested
@@ -1137,6 +1435,172 @@ eth0: 100    1 0 0 0 0 0 0 50 1 0 0 0 0 0 0
         assert!(
             parse_process_lines("PID USER %CPU %MEM COMMAND\nnot-a-pid line here\n").is_empty()
         );
+    }
+
+    #[test]
+    fn parses_aux_lines_and_skips_header_or_malformed_rows() {
+        let text = "\
+USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND
+root         1  0.0  0.1  16800 11000 ?        Ss   12:00   0:01 /sbin/init splash
+alice     2345 12.5  4.2 123456 78901 ?        Sl   12:01   1:23 java -jar /opt/app/service.jar --spring.profiles.active=prod
+bad line
+root         x  1.0  1.0 1 1 ? S 0:00 0:00 nope
+";
+        let rows = parse_aux_lines(text, PROCESS_TOP_LIMIT);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].pid, 1);
+        assert_eq!(rows[0].user, "root");
+        assert_eq!(rows[0].cpu_percent, 0.0);
+        assert_eq!(rows[0].mem_percent, 0.1);
+        assert_eq!(rows[0].command, "/sbin/init splash");
+        assert_eq!(rows[1].pid, 2345);
+        assert_eq!(rows[1].cpu_percent, 12.5);
+        assert_eq!(rows[1].mem_percent, 4.2);
+        assert!(rows[1].command.contains("java -jar /opt/app/service.jar"));
+        assert!(parse_aux_lines(
+            "USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND\n",
+            8
+        )
+        .is_empty());
+        let many = (1..=5)
+            .map(|pid| format!("u {pid} 1.0 1.0 1 1 ? S 0:00 0:00 cmd{pid}\n"))
+            .collect::<String>();
+        assert_eq!(parse_aux_lines(&many, 3).len(), 3);
+    }
+
+    #[test]
+    fn parses_process_meta_with_unit_separator_and_tolerates_pipes() {
+        let text =
+            "1234\x1f/usr/lib/jvm/bin/java\x1f/srv/app\x1fjava -Dx=a|b -jar /srv/app/service.jar\n\
+                    77\x1f/usr/sbin/nginx (deleted)\x1f/etc/nginx\x1fnginx: master process\n\
+                    88\x1f\x1f\x1f\n\
+                    junk\n\
+                    x\x1f/usr/bin/a\x1f/b\x1fc\n";
+        let meta = parse_process_meta(text);
+        assert_eq!(meta.len(), 3);
+        let java = &meta[&1234];
+        assert_eq!(java.exe, "java");
+        assert_eq!(java.cwd, "/srv/app");
+        assert_eq!(java.cmdline, "java -Dx=a|b -jar /srv/app/service.jar");
+        let nginx = &meta[&77];
+        assert_eq!(nginx.exe, "nginx");
+        assert_eq!(nginx.cmdline, "nginx: master process");
+        let empty = &meta[&88];
+        assert_eq!(empty.exe, "");
+        assert_eq!(empty.cwd, "");
+        assert_eq!(empty.cmdline, "");
+    }
+
+    #[test]
+    fn class_display_name_keeps_specific_names_and_qualifies_generic_ones() {
+        assert_eq!(class_display_name("com.vendor.fa6.dtl.Main"), "dtl.Main");
+        assert_eq!(class_display_name("com.vendor.fa6.DtlServer"), "DtlServer");
+        assert_eq!(class_display_name("com.vendor.App"), "vendor.App");
+        assert_eq!(
+            class_display_name("com.vendor.fa6.dtl.Application"),
+            "dtl.Application"
+        );
+        assert_eq!(class_display_name("Solo"), "Solo");
+        assert_eq!(class_display_name("a..b.Main"), "b.Main");
+        assert_eq!(class_display_name(""), "");
+    }
+
+    #[test]
+    fn derive_display_name_prefers_jar_then_main_class_then_exe() {
+        assert_eq!(
+            derive_display_name(
+                "java -Xmx2g -jar /opt/app/service.jar --port=8080",
+                "java",
+                "/srv/app"
+            ),
+            "service"
+        );
+        assert_eq!(
+            derive_display_name(
+                "java -cp /opt/lib/*:/opt/app.jar com.vendor.fa6.dtl.Main",
+                "java",
+                "/srv/app"
+            ),
+            "dtl.Main"
+        );
+        assert_eq!(
+            derive_display_name("java -Xms1g com.vendor.DtlServer", "java", "/srv/app"),
+            "DtlServer"
+        );
+        assert_eq!(
+            derive_display_name("mysqld --datadir=/var/lib/mysql", "mysqld", "/var/lib"),
+            "mysqld"
+        );
+        assert_eq!(
+            derive_display_name("python3 worker.py", "python3", "/srv/dtl"),
+            "python3 (dtl)"
+        );
+        assert_eq!(
+            derive_display_name("python3 worker.py", "python3", "/"),
+            "python3"
+        );
+        assert_eq!(
+            derive_display_name("/usr/local/bin/myapp --flag", "", ""),
+            "myapp"
+        );
+        assert_eq!(derive_display_name("", "", ""), "");
+        assert_eq!(derive_display_name("java -jar", "java", ""), "java");
+        assert_eq!(
+            derive_display_name("java -cp /tmp/lib com.vendor.App --spring", "java", "/"),
+            "vendor.App"
+        );
+    }
+
+    #[test]
+    fn apply_process_meta_fills_optional_fields_and_keeps_unknown_rows() {
+        let meta = parse_process_meta(
+            "10\x1f/usr/bin/java\x1f/srv/app\x1fjava -jar /srv/app/orders.jar\n\
+             20\x1f/usr/sbin/nginx\x1f\x1fnginx: master\n",
+        );
+        let mut rows = parse_process_lines(
+            "10 alice 10.0 5.0 java -jar /srv/app/orders.jar --port 8080\n\
+             30 bob 2.0 1.0 sshd: bob@pts/0\n\
+             20 root 1.0 0.5 nginx: master process\n",
+        );
+        apply_process_meta(&mut rows, &meta);
+        assert_eq!(rows[0].exe.as_deref(), Some("java"));
+        assert_eq!(rows[0].cwd.as_deref(), Some("/srv/app"));
+        assert_eq!(rows[0].display_name.as_deref(), Some("orders"));
+        assert_eq!(rows[1].exe, None);
+        assert_eq!(rows[1].cwd, None);
+        assert_eq!(rows[1].display_name, None);
+        assert_eq!(rows[2].exe.as_deref(), Some("nginx"));
+        assert_eq!(rows[2].cwd, None);
+        assert_eq!(rows[2].display_name.as_deref(), Some("nginx"));
+    }
+
+    #[test]
+    fn metrics_output_applies_meta_and_prefers_aux_when_ps_eo_missing() {
+        let output = "\
+--ps--
+--psm--
+--psc--
+USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
+alice 4321 33.0 7.5 100000 50000 ? Sl 12:00 1:00 java -jar /opt/orders.jar
+--psx--
+USER PID %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
+bob 8765 5.0 20.0 200000 90000 ? Sl 12:00 0:10 java -Xmx4g com.vendor.fa6.dtl.Main
+--psmeta--
+4321\x1f/usr/bin/java\x1f/srv/orders\x1fjava -jar /opt/orders.jar --port 8080
+8765\x1f/usr/bin/java\x1f/srv/dtl\x1fjava -Xmx4g com.vendor.fa6.dtl.Main
+";
+        let metrics = parse_metrics_output(output);
+        let processes = metrics["processes"].as_array().unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0]["pid"], 4321);
+        assert_eq!(processes[0]["exe"], "java");
+        assert_eq!(processes[0]["cwd"], "/srv/orders");
+        assert_eq!(processes[0]["displayName"], "orders");
+        let top_memory = metrics["topMemory"].as_array().unwrap();
+        assert_eq!(top_memory.len(), 1);
+        assert_eq!(top_memory[0]["pid"], 8765);
+        assert_eq!(top_memory[0]["exe"], "java");
+        assert_eq!(top_memory[0]["displayName"], "dtl.Main");
     }
 
     #[test]

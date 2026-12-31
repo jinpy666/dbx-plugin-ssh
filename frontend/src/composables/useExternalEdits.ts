@@ -1,5 +1,6 @@
 import { computed, ref, watch, type Ref } from "vue";
-import { enqueueWatchModified, popWatchModified, registerWatch, watchName, type ModifiedPrompt, type WatchRegistry } from "../lib/watchEdits";
+import { detectRemoteConflict, enqueueWatchModified, hasRemoteBaseline, popWatchModified, registerWatch, updateWatchBaseline, watchName, type ModifiedPrompt, type RemoteStamp, type WatchRegistry } from "../lib/watchEdits";
+import { formatBytes } from "../lib/format";
 import { loadEditorConfig, resolveEditorForFile, sanitizeEditorConfig, saveEditorConfig, type EditorConfig, type KnownEditor, type ResolvedEditor } from "../lib/editorRules";
 import type { SftpEntryKind } from "../lib/sftpEntries";
 import type { TransferTask } from "../lib/transferQueue";
@@ -30,6 +31,7 @@ export function useExternalEdits(options: {
   showError: (cause: unknown, target?: "terminal" | "sftp") => void;
   loadDirectory: (path?: string) => Promise<void>;
   session: Ref<{ sessionId: string } | undefined>;
+  sudoMode: Ref<boolean>;
   openTransferPanel: () => void;
   transferTasks: Record<string, TransferTask>;
   pathFromUri: (uri: string) => string;
@@ -37,7 +39,7 @@ export function useExternalEdits(options: {
   waitForDownloadChunk: (taskId: string, offset: number) => Promise<unknown>;
   waitForDownloadReady: (taskId: string, compression: string | undefined) => Promise<void>;
   cancelledTransferTasks: Set<string>;
-  downloadChunkWaiters: Map<string, { timer: number }>;
+  downloadChunkWaiters: Map<string, { timer: number }[]>;
   probeLocalCapabilities: () => Promise<{ canSaveLocal: boolean; downloadsDir: string } | null | undefined>;
   loadDownloadDir: () => string;
   copyTextToClipboard: (value: string, noticeKey: string, values?: Record<string, string | number>) => void;
@@ -49,6 +51,7 @@ export function useExternalEdits(options: {
     showError,
     loadDirectory,
     session,
+    sudoMode,
     openTransferPanel,
     transferTasks,
     pathFromUri,
@@ -73,6 +76,82 @@ const activeExternalWatches = ref<WatchRegistry>({});
 const watchModifiedQueue = ref<ModifiedPrompt[]>([]);
 /** 当前待确认 = 队列头：决议（上传/总是/取消）才出队，后到文件不顶替。 */
 const watchModifiedPrompt = computed<ModifiedPrompt | null>(() => watchModifiedQueue.value[0] ?? null);
+
+
+/** 远端冲突确认（上传前 stat 发现打开后远端已变/消失时弹窗）。 */
+interface WatchConflictPrompt {
+  watchId: string;
+  name: string;
+  kind: "changed" | "missing";
+  baseText: string;
+  currentText?: string;
+}
+const watchConflictPrompt = ref<WatchConflictPrompt | null>(null);
+let conflictResolver: ((overwrite: boolean) => void) | null = null;
+
+function resolveWatchConflict(overwrite: boolean) {
+  const resolve = conflictResolver;
+  conflictResolver = null;
+  watchConflictPrompt.value = null;
+  resolve?.(overwrite);
+}
+
+/** 远端快照人性化文本（大小 · 时间）用于冲突对话框。 */
+function formatRemoteStamp(stamp: { size?: number; modifiedAt?: number } | undefined): string {
+  const size = typeof stamp?.size === "number" ? formatBytes(stamp.size) : "–";
+  const time = typeof stamp?.modifiedAt === "number" ? new Date(stamp.modifiedAt * 1000).toLocaleString() : "–";
+  return `${size} · ${time}`;
+}
+
+type RemoteStampProbe =
+  | { kind: "ok"; stamp: RemoteStamp }
+  | { kind: "missing" }
+  | { kind: "unknown" };
+
+/** 读一次远端元数据（先 exists 区分「确实不存在」与 RPC/网络错误，再 stat）。
+ *  返回 unknown 时调用方不得把它当成「文件已消失」误报。 */
+async function fetchRemoteStamp(sessionId: string, remotePath: string): Promise<RemoteStampProbe> {
+  try {
+    const exists = await window.dbxPlugin.invoke<{ exists?: boolean }>(
+      sudoMode.value ? "sudo/exists" : "sftp/exists",
+      { sessionId, path: remotePath },
+    );
+    if (exists?.exists === false) return { kind: "missing" };
+    const stat = await window.dbxPlugin.invoke<{ size?: number; modifiedAt?: number }>(
+      sudoMode.value ? "sudo/stat" : "sftp/stat",
+      { sessionId, path: remotePath },
+    );
+    return { kind: "ok", stamp: { size: stat.size, modifiedAt: stat.modifiedAt } };
+  } catch {
+    return { kind: "unknown" };
+  }
+}
+
+/** 上传前远端冲突检查：无基线/未变更/无法判定返回 null；否则返回待确认的冲突描述。 */
+async function checkWatchConflict(watchId: string): Promise<WatchConflictPrompt | null> {
+  const entry = activeExternalWatches.value[watchId];
+  if (!entry || !hasRemoteBaseline(entry)) return null;
+  const sessionId = entry.sessionId ?? session.value?.sessionId;
+  if (!sessionId) return null;
+  const probe = await fetchRemoteStamp(sessionId, entry.remotePath);
+  // 网络抖动/RPC 失败无法判定远端状态：不误报「已消失」，跳过本次冲突拦截。
+  if (probe.kind === "unknown") return null;
+  const current = probe.kind === "missing" ? null : probe.stamp;
+  const verdict = detectRemoteConflict(entry, current);
+  if (verdict.kind === "none") return null;
+  const baseText = formatRemoteStamp({ size: entry.remoteSize, modifiedAt: entry.remoteMtime });
+  if (verdict.kind === "missing") return { watchId, name: entry.name, kind: "missing", baseText };
+  return { watchId, name: entry.name, kind: "changed", baseText, currentText: formatRemoteStamp(verdict.current) };
+}
+
+function askWatchConflict(prompt: WatchConflictPrompt): Promise<boolean> {
+  // 上传链本就串行，只应有一个未决冲突；若还有旧的按取消收掉避免悬挂。
+  if (conflictResolver) resolveWatchConflict(false);
+  watchConflictPrompt.value = prompt;
+  return new Promise<boolean>((resolve) => {
+    conflictResolver = resolve;
+  });
+}
 // 「总是上传」记住的 watchId：同一监听上的后续保存直接推回，不再逐次确认。
 const alwaysUploadWatches = new Set<string>();
 // watch/upload 串行链：sidecar 的 .dbx-part 暂存本就按调用隔离，前端再把
@@ -139,8 +218,28 @@ function uploadWatchedFile(watchId: string) {
 async function invokeWatchUpload(watchId: string) {
   externalEditBusy.value = true;
   try {
+    const conflict = await checkWatchConflict(watchId);
+    if (conflict) {
+      const overwrite = await askWatchConflict(conflict);
+      if (!overwrite) {
+        showNotice(t("sftpEdit.conflictCancelled", { name: watchName(activeExternalWatches.value, watchId) }));
+        return;
+      }
+    }
     await window.dbxPlugin.invoke<{ remotePath: string; size: number }>("watch/upload", { watchId });
     showNotice(t("sftpEdit.uploaded", { name: watchName(activeExternalWatches.value, watchId) }));
+    // 上传成功后刷新基线：远端现在就等于本地副本；stat 读不到时清空基线
+    // （宁可后续不弹冲突提示，也不要拿旧基线反复误报）。
+    const entry = activeExternalWatches.value[watchId];
+    const sessionId = entry?.sessionId ?? session.value?.sessionId;
+    if (entry && sessionId) {
+      const fresh = await fetchRemoteStamp(sessionId, entry.remotePath);
+      activeExternalWatches.value = updateWatchBaseline(
+        activeExternalWatches.value,
+        watchId,
+        fresh.kind === "ok" ? fresh.stamp : undefined,
+      );
+    }
     // 刷新当前目录，让大小/修改时间立即反映编辑后的内容。
     await loadDirectory();
   } catch (cause) {
@@ -198,16 +297,30 @@ async function downloadForExternalEdit(entry: ExternalEditEntry, downloadDir: st
     // 要数十秒，首泵必撞，必须先等 ready（含 fallback/cancel/超时出口）。
     // 等待器自身抛错（prep 超时/用户取消）也要走 catch 清理任务。
     await waitForDownloadReady(info.taskId, info.compression);
+    // 两段流水线（与 useSftpDownload 同款）：拿到第 N 块响应后先发 N+1 块
+    // 请求，再等本块帧——每块一次 IPC 往返是低 RTT 链路上的固定成本。
     let offset = 0;
-    while (offset < info.size) {
-      await waitWhilePaused(info.taskId);
-      const chunkPromise = waitForDownloadChunk(info.taskId, offset);
-      const nextPromise = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: info.taskId, offset });
+    const issueChunk = (chunkOffset: number) => {
+      const chunk = waitForDownloadChunk(info.taskId, chunkOffset);
+      const result = window.dbxPlugin.invoke<{ length: number; eof: boolean }>("sftp/download/next", { taskId: info.taskId, offset: chunkOffset });
       // 取消经 chunk waiter 中断；吞掉在途请求的 rejection 以免变成 unhandled。
-      nextPromise.catch(() => undefined);
-      const result = await nextPromise;
-      await chunkPromise;
-      offset += result.length;
+      result.catch(() => undefined);
+      return { chunk, result };
+    };
+    let pending: ReturnType<typeof issueChunk> | undefined = offset < info.size ? issueChunk(0) : undefined;
+    while (pending) {
+      await waitWhilePaused(info.taskId);
+      const current = pending;
+      const result = await current.result;
+      if (!result.eof && result.length === 0) throw new Error(t("errors.downloadEmptyChunk"));
+      const nextOffset = offset + result.length;
+      pending = undefined;
+      if (!result.eof && nextOffset < info.size) {
+        await waitWhilePaused(info.taskId);
+        pending = issueChunk(nextOffset);
+      }
+      await current.chunk;
+      offset = nextOffset;
       const task = transferTasks[info.taskId];
       if (task) {
         task.status = "running";
@@ -225,11 +338,8 @@ async function downloadForExternalEdit(entry: ExternalEditEntry, downloadDir: st
     }
     return finish?.localPath;
   } catch (cause) {
-    const waiter = downloadChunkWaiters.get(info.taskId);
-    if (waiter) {
-      window.clearTimeout(waiter.timer);
-      downloadChunkWaiters.delete(info.taskId);
-    }
+    for (const waiter of downloadChunkWaiters.get(info.taskId) ?? []) window.clearTimeout(waiter.timer);
+    downloadChunkWaiters.delete(info.taskId);
     await window.dbxPlugin.invoke("sftp/transfer/cancel", { taskId: info.taskId }).catch(() => undefined);
     throw cause;
   }
@@ -269,13 +379,18 @@ async function openInExternalEditor(entry: ExternalEditEntry, override?: Resolve
   try {
     const editors = await ensureExternalEditors();
     const resolved = override ?? resolveEditorForFile(entry.name, editorConfig.value, editors);
+    showNotice(t("sftpEdit.opening", { name: entry.name }));
     const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
     const dir = joinLocalPath(loadDownloadDir() || local.downloadsDir, `remote-edit/${stamp}`);
     const localPath = await downloadForExternalEdit(entry, dir);
     if (!localPath || !session.value) return;
+    const sessionId = session.value.sessionId;
     const remotePath = pathFromUri(entry.uri);
+    // 下载完成后的远端元数据作为冲突检查基线（探测失败则缺省，上传时跳过检查）。
+    const baselineProbe = await fetchRemoteStamp(sessionId, remotePath);
+    const baseline = baselineProbe.kind === "ok" ? baselineProbe.stamp : undefined;
     const watch = await window.dbxPlugin.invoke<{ watchId: string }>("watch/start", {
-      sessionId: session.value.sessionId,
+      sessionId,
       remotePath,
       localPath,
     });
@@ -284,6 +399,9 @@ async function openInExternalEditor(entry: ExternalEditEntry, override?: Resolve
       watchId: watch.watchId,
       name: entry.name,
       remotePath,
+      sessionId,
+      remoteSize: baseline?.size,
+      remoteMtime: baseline?.modifiedAt,
     });
     // 宿主校验该路径确为本插件完成的下载（防任意路径打开/执行原语）。
     try {
@@ -309,6 +427,9 @@ async function openInExternalEditor(entry: ExternalEditEntry, override?: Resolve
     activeExternalWatches,
     watchModifiedQueue,
     watchModifiedPrompt,
+    watchConflictPrompt,
+    resolveWatchConflictOverwrite: () => resolveWatchConflict(true),
+    resolveWatchConflictCancel: () => resolveWatchConflict(false),
     alwaysUploadWatches,
     handleWatchModified,
     dismissWatchModified,

@@ -6,6 +6,19 @@ import { filterDiskMounts, filterNetworkInterfaces } from "../lib/metricsView";
 import { canKillProcess, sortProcessRows, type ProcessSortKey } from "../lib/processActions";
 import { type GpuOverviewView, type NpuOverviewView } from "../lib/metricsGpuNpu";
 
+/** 进程行：`displayName` 是可辨认短名（Java 取 -jar 文件名、否则 exe 文件名），
+ *  `exe`/`cwd` 用于悬停补充归属信息；旧 sidecar 三者都缺省。 */
+export interface ProcessMetricRow {
+  pid: number;
+  user: string;
+  cpuPercent: number;
+  memPercent: number;
+  command: string;
+  exe?: string;
+  cwd?: string;
+  displayName?: string;
+}
+
 export interface ServerMetrics {
   hostname?: string | null;
   kernel?: string | null;
@@ -16,7 +29,9 @@ export interface ServerMetrics {
   // Extensions reported by newer sidecars; when absent the network and
   // process sections simply stay hidden instead of erroring.
   network?: Array<{ name: string; rxRate: number; txRate: number; rxTotal: number; txTotal: number }>;
-  processes?: Array<{ pid: number; user: string; cpuPercent: number; memPercent: number; command: string }>;
+  processes?: ProcessMetricRow[];
+  // 概览页「内存使用详细」：服务端按 RSS 排序取前 10（旧 sidecar 缺省时整卡隐藏）。
+  topMemory?: ProcessMetricRow[];
   // §1.5 发行版识别（/etc/os-release）：读不到时两字段整体缺省，
   // 旧 sidecar 自然缺失，前端不渲染徽标（optional 降级）。
   osId?: string;

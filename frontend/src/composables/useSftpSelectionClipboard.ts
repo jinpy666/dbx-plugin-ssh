@@ -107,6 +107,11 @@ function selectFile(entry: ListingEntry, event?: MouseEvent) {
     selectedUris.value = [entry.uri];
   }
   lastClickedUri.value = entry.uri;
+  // 行上 mousedown 被 preventDefault 拦掉（防聚焦滚屏），鼠标点击选中后该行
+  // 不会像普通 button 一样获得键盘焦点——于是紧随的 Delete/F2/Enter 键事件
+  // 不落到行上。这里在 click 后主动把焦点交还给行，并用 preventScroll 避免
+  // 重新触发那条「聚焦即滚动」的副作用。
+  (event?.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
 }
 
 function copySelectedEntries(mode: "copy" | "cut") {

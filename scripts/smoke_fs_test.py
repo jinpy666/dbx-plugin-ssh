@@ -648,6 +648,68 @@ def main() -> None:
                 raise AssertionError(f"staging temp leftovers in {sudo_dir}: {leftovers}")
             print(f"    sudo download of {sudo_file_renamed} ({size} bytes) finished, no temp leftovers")
 
+        def case_sudo_download_0700_fallback():
+            # 0700 root-only 目录对登录用户不可穿越：暂存应回退到 /var/tmp 或 /tmp，
+            # 下载仍成功，且源目录与回退目录都不留 .dbx-sudo-dl- 临时件。
+            restricted_dir = f"{home}/.sudo-test-0700"
+            restricted_file = f"{restricted_dir}/inner.txt"
+            payload = b"root-only 0700 staging fallback\n"
+
+            def staged_temps() -> dict[str, set[str]]:
+                result: dict[str, set[str]] = {}
+                for fallback in ("/var/tmp", "/tmp"):
+                    out = req("ssh/exec", {
+                        "sessionId": session_id,
+                        "command": f"ls -d {fallback}/.dbx-sudo-dl-* 2>/dev/null || true",
+                    }, timeout=30).get("output") or ""
+                    result[fallback] = {line.strip() for line in out.splitlines() if line.strip()}
+                return result
+
+            try:
+                try:
+                    req("sudo/removeAll", {"sessionId": session_id, "path": restricted_dir})
+                except SidecarError:
+                    pass
+                req("sudo/mkdir", {"sessionId": session_id, "path": restricted_dir})
+                req("sudo/chmod", {"sessionId": session_id, "path": restricted_dir, "mode": "0700"})
+                req("sudo/writeFile", {"sessionId": session_id, "path": restricted_file,
+                                       "dataBase64": base64.b64encode(payload).decode()})
+                # 夹具自检：登录用户必须确实进不去，否则测不到回退分支。
+                probe = req("ssh/exec", {"sessionId": session_id,
+                                          "command": f"test -x '{restricted_dir}'"}, timeout=30)
+                if probe.get("exitCode") == 0:
+                    raise SkipSignal("login user can traverse the 0700 fixture; fallback not exercised")
+                before_temps = staged_temps()
+                info = req("sudo/download/start", {"sessionId": session_id, "path": restricted_file})
+                task_id = str(info.get("taskId") or "")
+                if not task_id or info.get("size") != len(payload):
+                    raise AssertionError(f"sudo/download/start shape: {json.dumps(info)[:160]}")
+                drained = 0
+                while drained < len(payload):
+                    chunk = req("sftp/download/next", {"taskId": task_id, "offset": drained})
+                    drained += int(chunk.get("length") or 0)
+                    if chunk.get("eof"):
+                        break
+                if drained != len(payload):
+                    raise AssertionError(f"drained {drained} of {len(payload)} bytes")
+                req("sftp/download/finish", {"taskId": task_id})
+                listing = req("sudo/listDir", {"sessionId": session_id, "path": restricted_dir})
+                leftovers = [str(e.get("name")) for e in listing.get("entries", [])
+                             if str(e.get("name")).startswith(".dbx-sudo-dl-")]
+                if leftovers:
+                    raise AssertionError(f"staging temp leftovers in {restricted_dir}: {leftovers}")
+                after_temps = staged_temps()
+                for fallback in ("/var/tmp", "/tmp"):
+                    new_temps = after_temps[fallback] - before_temps[fallback]
+                    if new_temps:
+                        raise AssertionError(f"staging temp leftovers in {fallback}: {sorted(new_temps)}")
+                print(f"    sudo download from untraversable 0700 dir ({len(payload)} bytes) fell back and cleaned up")
+            finally:
+                try:
+                    req("sudo/removeAll", {"sessionId": session_id, "path": restricted_dir})
+                except SidecarError:
+                    pass
+
         def case_sudo_upload():
             # UploadSudo: sudo/upload/start -> binary chunks (sftp/upload/<taskId>)
             # -> sudo/upload/finish。目标目录是 root 属主的 sudo_dir（登录用户
@@ -1858,6 +1920,8 @@ def main() -> None:
                    needs="sudo/rename inner file")
         report.run("sudo/download + temp cleanup", "sudo/download/start", case_sudo_download,
                    needs="sudo/chmod 0700 + verify mode")
+        report.run("sudo/download from 0700 untraversable dir falls back staging", "sudo/download/start",
+                   case_sudo_download_0700_fallback)
         report.run("sudo/upload + staging cleanup", "sudo/upload/start", case_sudo_upload,
                    needs="sudo/chmod 0700 + verify mode")
         report.run("sudo/rename-unique collision probe", "sftp/rename-unique",
