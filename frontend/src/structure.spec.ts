@@ -63,12 +63,12 @@ const LINE_ALLOWLIST: Record<string, number> = {
   "./mockDbxHost.ts": 2455,
   // +3：issue #371 export-quick-commands 事件透传（emit 类型 + 转发）。
   "./components/SettingsDialog.vue": 1883,
+  // +49：分屏 IME fallback 生命周期两用例 + fakeTerminal 工厂。
+  "./composables/useSplitPanes.spec.ts": 1249,
   "./composables/useCommandSuggestions.ts": 659,
   // +15：分屏 macOS WebKit IME fallback 装配/释放（attachPaneInputFallback 可选
   //      依赖 + runtime.disposeInputFallback 生命周期，吸收 dbx-plugin-remotex 0.1.9）。
   "./composables/useSplitPanes.ts": 615,
-  // +49：分屏 IME fallback 生命周期两用例 + fakeTerminal 工厂。
-  "./composables/useSplitPanes.spec.ts": 1249,
 };
 
 /**
