@@ -14,6 +14,7 @@ import {
   type BatchUploadSummary,
 } from "../lib/batchUpload";
 import { batchTargetLabel, type BatchSendTarget } from "../lib/batchSend";
+import { resolveDropTargetDir } from "../lib/terminalInteraction";
 import { pluginStore } from "../lib/pluginStore";
 
 /**
@@ -72,10 +73,14 @@ export function useBatchUpload(options: {
   batchSelected: Ref<string[]>;
   /** 远端主目录（SFTP 探测结果）：路径留空/`~` 时的落点。 */
   homeDir: ComputedRef<string>;
+  /** 终端 shell 最近上报的 cwd（OSC 7/633 跟踪，无论「跟随终端」开关是否打开都记录）。 */
+  terminalCwd: Ref<string>;
+  /** 远端主目录探测结果（sftp/home）：cwd 为 `~` 形态时的展开基准。 */
+  sftpHomePath: Ref<string>;
   /** 本地选择器（`<input type="file" multiple>`）的宿主 ref。 */
   fileInput: Ref<HTMLInputElement | undefined>;
 }) {
-  const { t, showError, uploadSource, batchTargets, batchSelected, homeDir, fileInput } = options;
+  const { t, showError, uploadSource, batchTargets, batchSelected, homeDir, terminalCwd, sftpHomePath, fileInput } = options;
 
   // 命令 / 上传两种模式共用一条批量条：目标按钮与结果浮条位置都不变。
   const batchMode = ref<"command" | "upload">("command");
@@ -101,10 +106,22 @@ export function useBatchUpload(options: {
     }
   }
 
-  /** 切换到上传模式时预填目标目录：优先上次输入，其次当前会话的远端主目录。 */
+  /** 切换到上传模式时预填目标目录（issue #370）：终端 cwd（OSC 7/633 跟踪）
+   * 优先——与终端拖拽上传同一解析链（resolveDropTargetDir），「从命令切到上传」
+   * 即见当前 shell 目录，不再要求手动复制路径；cwd 未知（shell 集成未上报/刚
+   * 连接）保持既有语义：沿用上次使用的目录，首次使用回落远端主目录。 */
   function enterUploadMode() {
     batchMode.value = "upload";
-    if (!uploadDir.value.trim()) uploadDir.value = homeDir.value || "/";
+    const cwd = terminalCwd.value.trim();
+    if (cwd) {
+      uploadDir.value = resolveDropTargetDir({
+        terminalCwd: cwd,
+        sftpHome: sftpHomePath.value || undefined,
+        fallback: uploadDir.value.trim() || homeDir.value || "/",
+      });
+    } else if (!uploadDir.value.trim()) {
+      uploadDir.value = homeDir.value || "/";
+    }
     uploadError.value = "";
   }
 

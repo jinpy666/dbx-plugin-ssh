@@ -9030,6 +9030,10 @@ const {
   batchTargets,
   batchSelected,
   homeDir: computed(() => sftpHomePath.value || currentPath.value || "/"),
+  // issue #370：进入上传模式时目标目录预填终端 cwd（OSC 7/633 跟踪，与拖拽
+  // 上传同源解析链），cwd 未知回落上次使用目录/主目录。
+  terminalCwd,
+  sftpHomePath,
   fileInput: batchUploadInput,
 });
 
