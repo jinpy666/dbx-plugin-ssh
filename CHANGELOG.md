@@ -4,6 +4,17 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [0.7.26-beta.5] — 2027-01-01
+
+预发版：批量条上传目标目录跟随终端 cwd（#370 收尾）。
+
+Beta release: the batch bar's upload target directory now follows the terminal cwd (#370 follow-up).
+
+### 修复（beta.5）
+
+- **批量上传目标目录不随终端当前目录更新（#370）**：终端里 `cd` 后打开批量条切到「上传」，目标目录停留在上次使用的旧目录（全局持久，甚至可能是另一台服务器上的路径），要手动复制路径进去。进入上传模式时的预填改走终端拖拽上传同一条解析链——终端 cwd（OSC 7/633 跟踪，与「跟随终端」开关无关地持续记录）优先，其次 sftp/home 探测的主目录，cwd 未知才回落上次使用目录/主目录；「从命令切到上传」即见当前 shell 目录，不再要求手动粘贴。不引入新设置，所有开关默认值不变；已知边界：批量条常驻上传模式期间 shell 再 `cd` 不自动跟随（切换/重开该模式才重新解析）。新增 useBatchUpload 预填解析 7 用例锁死回归。
+  **Batch upload target directory now follows the terminal cwd (#370).** After `cd`-ing in the terminal, switching the batch bar to upload mode kept showing the last-used directory (persisted globally, possibly from another server) and the path had to be pasted manually. Entering upload mode now resolves the prefill through the same chain as terminal drag-drop uploads — terminal cwd (OSC 7/633 tracking, recorded regardless of the "follow terminal" toggle) first, then the probed SFTP home, falling back to the last-used directory/home only when the cwd is unknown; switching from command to upload now shows the shell's current directory with no manual pasting. No new settings and no default changes; known boundary: while the bar stays in upload mode, later `cd`s do not auto-follow (the directory re-resolves on each mode switch/re-entry). Seven new useBatchUpload prefill tests lock the regression.
+
 ## [0.7.26-beta.4] — 2026-12-30
 
 预发版：macOS 中文输入法终端加固 · 命令历史/建议按使用频次排序 · 持久化历史敏感过滤收紧 · 传输阶段文案细分 · 编辑器语法着色扩展（跟进 RemoteX fork 0.1.7–0.1.9）。

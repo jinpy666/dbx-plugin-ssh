@@ -5176,3 +5176,23 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 - `validate_manifests.py ssh --tag ssh-v0.7.25` 通过。
 - 沿用 beta.1 验证结论：前端 `vue-tsc`、vitest 3656 用例、`pnpm run build`、`validate_repo.py`、结构白名单 `--check` 通过；beta.1 发布管线五平台构建全绿。未重跑完整 `scripts/test.sh`（会装进真实 DBX）；正式版发布管线再跑一遍 validate 与五平台构建。
 
+
+## 0.7.26-beta.5 周期（2026-12-31 ～ 2027-01-01）
+
+### #370 残余：批量条上传目标目录预填终端 cwd
+
+**调查结论**（报告人 2026-12-25 截图复现于 0.7.24-beta.1）：截图为批量条「命令 / 上传」双模式条——切到上传模式后目标目录输入框停留在上次使用的目录。`useBatchUpload.enterUploadMode` 只从「上次使用目录（`ssh-batch-upload-dir`，pluginStore 全局持久、跨连接）→ 远端主目录」预填，从不读终端 cwd；0.7.24-beta.1 答复中指向的「跟随终端」（followDirectory）开关只管 SFTP 面板列表持续同步，与批量条上传目录无交集——属真实缺口，非设置未被发现。
+
+**实施**：`enterUploadMode` 预填改走终端拖拽上传同一条解析链（`resolveDropTargetDir`，lib/terminalInteraction.ts）：终端 cwd（OSC 7/633，无论跟随开关是否打开都记录）→ sftp/home → 上次使用目录兜底；cwd 未知时行为与修复前完全一致。不新增设置、不改默认值；App.vue 调用点补传 `terminalCwd` / `sftpHomePath`。已知边界（登记不处理）：批量条常驻上传模式期间 shell 再 cd 不自动跟随，切换/重开上传模式才重新解析——持续跟随是 SFTP 面板「跟随终端」开关的语义，两者不混用。新增 `composables/useBatchUpload.spec.ts` 7 用例（cwd 预填 / `~` 展开 / 路径折叠 / 未知回落上次使用、主目录 / 重入重解析 / 持久化回写）。
+
+### main CI「Validate repository contracts」修复（run 52763343733）
+
+**根因**：`825c0add` 手工追加的 `./composables/useSplitPanes.spec.ts`（1249 行）落在 `./composables/useSplitPanes.ts`（615 行）之后，违反 structure.spec.ts LINE_ALLOWLIST 按行数降序的冻结顺序，`refresh_structure_allowlist.mjs --check` 判 DRIFT，validate job 失败并级联跳过同 run 全部后续 job。修复用工具自身 `--write` 产出条目+注释整体归位（`7e1e941d`）；同 run 的 darwin-arm64 打包失败（run 52714806764）为 GitHub 托管 runner 容量问题（job 未被获取），非代码问题。
+
+### PR #372（followup/ssh/split-picker-ui）冲突分析与本机 rebase
+
+**结论：未过时，已 rebase**。main 走的是另一条路——保留 `.split-picker` 全区覆盖层并增补内容（`0155cc16` 选择会话改同连接复制新会话、`23006383` 选择器列已保存 SSH 连接、五轮审查修复），并未采纳锚定 Popover 形态（main 的 SplitTerminalPane.vue 无 Popover、style.css 仍有 `inset: 2px` 覆盖层规则），PR 的紧凑弹层设计仍有价值。本机在 `.worktrees/ui-split-picker` 完成 rebase（原基 `325c51e6` → main）：保留 main 的选择器内容（复制会话按钮 / 保存连接分节 / 存活会话分节与 attachSavedConnection/attachPane 语义）+ PR 的锚定 Popover 呈现（PopoverAnchor as-child 包 SplitTerminalPane、`.split-pick-popover` 约 260px、覆盖层 CSS 移除）；原提交「行标签/标题随组件下沉、App 侧助手移除」一段不再适用（内容留在 App），Esc 关闭改判 `splitPanePickTarget`，分屏栏「镜像」按钮按原 PR 改走 `onSplitPanePickNew`（先补空窗格保证弹层有锚点）；SplitTerminalPane.vue / i18n 保持 main 版本不动；CHANGELOG 不在分支加节（本仓库无「未发布」小节惯例，#369 评审同款结论），条目随合并后的发布准备补记。分支提交 `8192c121`（本机，未推送），typecheck + vitest 365 文件 / 3756 用例 + build 全绿。
+
+### 0.7.26-beta.5 发布准备（2027-01-01）
+
+版本对齐 `manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`（仅 dbx-plugin-ssh 条目）→ `0.7.26-beta.5`；CHANGELOG 新增 `[0.7.26-beta.5]` 小节（#370 修复一条）。本轮验证（详见提交记录）：`validate_manifests.py ssh --tag ssh-v0.7.26-beta.5`、`scripts/validate_repo.py`、`refresh_structure_allowlist.mjs --check`、`cargo fmt --check` / `clippy --locked --all-targets -- -D warnings` / `cargo test --locked`、前端 typecheck + vitest + build、`scripts/test.sh --skip-host` 全套。
