@@ -69,7 +69,7 @@ function setupHarness() {
   });
 
   return {
-    nav, invoke, notices, showError, sudoMode,
+    nav, invoke, notices, showError, sudoMode, session,
     sftpSoftError: nav.sftpSoftError,
     sftpError, sftpErrorOpen, sftpErrorKey,
     entries, loadingFiles,
@@ -394,5 +394,54 @@ describe("sudo 车道目录软链 (#330)", () => {
     expect(h.currentPath.value).toBe("/fast");
     expect(h.entries.value.map((entry) => entry.name)).toEqual(["ok.txt"]);
     expect(h.invoke).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("SFTP 历史后退/前进（鼠标侧键）", () => {
+  it("连接后的静默首拉也初始化会话，第一次手动导航即可后退", async () => {
+    const h = setupHarness();
+    h.currentPath.value = "/home/user";
+    // 连接后的静默首拉：只初始化会话归属，不产生历史条目。
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/home/user", false, true);
+    expect(h.nav.canGoBack.value).toBe(false);
+
+    // 第一次手动导航：必须把上一目录 /home/user 记入后退栈。
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/home/user/docs");
+    expect(h.nav.canGoBack.value).toBe(true);
+
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.goBack();
+    expect(h.currentPath.value).toBe("/home/user");
+    expect(h.nav.canGoForward.value).toBe(true);
+
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.goForward();
+    expect(h.currentPath.value).toBe("/home/user/docs");
+    expect(h.nav.canGoBack.value).toBe(true);
+  });
+
+  it("切换会话清空历史，不把旧会话路径带入新会话", async () => {
+    const h = setupHarness();
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/home/user");
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/home/user/a");
+    expect(h.nav.canGoBack.value).toBe(true);
+
+    h.session.value = { sessionId: "s2" };
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/srv");
+    expect(h.nav.canGoBack.value).toBe(false);
+    expect(h.nav.canGoForward.value).toBe(false);
+
+    // 新会话的首次手动导航只从 /srv 起记，不会带出旧会话路径。
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.loadDirectory("/srv/app");
+    expect(h.nav.canGoBack.value).toBe(true);
+    h.invoke.mockResolvedValueOnce({ entries: [] });
+    await h.nav.goBack();
+    expect(h.currentPath.value).toBe("/srv");
   });
 });

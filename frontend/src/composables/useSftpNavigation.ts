@@ -88,6 +88,61 @@ async function refreshSftpHomePath() {
 
 const listEpoch = createRequestEpoch();
 
+// 后退/前进（鼠标侧键）：只在「用户主动导航」成功换目录时记录；终端跟随
+// 与静默刷新不记，后退/前进自身也不记（避免栈自激）。栈按会话隔离，切连接
+// 即清空——否则会跳到上一台机器上的路径。
+const backStack = ref<string[]>([]);
+const forwardStack = ref<string[]>([]);
+let historySessionId: string | undefined;
+let historyTraversal = false;
+const canGoBack = computed(() => backStack.value.length > 0);
+const canGoForward = computed(() => forwardStack.value.length > 0);
+
+function syncHistorySession(): boolean {
+  const sessionId = session.value?.sessionId;
+  if (sessionId === historySessionId) return false;
+  backStack.value = [];
+  forwardStack.value = [];
+  historySessionId = sessionId;
+  return true;
+}
+
+function rememberNavigation(previous: string, next: string) {
+  if (!previous || previous === next) return;
+  backStack.value.push(previous);
+  if (backStack.value.length > 100) backStack.value.shift();
+  forwardStack.value = [];
+}
+
+async function traverseHistory(from: "back" | "forward") {
+  if (historyTraversal) return;
+  const source = from === "back" ? backStack : forwardStack;
+  const target = source.value.pop();
+  if (!target) return;
+  const previous = currentPath.value;
+  historyTraversal = true;
+  let ok: boolean | undefined;
+  try {
+    ok = await loadDirectoryStatus(target, false, true);
+  } finally {
+    historyTraversal = false;
+  }
+  if (ok === true) {
+    // 成功后把来源目录压回对向栈，形成可来回的闭环。
+    (from === "back" ? forwardStack : backStack).value.push(previous);
+  } else {
+    source.value.push(target);
+  }
+}
+
+function goBack() {
+  return traverseHistory("back");
+}
+
+function goForward() {
+  return traverseHistory("forward");
+}
+
 // #209 安静失败态（跟随/自动首拉失败落这里，不出全局横幅；App.vue 渲染）。
 const sftpSoftError = ref<SftpSoftError | null>(null);
 
@@ -127,6 +182,13 @@ async function loadDirectoryStatus(path = currentPath.value, fromTerminal = fals
     onListingLoaded?.();
     resetLinkTargets();
     void hydrateLinkTargets(entries.value, () => listEpoch.isCurrent(epochId));
+    // 每次成功加载都先同步会话归属：连接后的首次自动首拉（quiet）也要把
+    // historySessionId 初始化，否则随后第一次手动导航会被误判为「切会话」
+    // 而丢掉上一目录，表现为刚进一层目录后按后退无效。
+    const sessionChanged = syncHistorySession();
+    if (!fromTerminal && !quiet && !historyTraversal && !sessionChanged) {
+      rememberNavigation(currentPath.value, normalized);
+    }
     currentPath.value = normalized;
     selectedPath.value = "";
     clearRowSelection();
@@ -278,6 +340,10 @@ function submitPathInput() {
 }
 
   return {
+    canGoBack,
+    canGoForward,
+    goBack,
+    goForward,
     loadHome,
     loadHomeQuiet,
     refreshSftpHomePath,

@@ -39,14 +39,15 @@ export function settingsErrorOf(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** 文件浏览：双击 SFTP 文件的行为（preview=预览，默认 / edit=直接进编辑态）。 */
-export type SftpDoubleClickAction = "preview" | "edit";
+/** 文件浏览：双击 SFTP 文件的行为（preview=预览，默认 / edit=直接进编辑态 /
+ *  external=直接交给本机外部编辑器，按「扩展名关联 → 默认编辑器 → 系统程序」解析）。 */
+export type SftpDoubleClickAction = "preview" | "edit" | "external";
 
-export const SFTP_DOUBLE_CLICK_ACTIONS: SftpDoubleClickAction[] = ["preview", "edit"];
+export const SFTP_DOUBLE_CLICK_ACTIONS: SftpDoubleClickAction[] = ["preview", "edit", "external"];
 
-/** pluginStore 容错解析：仅 "edit" 视为编辑，其余（含缺键）回落预览。 */
+/** pluginStore 容错解析：仅 "edit"/"external" 视为有效，其余（含缺键）回落预览。 */
 export function parseSftpDoubleClickAction(value: string | null | undefined): SftpDoubleClickAction {
-  return value === "edit" ? "edit" : "preview";
+  return value === "edit" || value === "external" ? value : "preview";
 }
 
 export interface SshSettings {

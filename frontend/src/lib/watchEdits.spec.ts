@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  detectRemoteConflict,
   dropWatch,
   enqueueWatchModified,
+  hasRemoteBaseline,
   popWatchModified,
   registerWatch,
+  updateWatchBaseline,
   watchName,
+  type ExternalWatchEntry,
   type ModifiedPrompt,
   type WatchRegistry,
 } from "./watchEdits";
@@ -107,5 +111,61 @@ describe("popWatchModified", () => {
     // 慢上传的过期回调指向 w-2，队头却是 w-1：队列原样保留。
     expect(popWatchModified(queue, "w-2")).toBeNull();
     expect(popWatchModified([], "w-1")).toBeNull();
+  });
+});
+
+describe("detectRemoteConflict", () => {
+  const watch = (overrides: Partial<ExternalWatchEntry> = {}): ExternalWatchEntry => ({
+    watchId: "w-1",
+    name: "a.txt",
+    remotePath: "/remote/a.txt",
+    remoteSize: 100,
+    remoteMtime: 1700000000,
+    ...overrides,
+  });
+
+  it("skips the check when the watch has no remote baseline", () => {
+    expect(hasRemoteBaseline(watch({ remoteSize: undefined, remoteMtime: undefined }))).toBe(false);
+    expect(detectRemoteConflict(watch({ remoteSize: undefined, remoteMtime: undefined }), null)).toEqual({ kind: "none" });
+    expect(hasRemoteBaseline(undefined)).toBe(false);
+  });
+
+  it("reports none when size and mtime still match", () => {
+    expect(detectRemoteConflict(watch(), { size: 100, modifiedAt: 1700000000 })).toEqual({ kind: "none" });
+  });
+
+  it("reports changed when the remote size or mtime differs", () => {
+    expect(detectRemoteConflict(watch(), { size: 101, modifiedAt: 1700000000 })).toEqual({
+      kind: "changed",
+      current: { size: 101, modifiedAt: 1700000000 },
+    });
+    expect(detectRemoteConflict(watch(), { size: 100, modifiedAt: 1700000123 })).toEqual({
+      kind: "changed",
+      current: { size: 100, modifiedAt: 1700000123 },
+    });
+  });
+
+  it("reports missing when the remote stat could not be read", () => {
+    expect(detectRemoteConflict(watch(), null)).toEqual({ kind: "missing" });
+  });
+
+  it("only compares fields present in the baseline", () => {
+    const sizeOnly = watch({ remoteSize: 100, remoteMtime: undefined });
+    expect(detectRemoteConflict(sizeOnly, { size: 100, modifiedAt: 999 })).toEqual({ kind: "none" });
+    expect(detectRemoteConflict(sizeOnly, { size: 99, modifiedAt: 999 }).kind).toBe("changed");
+  });
+});
+
+describe("updateWatchBaseline", () => {
+  it("replaces and clears the stored baseline without touching other watches", () => {
+    let watches = registerWatch({}, { watchId: "w-1", name: "a.txt", remotePath: "/a", remoteSize: 1, remoteMtime: 10 });
+    watches = registerWatch(watches, { watchId: "w-2", name: "b.txt", remotePath: "/b" });
+    watches = updateWatchBaseline(watches, "w-1", { size: 2, modifiedAt: 20 });
+    expect(watches["w-1"].remoteSize).toBe(2);
+    expect(watches["w-1"].remoteMtime).toBe(20);
+    watches = updateWatchBaseline(watches, "w-1", undefined);
+    expect(hasRemoteBaseline(watches["w-1"])).toBe(false);
+    expect(watches["w-2"].name).toBe("b.txt");
+    expect(updateWatchBaseline(watches, "w-x", { size: 3 })).toBe(watches);
   });
 });

@@ -14,7 +14,8 @@ type ChunkWaiter = {
 };
 
 function mountDownload(status: () => Promise<unknown>) {
-  const downloadChunkWaiters = new Map<string, ChunkWaiter>();
+  // 自定义流水线：同一任务可有两个在途等待器，按 offset 存成数组。
+  const downloadChunkWaiters = new Map<string, ChunkWaiter[]>();
   const invoke = vi.fn((method: string) =>
     method === "sftp/transfer/status" ? status() : Promise.resolve(undefined));
   (window as unknown as { dbxPlugin: { invoke: typeof invoke } }).dbxPlugin = { invoke };
@@ -68,7 +69,7 @@ describe("waitForDownloadChunk (issue #329)", () => {
     expect(outcome).toBe("pending");
 
     // 迟到的二进制帧仍然结算等待器。
-    downloadChunkWaiters.get("task-1")!.resolve(new Uint8Array([7, 8, 9]));
+    downloadChunkWaiters.get("task-1")![0].resolve(new Uint8Array([7, 8, 9]));
     await expect(wait).resolves.toEqual(new Uint8Array([7, 8, 9]));
     expect(downloadChunkWaiters.has("task-1")).toBe(false);
   });

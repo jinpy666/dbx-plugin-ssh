@@ -5207,3 +5207,25 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 - HEAD = `origin/main` = `1d9325cd` = `ssh-v0.7.26-beta.5`；beta.1 ～ beta.5 Release 构建产物齐全。
 - `validate_manifests.py ssh --tag ssh-v0.7.26` 通过。
 - 转正重跑（beta.5 基线）：`scripts/validate_repo.py`、结构白名单 `--check`、`cargo metadata --locked` 版本核对、`cargo fmt --check` / `clippy --locked --all-targets -- -D warnings` / `cargo test --locked`（1868 通过 / 0 失败 / 1 ignored）、前端 vue-tsc + vitest（365 文件 / 3756 用例）+ `pnpm run build` 全过。未重跑完整 `scripts/test.sh`（会装进真实 DBX，沿用 beta.5 全套 all green 结论）；正式版发布管线再跑一遍 validate 与五平台构建。
+
+## PR #380 外部编辑器冲突保护 · sudo 0700 暂存 · 指标进程采集 · SFTP 列表体验（2027-01-01，分支 `feat/sftp-enhancements`）
+
+**范围**（单提交基于 `0.7.26` 正式版 `90acad4f`）：
+- 外部编辑器：双击 SFTP 文件按扩展名映射/默认编辑器/系统程序打开（下载副本 → 本机打开 → 保存回传）；打开时记录远端 size/mtime 基线，回传前先 `sftp/exists`（sudo 模式 `sudo/exists`）再 `sftp/stat` 对比，远端被改动或消失弹覆盖/取消确认，RPC 异常返回 unknown 跳过检查不误报「已消失」，上传成功后刷新基线；七语 `custom-extras.ts`。
+- SFTP sudo 下载 0700 暂存回退：`test -x` 探测登录用户不可穿越的源目录（`/root`、他人 0700 家目录）时，暂存改放 `/var/tmp`（再退回 `/tmp`）。
+- 服务器指标进程采集：`ps` 一次采集四张榜共用、`ps -eo` 不可用 `ps aux` 兜底、`/proc/<pid>/{exe,cwd,cmdline}` 推导 `exe`/`cwd`/`displayName`（可选字段）、`topMemory` 扩到前 10、概览页「内存使用详细」卡；`--psmeta--` 改用 ASCII 0x1F 分隔并规范化 cmdline 换行。
+- SFTP 列表：每连接/目录滚动位置 LRU 200 记忆；表头列（含名称列）pointer 拖拽重排 + 列顺序持久化 + 源列高亮/列间插入指示线。
+- SFTP 下载两段流水线（预发下一块请求再等当前块帧，等待器数组化）；SFTP 交互修复（鼠标侧键、点击补焦、侧栏树刷新）；sudo exec 超时附远端输出尾部 400 字符。
+
+**评审意见收口**（jinpy666 2027-01-01 评审，结论「修改后可合并」）：
+- P1 门禁：`cargo fmt` 6 处、`clippy -D warnings` 5 处（metrics.rs needless borrow ×4、model.rs doc list 缩进）已修；重跑 `cargo fmt --check` 通过，`cargo test --release --locked` 1831 通过 / 0 失败。
+- P1 协议文档：`docs/PROTOCOL.zh-CN.md` §服务器指标 更新 `topMemory` 前 10、`exe`/`cwd`/`displayName` 可选字段与旧 sidecar 缺省口径。
+- P1 完成定义四件套：`CHANGELOG.md` 新增 `[Unreleased]` 条目；本文件与 `docs/FEATURE_PARITY.zh-CN.md` 已补条目；`scripts/smoke_fs_test.py` 新增「0700 不可穿越目录 sudo 下载回退暂存」夹具用例、`scripts/smoke_batch3_test.py` 补 `topMemory ≤ 10` 与新可选字段形状断言（本机无 Docker 测试容器，smoke 未实跑，仅语法/逻辑走查）。
+- P2 后端单测：metrics.rs 新增 6 组单测（`parse_aux_lines`、`parse_process_meta`（含 `|` 与异常行）、`class_display_name`、`derive_display_name`、`apply_process_meta`、`parse_metrics_output` aux 兜底 + meta 应用）。
+- P2 死分支：删除 `useSftpDownload.ts` 的 `needsFrames`/「saveToLocal 跳过二进制帧」不可达分支，修正提交说明与 PR 描述（下载保留两段流水线，不再声称跳帧）。
+- P3：`fetchRemoteStamp` 改为先 exists 再 stat 并区分 missing/unknown；`--psmeta--` 分隔符改 0x1F + 换行归一；列拖拽重排在 Windows 11 x64 本机实测（用户验证重排生效，视觉反馈经两轮修正：原生 draggable 触发上传 → pointer 事件；浮签 → 源列高亮 + 插入线，最终版待用户复测）；鼠标侧键后退/前进按用户反馈修复（面板 capture 拦截 pointerdown/mousedown/mouseup/auxclick + 普通按键清理残留态 + 首次静默加载初始化历史会话），滚动位置记忆与侧键最终版待真机复测。
+
+**验证**：
+- 前端 `vue-tsc` 通过；`vitest run` 367 文件 / 3775 用例通过（含新增 `sftpColumnOrder.spec.ts` 6、`sftpScrollMemory.spec.ts` 4、`watchEdits.spec.ts` 冲突判定 5+、导航历史 2）；`pnpm build` 产出 `ui/index.html`。
+- 后端 `cargo fmt --check`、`cargo clippy --release --locked --all-targets -- -D warnings`（改动文件无告警；Windows 宿主上残留的 `local_terminal.rs`/`docker/local.rs` 等 pre-existing Windows-only lint 不在本次改动范围）、`cargo test --release --locked` 1831 通过。
+- 未跑完整 `scripts/test.sh` 与 smoke（本机无 Docker 测试容器）；评审环境可跑 `python3 scripts/smoke_fs_test.py` 与 `python3 scripts/smoke_batch3_test.py` 验证新增用例。

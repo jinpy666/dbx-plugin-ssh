@@ -338,16 +338,20 @@ import {
   COLUMN_MIN_WIDTHS,
   COLUMN_WIDTH_MAX,
   DEFAULT_COLUMN_WIDTHS,
+  DEFAULT_LIST_COLUMN_ORDER,
   DEFAULT_VISIBLE_COLUMNS,
   formatSftpPermissions,
   NAME_COLUMN_MAX,
   NAME_COLUMN_MIN,
   parseSftpPermissionVisibility,
+  sanitizeSftpColumnOrder,
   sanitizeVisibleColumns,
   sftpEntryIconKind,
   sftpEntryIsDirectoryLike,
   sftpFileTypeName,
   type SftpColumn,
+  type SftpListColumn,
+  type SftpOptionalColumn,
 } from "./lib/sftpEntries";
 import { fileIcon, fileIconClass } from "./lib/fileIcons";
 import {
@@ -563,6 +567,7 @@ interface WorkbenchState {
   paneOrder?: SshWorkbenchPaneOrder;
   sftpPaneOpen?: boolean;
   visibleColumns?: SftpColumn[];
+  sftpColumnOrder?: SftpListColumn[];
   sftpColumnWidths?: Partial<Record<SftpColumn, number>>;
   sftpNameWidth?: number | null;
   /** 旧六列布局的版本标记。 */
@@ -892,6 +897,12 @@ const sftpFileRowHeight = computed(() => (sftpCompactRows.value ? 28 : showSftpP
 const SFTP_DOUBLE_CLICK_ACTION_KEY = "ssh-sftp-double-click-action";
 const sftpDoubleClickAction = ref<SftpDoubleClickAction>(parseSftpDoubleClickAction(pluginStore.getItem(SFTP_DOUBLE_CLICK_ACTION_KEY)));
 const visibleColumns = ref<SftpColumn[]>([...DEFAULT_VISIBLE_COLUMNS]);
+/** 列顺序（名称列 + 可选列，含隐藏列）；表头拖拽排序后持久化。 */
+const sftpColumnOrder = ref<SftpListColumn[]>([...DEFAULT_LIST_COLUMN_ORDER]);
+/** 列菜单只列可选列，顺序跟随用户拖拽结果。 */
+const orderedOptionalColumns = computed<SftpOptionalColumn[]>(() =>
+  sftpColumnOrder.value.filter((column): column is SftpOptionalColumn => column !== "name"),
+);
 /** 每列当前宽度（px）。 */
 const sftpColumnWidths = reactive<Record<SftpColumn, number>>({ ...DEFAULT_COLUMN_WIDTHS });
 /** 名称列宽度（px）；null = 未拖过，弹性填充剩余空间。 */
@@ -2343,18 +2354,23 @@ const {
   onFileRowsScroll,
   sftpSearchDraft,
   clearSftpSearch,
+  orderedVisibleColumns,
   sftpGridStyle,
   sftpFiltersActive,
   toggleColumn,
+  columnDropIndicatorLeft,
+  columnDragClass,
+  onColPointerDown,
   onColResizeStart,
   onColResizeMove,
   onColResizeEnd,
   toggleSort,
   sortIcon,
 } = useSftpListLayout({
-  entries, sort, visibleColumns, sftpColumnWidths, sftpNameWidth,
+  entries, sort, visibleColumns, columnOrder: sftpColumnOrder, sftpColumnWidths, sftpNameWidth,
   sftpSearch, sftpTypeFilter, sftpShowHidden,
-  session, sudoMode,
+  session, sudoMode, currentPath,
+  scrollNamespace: () => connectionId.value,
   rowHeight: sftpFileRowHeight,
   loadDirectory: (path?: string) => loadDirectory(path),
   persistState,
@@ -2389,6 +2405,7 @@ function applyWorkbenchLayoutPrefs() {
   // 「默认打开」偏好（sftpPaneOpen ref 的初始值即来自它）。
   if (prefs.sftpPaneOpen !== undefined) sftpPaneOpen.value = prefs.sftpPaneOpen;
   if (prefs.visibleColumns) visibleColumns.value = sanitizeVisibleColumns(prefs.visibleColumns);
+  if (prefs.sftpColumnOrder) sftpColumnOrder.value = sanitizeSftpColumnOrder(prefs.sftpColumnOrder);
   if (prefs.sftpColumnWidths) {
     const allCols: SftpColumn[] = ["size", "modified", "kind", "owner", "group", "permissions"];
     for (const col of allCols) {
@@ -2436,6 +2453,7 @@ function restoreUiState() {
   const legacyColumns = state.visibleColumns != null && state.columnsV3 !== true;
   if (legacyColumns) visibleColumns.value = [...DEFAULT_VISIBLE_COLUMNS];
   else if (state.visibleColumns != null) visibleColumns.value = sanitizeVisibleColumns(state.visibleColumns);
+  if (state.sftpColumnOrder != null) sftpColumnOrder.value = sanitizeSftpColumnOrder(state.sftpColumnOrder);
   // 恢复列宽，未知列或越界用默认值兜底；state 无该列宽度时保持当前值
   // （布局偏好层已写入的值或默认值）。
   const saved = state.sftpColumnWidths || {};
@@ -2471,6 +2489,7 @@ function writeWorkbenchState() {
     paneOrder: paneOrder.value,
     sftpPaneOpen: sftpPaneOpen.value,
     visibleColumns: visibleColumns.value,
+    sftpColumnOrder: [...sftpColumnOrder.value],
     columnsV2: true,
     columnsV3: true,
     sftpColumnWidths: { ...sftpColumnWidths } as Record<string, number>,
@@ -2490,6 +2509,7 @@ function writeWorkbenchState() {
       splitRatio: splitRatio.value,
       sftpPaneOpen: sftpPaneOpen.value,
       visibleColumns: visibleColumns.value,
+      sftpColumnOrder: [...sftpColumnOrder.value],
       sftpColumnWidths: { ...sftpColumnWidths },
       sftpNameWidth: sftpNameWidth.value,
       showHidden: sftpShowHidden.value,
@@ -4974,12 +4994,18 @@ function handleBinary(event: DbxPluginBinaryEvent) {
     return;
   }
   const taskId = event.channel.startsWith("sftp/download/") ? event.channel.slice("sftp/download/".length) : "";
-  const waiter = downloadChunkWaiters.get(taskId);
-  if (!waiter) return;
+  const waiters = downloadChunkWaiters.get(taskId);
+  if (!waiters?.length) return;
   const payload = bridgeBinaryBytes(event, window.dbxPlugin.decodeBase64);
-  if (payload.length < 8 || readU64(payload, 0) !== waiter.offset) return;
+  if (payload.length < 8) return;
+  // 流水线下同一任务可有两个在途等待器（本块 + 预发的下一块），按帧头
+  // offset 精确配对；未匹配的帧直接丢弃（与旧版 mismatch 语义一致）。
+  const frameOffset = readU64(payload, 0);
+  const index = waiters.findIndex((entry) => entry.offset === frameOffset);
+  if (index < 0) return;
+  const [waiter] = waiters.splice(index, 1);
+  if (waiters.length === 0) downloadChunkWaiters.delete(taskId);
   window.clearTimeout(waiter.timer);
-  downloadChunkWaiters.delete(taskId);
   waiter.resolve(payload.slice(8));
 }
 
@@ -7181,9 +7207,60 @@ const {
   expandSideTreeNode,
   ensureSideTreeRoot,
   refreshSideTree,
+  invalidateSideTree,
   setSftpSideTab,
   setSftpSideCollapsed,
 } = useSftpSidebar({ t, showError, session, sudoMode, sftpHomePath, sftpShowHidden, pathFromUri });
+/** 侧栏刷新：目录树与右侧当前目录列表一起重载。原来只调 refreshSideTree，
+ *  树重载了而右侧列表停在旧快照，用户看到「刷新后文件内容没变」。 */
+function refreshSideTreeAndListing() {
+  refreshSideTree();
+  void loadDirectory();
+}
+
+// 鼠标侧键后退/前进（button 3=后退，4=前进）：在面板 capture 阶段拦下，
+// 避免被行选择/框选/子元素 stopPropagation 吞掉，也避免浏览器原生前进/后退
+// 或文本选区抢事件；mousedown 记录、mouseup 触发，全程 preventDefault。
+let sftpSideButton: "back" | "forward" | null = null;
+function onSftpPointerDownCapture(event: PointerEvent) {
+  // 侧键不参与面板聚焦/行选择：只截断 pointerdown 传播，不 preventDefault
+  // （避免兼容 mouse 事件被抑制后 mousedown/mouseup 收不到）。
+  if (event.button === 3 || event.button === 4) event.stopPropagation();
+}
+function onSftpMouseDown(event: MouseEvent) {
+  if (event.button !== 3 && event.button !== 4) {
+    // 侧键在面板外松开时 mouseup 收不到：任何普通按键按下都清掉残留态，
+    // 避免下一次左键 mouseup 误触发导航。
+    sftpSideButton = null;
+    return;
+  }
+  sftpSideButton = event.button === 3 ? "back" : "forward";
+  event.preventDefault();
+  event.stopPropagation();
+}
+function onSftpMouseUp(event: MouseEvent) {
+  const button = sftpSideButton;
+  sftpSideButton = null;
+  if (!button) return;
+  if (event.button !== 3 && event.button !== 4) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (modalOpenCount.value) return;
+  if (button === "back") void goBack();
+  else void goForward();
+}
+function onSftpAuxClick(event: MouseEvent) {
+  if (event.button === 3 || event.button === 4) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+/** 工具栏刷新：重载右侧列表，同时把侧栏树标记陈旧（树在下次展开时重拉）。 */
+function refreshListingAndTree() {
+  invalidateSideTree();
+  void loadDirectory();
+}
 // ST10 显式压缩包上传入口（文件菜单）：单文件选择 → mode=lzpack 上传。
 function chooseUploadLzpack() {
   void chooseUpload(true);
@@ -7291,6 +7368,7 @@ const {
   goParent,
   setDirectoryTracking,
   goToPath,
+  canGoBack, canGoForward, goBack, goForward,
   pathBarEditing, pathBarInputEl, pathBarDraft, pathCrumbs,
   beginPathBarEdit, cancelPathBarEdit, submitPathInput,
 } = useSftpNavigation({
@@ -7444,8 +7522,8 @@ function loadSftpDoubleClickAction(): SftpDoubleClickAction {
 
 function persistSftpDoubleClickAction(value: SftpDoubleClickAction) {
   sftpDoubleClickAction.value = value;
-  if (value === "edit") pluginStore.setItem(SFTP_DOUBLE_CLICK_ACTION_KEY, "edit");
-  else pluginStore.removeItem(SFTP_DOUBLE_CLICK_ACTION_KEY);
+  if (value === "preview") pluginStore.removeItem(SFTP_DOUBLE_CLICK_ACTION_KEY);
+  else pluginStore.setItem(SFTP_DOUBLE_CLICK_ACTION_KEY, value);
 }
 
 function loadSftpNameEncoding(): SftpNameEncoding {
@@ -7986,6 +8064,7 @@ const {
 } = useFilePreview({
   t, showNotice, showError, session, sudoMode, canWrite,
   doubleClickAction: sftpDoubleClickAction,
+  openExternal: (entry) => openExternalDefault(entry as SftpEntry),
   loadDirectory: (path?: string) => loadDirectory(path),
   downloadEntry: (entry, forceSudo?: boolean) => downloadEntry(entry, forceSudo),
   pathFromUri,
@@ -8023,6 +8102,14 @@ function mappedEditorIdFor(fileName: string): string {
 }
 function openWithSystemEntry(entry: SftpEntry) {
   void openInExternalEditor(entry, { kind: "system" });
+}
+/** 双击=外部编辑器（设置·传输「文件浏览」）：按关联/默认解析后直接走
+ *  下载副本 → 监听 → 本机打开同一条链；无本机下载目录或连接只读时返回 false，
+ *  由预览层静默回落（与「编辑」不可编辑时的回落语义一致）。 */
+function openExternalDefault(entry: SftpEntry): boolean {
+  if (!canWrite.value || !localCanSave.value) return false;
+  void openInExternalEditor(entry, resolveEditorForFile(entry.name, editorConfig.value, externalEditors.value));
+  return true;
 }
 function openWithKnownEntry(entry: SftpEntry, editor: KnownEditor) {
   void openInExternalEditor(entry, { kind: "known", editor });
@@ -8393,6 +8480,9 @@ const {
   activeExternalWatches,
   watchModifiedQueue,
   watchModifiedPrompt,
+  watchConflictPrompt,
+  resolveWatchConflictOverwrite,
+  resolveWatchConflictCancel,
   alwaysUploadWatches,
   dismissWatchModified,
   uploadWatchedFileOnce,
@@ -8407,6 +8497,7 @@ const {
 } = useExternalEdits({
   t, showNotice, showError, loadDirectory,
   session,
+  sudoMode,
   openTransferPanel, transferTasks, pathFromUri, waitWhilePaused, cancelledTransferTasks, downloadChunkWaiters,
   waitForDownloadChunk: (taskId, offset) => waitForDownloadChunk(taskId, offset),
   waitForDownloadReady: (taskId, compression) => waitForDownloadReady(taskId, compression),
@@ -9369,15 +9460,24 @@ async function refreshPanelMetrics() {
 // 连接建立（或本地终端激活）后 5s 环境轮询（与指标卡同一采样环；指标卡打开
 // 时让位其自带轮询，避免双发）。隐藏的 webview 不打扰；断开/失败整体隐藏。
 let panelMetricsTimer = 0;
+let panelMetricsKickoff = 0;
 watch([connected, panelSurface, localTerminalActive], ([isConnected, onPanel, isLocal]) => {
   window.clearInterval(panelMetricsTimer);
+  window.clearTimeout(panelMetricsKickoff);
   if (!onPanel || (!isConnected && !isLocal)) return;
-  void refreshPanelMetrics();
+  // 首拍让出 1.2s：连接瞬间的 SFTP 首拉与侧栏树根要占同一条 SSH 连接和远端
+  // CPU，而指标脚本自带 1s 采样窗口 + 全表 ps，第一时间挤进去只会拖慢首屏。
+  panelMetricsKickoff = window.setTimeout(() => {
+    if (!metricsOpen.value && document.visibilityState === "visible") void refreshPanelMetrics();
+  }, 1200);
   panelMetricsTimer = window.setInterval(() => {
     if (!metricsOpen.value && !metricsLoading.value && document.visibilityState === "visible") void refreshPanelMetrics();
   }, 5000);
 }, { immediate: true });
-onBeforeUnmount(() => window.clearInterval(panelMetricsTimer));
+onBeforeUnmount(() => {
+  window.clearInterval(panelMetricsTimer);
+  window.clearTimeout(panelMetricsKickoff);
+});
 
 // 三项就绪才显示（首拍未回/旧 sidecar 缺 network 字段/请求失败都不渲染占位）。
 const panelMetricsVisible = computed(() =>
@@ -9696,6 +9796,8 @@ const modalOpenStates = computed(() => [
   operationDialog.value,
   symlinkDialog.value !== null,
   watchModifiedQueue.value.length > 0,
+  // 远端冲突确认弹窗（外部编辑器保存回传），模板顺序在 watch 确认弹窗之后、自定义编辑器之前。
+  watchConflictPrompt.value !== null,
   // 自定义编辑器命令弹窗（编辑器映射增强），模板顺序在 watch 确认弹窗之后。
   customEditorOpen.value,
   profilesOpen.value,
@@ -10169,7 +10271,7 @@ async function reattachProtocolSession(): Promise<boolean> {
   return true;
 }
 
-watch([splitRatio, paneOrder, paneDirection, sftpPaneOpen, followDirectory, sudoMode, visibleColumns, sftpShowHidden, sort], persistState, { deep: true });
+watch([splitRatio, paneOrder, paneDirection, sftpPaneOpen, followDirectory, sudoMode, visibleColumns, sftpColumnOrder, sftpShowHidden, sort], persistState, { deep: true });
 
 // SFTP 自动连接关闭时的惰性加载：面板从收起到打开的瞬间才补发首次列目录
 // （连接时已打开的面板不触发；已加载过或无会话也不触发，见 shouldLazyLoadSftpListing）。
@@ -10895,7 +10997,7 @@ function flagHintsSource(command: string): string {
               <button v-if="toolbarButtonVisible('columns')" class="icon-button icon-violet" :title="t('customizeColumns')" :aria-label="t('customizeColumns')" :disabled="panelSurface" @click.stop="toggleColumnsMenu"><Columns3 /></button>
             </PopoverAnchor>
             <PopoverContent class="popover columns-popover" align="end" :side-offset="5">
-            <label v-for="column in (['modified', 'size', 'kind', 'owner', 'group'] as SftpColumn[])" :key="column"><input type="checkbox" :checked="visibleColumns.includes(column)" @change="toggleColumn(column)" />{{ column === "kind" ? t("sftpKind") : t(column) }}</label>
+            <label v-for="column in orderedOptionalColumns" :key="column"><input type="checkbox" :checked="visibleColumns.includes(column)" @change="toggleColumn(column)" />{{ column === "kind" ? t("sftpKind") : t(column) }}</label>
             <label><input type="checkbox" :checked="showSftpPermissions" @change="toggleSftpPermissions" />{{ t("sftpShowPermissions") }}</label>
             <label :title="t('sftpCompactRows')"><input type="checkbox" :checked="sftpCompactRows" @change="toggleSftpCompactRows" />{{ t("sftpCompactRows") }}</label>
             <hr class="columns-popover-separator" />
@@ -12004,11 +12106,11 @@ function flagHintsSource(command: string): string {
         @keydown="onDividerKeydown($event, nudgeSplitDivider)"
       />
 
-      <section v-if="sftpPaneOpen && !isRdpConnection && !localUiMode" ref="sftpPane" class="sftp-pane" tabindex="-1" :class="{ 'drag-active': dragActive }" @pointerdown="focusSftpPaneOnPointerDown" @keydown="onSftpPaneKeydown" @paste.capture="onSftpClipboardPaste" @dragenter.prevent="onSftpDragEnter" @dragover.prevent @dragleave="onSftpDragLeave" @drop.prevent="onDrop">
+      <section v-if="sftpPaneOpen && !isRdpConnection && !localUiMode" ref="sftpPane" class="sftp-pane" tabindex="-1" :class="{ 'drag-active': dragActive }" @pointerdown.capture="onSftpPointerDownCapture" @mousedown.capture="onSftpMouseDown" @mouseup.capture="onSftpMouseUp" @auxclick.capture="onSftpAuxClick" @pointerdown="focusSftpPaneOnPointerDown" @keydown="onSftpPaneKeydown" @paste.capture="onSftpClipboardPaste" @dragenter.prevent="onSftpDragEnter" @dragover.prevent @dragleave="onSftpDragLeave" @drop.prevent="onDrop">
         <div class="path-toolbar">
           <button class="icon-button" :title="t('parentFolder')" :aria-label="t('parentFolder')" :disabled="currentPath === '/'" @click="goParent"><ArrowUp /></button>
           <button class="icon-button icon-amber" :title="t('home')" :aria-label="t('home')" :disabled="!connected" @click="loadHome"><Home /></button>
-          <button class="icon-button icon-cyan" :title="t('refresh')" :aria-label="t('refresh')" :disabled="!connected || loadingFiles" @click="loadDirectory()"><RefreshCw :class="{ spinning: loadingFiles }" /></button>
+          <button class="icon-button icon-cyan" :title="t('refresh')" :aria-label="t('refresh')" :disabled="!connected || loadingFiles" @click="refreshListingAndTree()"><RefreshCw :class="{ spinning: loadingFiles }" /></button>
           <!-- 「定位到终端目录」：与「跟随终端」开关无关的一次性跳转；终端尚未
                上报 cwd（精简 shell 无 OSC 7 hook）时置灰，避免跳到 / 造成误解。 -->
           <button class="icon-button" :title="t('locateTerminalDirectory')" :aria-label="t('locateTerminalDirectory')" :disabled="!connected || loadingFiles || !terminalCwd" @click="jumpToTerminalDirectory"><Crosshair /></button>
@@ -12102,7 +12204,7 @@ function flagHintsSource(command: string): string {
             @update:collapsed="setSftpSideCollapsed"
             @navigate="goToPath"
             @toggle-node="expandSideTreeNode"
-            @refresh-tree="refreshSideTree"
+            @refresh-tree="refreshSideTreeAndListing"
             @node-context="openSideMenu"
           />
             </ContextMenuTrigger>
@@ -12182,12 +12284,13 @@ function flagHintsSource(command: string): string {
                     @update:model-value="toggleMasterCheck"
                   />
                 </span>
-                <button class="col-wrap" @click="toggleSort('name')">{{ t("name") }}<component :is="sortIcon('name')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('name', e)" /></button>
-                <button v-if="visibleColumns.includes('modified')" class="col-wrap" @click="toggleSort('modified')">{{ t("modified") }}<component :is="sortIcon('modified')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('modified', e)" /></button>
-                <button v-if="visibleColumns.includes('size')" class="col-wrap" @click="toggleSort('size')">{{ t("size") }}<component :is="sortIcon('size')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('size', e)" /></button>
-                <span v-if="visibleColumns.includes('kind')" class="col-wrap">{{ t("sftpKind") }}<span class="col-resizer" @pointerdown="(e) => onColResizeStart('kind', e)" /></span>
-                <span v-if="visibleColumns.includes('owner')" class="col-wrap" :title="t('owner')">{{ t("owner") }}<span class="col-resizer" @pointerdown="(e) => onColResizeStart('owner', e)" /></span>
-                <span v-if="visibleColumns.includes('group')" class="col-wrap" :title="t('group')">{{ t("group") }}<span class="col-resizer" @pointerdown="(e) => onColResizeStart('group', e)" /></span>
+                <template v-for="column in orderedVisibleColumns" :key="column">
+                  <button v-if="column === 'name'" class="col-wrap" :class="columnDragClass(column)" :data-column="column" @pointerdown="(e) => onColPointerDown(column, e)" @click="toggleSort('name')">{{ t("name") }}<component :is="sortIcon('name')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('name', e)" @click.stop /></button>
+                  <button v-else-if="column === 'modified'" class="col-wrap" :class="columnDragClass(column)" :data-column="column" @pointerdown="(e) => onColPointerDown(column, e)" @click="toggleSort('modified')">{{ t("modified") }}<component :is="sortIcon('modified')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('modified', e)" @click.stop /></button>
+                  <button v-else-if="column === 'size'" class="col-wrap" :class="columnDragClass(column)" :data-column="column" @pointerdown="(e) => onColPointerDown(column, e)" @click="toggleSort('size')">{{ t("size") }}<component :is="sortIcon('size')" /><span class="col-resizer" @pointerdown="(e) => onColResizeStart('size', e)" @click.stop /></button>
+                  <span v-else class="col-wrap" :class="columnDragClass(column)" :data-column="column" :title="column === 'owner' ? t('owner') : column === 'group' ? t('group') : undefined" @pointerdown="(e) => onColPointerDown(column, e)">{{ column === "kind" ? t("sftpKind") : t(column) }}<span class="col-resizer" @pointerdown="(e) => onColResizeStart(column, e)" @click.stop /></span>
+                </template>
+                <div v-if="columnDropIndicatorLeft !== null" class="col-drop-indicator" :style="{ left: `${columnDropIndicatorLeft}px` }" aria-hidden="true"></div>
               </div>
               <!-- 加载态不再占列表流内空间（原先 v-if + .empty 的 120px 会把整个
                    目录列表往下顶，换目录/刷新时画面上下跳）。改为 .file-table 上的
@@ -12223,7 +12326,8 @@ function flagHintsSource(command: string): string {
                     @mousedown.stop
                   />
                 </span>
-                <span class="file-name">
+                <template v-for="column in orderedVisibleColumns" :key="column">
+                <span v-if="column === 'name'" class="file-name">
                   <!-- issue #36：图标只认 sftpEntryIconKind —— 仅"可进入的目录"
                        出文件夹，other/未知一律文件图标，普通 symlink 保持链接文档。
                        issue #330：指向目录的 symlink（targetKind==="directory"）
@@ -12259,11 +12363,12 @@ function flagHintsSource(command: string): string {
                     <span v-if="showSftpPermissions && entry.permissions" class="file-name-permissions">{{ formatSftpPermissions(entry.permissions, entry.kind) }}</span>
                   </span>
                 </span>
-                <span v-if="visibleColumns.includes('modified')">{{ formatModified(entry.modifiedAt) }}</span>
-                <span v-if="visibleColumns.includes('size')">{{ entry.kind === "file" ? formatBytes(entry.size) : "--" }}</span>
-                <span v-if="visibleColumns.includes('kind')">{{ sftpEntryIsDirectoryLike(entry.kind, entry.targetKind) ? t("sftpFilter.folders") : sftpFileTypeName(entry.name) || t("sftpFilter.files") }}</span>
-                <span v-if="visibleColumns.includes('owner')" class="mono" :title="entry.owner">{{ entry.owner || "-" }}</span>
-                <span v-if="visibleColumns.includes('group')" class="mono" :title="entry.group">{{ entry.group || "-" }}</span>
+                <span v-else-if="column === 'modified'">{{ formatModified(entry.modifiedAt) }}</span>
+                <span v-else-if="column === 'size'">{{ entry.kind === "file" ? formatBytes(entry.size) : "--" }}</span>
+                <span v-else-if="column === 'kind'">{{ sftpEntryIsDirectoryLike(entry.kind, entry.targetKind) ? t("sftpFilter.folders") : sftpFileTypeName(entry.name) || t("sftpFilter.files") }}</span>
+                <span v-else-if="column === 'owner'" class="mono" :title="entry.owner">{{ entry.owner || "-" }}</span>
+                <span v-else-if="column === 'group'" class="mono" :title="entry.group">{{ entry.group || "-" }}</span>
+                </template>
               </button>
               <div v-if="virtualFileWindow.padBottom" :style="{ height: `${virtualFileWindow.padBottom}px` }" aria-hidden="true"></div>
               <div v-if="!loadingFiles && !visibleEntries.length" class="empty">{{ entries.length ? t("sftpSearch.noMatch") : t("emptyFolder") }}</div>
@@ -12510,6 +12615,21 @@ function flagHintsSource(command: string): string {
           <button @click="dismissWatchModified">{{ t("cancel") }}</button>
           <button @click="uploadWatchedFileAlways">{{ t("sftpEdit.alwaysUpload") }}</button>
           <button class="primary-button" @click="uploadWatchedFileOnce">{{ t("sftpEdit.uploadOnce") }}</button>
+        </footer>
+      </DialogContent>
+    </Dialog>
+
+    <!-- 外部编辑器保存回传的远端冲突确认：上传前 stat 发现远端在打开后
+         已变化/消失时弹此窗；确认才覆盖，取消则保留服务器原文件。 -->
+    <Dialog :open="watchConflictPrompt != null" @update:open="(open) => { if (!open) resolveWatchConflictCancel(); }">
+      <DialogContent class="modal small-modal" @escape-key-down.prevent>
+        <header><DialogTitle>{{ t("sftpEdit.conflictTitle") }}</DialogTitle><button :title="t('close')" :aria-label="t('close')" class="icon-button" @click="resolveWatchConflictCancel"><X /></button></header>
+        <p v-if="watchConflictPrompt?.kind === 'missing'" class="sftp-dialog-hint">{{ t("sftpEdit.conflictGoneMessage", { name: watchConflictPrompt?.name || "" }) }}</p>
+        <p v-else class="sftp-dialog-hint">{{ t("sftpEdit.conflictMessage", { name: watchConflictPrompt?.name || "" }) }}</p>
+        <p class="muted">{{ t("sftpEdit.conflictDetail", { base: watchConflictPrompt?.baseText || "", current: watchConflictPrompt?.kind === "missing" ? t("sftpEdit.conflictMissing") : (watchConflictPrompt?.currentText || "") }) }}</p>
+        <footer>
+          <button @click="resolveWatchConflictCancel">{{ t("cancel") }}</button>
+          <button class="primary-button" @click="resolveWatchConflictOverwrite">{{ t("sftpEdit.conflictOverwrite") }}</button>
         </footer>
       </DialogContent>
     </Dialog>
@@ -13436,6 +13556,45 @@ function flagHintsSource(command: string): string {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 列间分隔线：表头/数据行在每列右缘画细线，拖拽调宽时列边界清晰可见。 */
+.file-header .col-check,
+.file-header .col-wrap {
+  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--border) 85%, transparent);
+}
+.file-row > span:not(:last-child) {
+  box-shadow: inset -1px 0 0 color-mix(in srgb, var(--border) 50%, transparent);
+}
+.file-header .col-wrap {
+  cursor: grab;
+  transition: background-color .12s ease, color .12s ease, box-shadow .12s ease, transform .12s ease;
+}
+.file-header .col-wrap.dragging {
+  opacity: .75;
+  cursor: grabbing;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent);
+  border-radius: 4px;
+  transform: translateY(-1px);
+}
+.file-header .col-wrap.drop-before,
+.file-header .col-wrap.drop-after {
+  background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+.col-drop-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--primary);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--primary) 75%, transparent);
+  pointer-events: none;
+  z-index: 6;
+}
+:global(body.reordering-col) { cursor: grabbing !important; user-select: none; }
+:global(body.reordering-col *) { cursor: grabbing !important; }
 .col-resizer {
   position: absolute;
   right: -3px;

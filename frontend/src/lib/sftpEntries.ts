@@ -62,10 +62,53 @@ export function sftpEntryIconKind(
 /** 可选显示列；属主与属组默认收起，权限并入名称列第二行。 */
 export type SftpColumn = "size" | "modified" | "kind" | "permissions" | "owner" | "group";
 
-const KNOWN_COLUMNS: readonly SftpColumn[] = ["modified", "size", "kind", "owner", "group"];
+/** 可选显示列的默认顺序（名称列始终是可拖拽列之一，但不属于 SftpColumn）。 */
+export const SFTP_OPTIONAL_COLUMN_ORDER = ["modified", "size", "kind", "owner", "group"] as const;
+const KNOWN_COLUMNS: readonly SftpColumn[] = SFTP_OPTIONAL_COLUMN_ORDER;
+
+/** 可选显示列的联合类型（不含权限列，权限并入名称列第二行）。 */
+export type SftpOptionalColumn = (typeof SFTP_OPTIONAL_COLUMN_ORDER)[number];
+
+/** 列表列顺序条目：名称列 + 可选显示列。隐藏列仍保留在顺序数组里，
+ * 重新显示时回到原来的相对位置。 */
+export type SftpListColumn = "name" | SftpOptionalColumn;
 
 /** 默认采用名称 / 修改时间 / 大小 / 类型，给文件名保留主要空间。 */
 export const DEFAULT_VISIBLE_COLUMNS: SftpColumn[] = ["modified", "size", "kind"];
+
+/** 默认列顺序：名称 / 修改时间 / 大小 / 类型 / 属主 / 属组。 */
+export const DEFAULT_LIST_COLUMN_ORDER: SftpListColumn[] = ["name", ...SFTP_OPTIONAL_COLUMN_ORDER];
+
+/** 列顺序容错：只收已知列名并去重，缺失的列按默认顺序追加到尾部；
+ * 旧持久化记录没有该字段、或字段损坏时都能得到完整顺序。 */
+export function sanitizeSftpColumnOrder(value: unknown): SftpListColumn[] {
+  const defaults = DEFAULT_LIST_COLUMN_ORDER;
+  if (!Array.isArray(value)) return [...defaults];
+  const result: SftpListColumn[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && (defaults as readonly string[]).includes(item) && !result.includes(item as SftpListColumn)) {
+      result.push(item as SftpListColumn);
+    }
+  }
+  for (const column of defaults) {
+    if (!result.includes(column)) result.push(column);
+  }
+  return result;
+}
+
+/** 把 source 列移到 target 列的前/后，返回新数组（不改原数组）。 */
+export function reorderSftpColumn<T extends string>(
+  order: readonly T[],
+  source: T,
+  target: T,
+  position: "before" | "after",
+): T[] {
+  if (source === target || !order.includes(source) || !order.includes(target)) return [...order];
+  const next = order.filter((column) => column !== source);
+  const targetIndex = next.indexOf(target);
+  next.splice(position === "after" ? targetIndex + 1 : targetIndex, 0, source);
+  return next;
+}
 
 /** 各列默认宽度（px）；name 列自动伸缩不占固定值。 */
 export const DEFAULT_COLUMN_WIDTHS: Record<SftpColumn, number> = {

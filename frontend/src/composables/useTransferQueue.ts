@@ -12,6 +12,14 @@ import { createTransferCompletionWatch } from "../lib/transferCompletionWatch";
 import { createUploadAckWait } from "../lib/transferAckWait";
 import { Download } from "@lucide/vue";
 
+/** 下载分块等待器（一个任务可同时挂 ≤2 个：流水线预发的下一块 + 本块）。 */
+export interface DownloadChunkWaiter {
+  offset: number;
+  resolve: (bytes: Uint8Array) => void;
+  reject: (error: Error) => void;
+  timer: number;
+}
+
 /** 传输队列核心（上传/下载统一账本）：任务记录（终态清收 ring）、进度事件
  * 归并与速度采样、暂停/取消语义、断点恢复对账、面板数据源与展示助手、
  * 传输偏好（并发/重复策略/限速，权威态在内存 + sidecar preferences 同步）。
@@ -90,7 +98,9 @@ const completionWatch = createTransferCompletionWatch({
   statusLabel: (status) => t(`transferStatus.${status}`),
   pollStatus: (taskId) => pollTransferStatus(taskId),
 });
-const downloadChunkWaiters = new Map<string, { offset: number; resolve: (bytes: Uint8Array) => void; reject: (error: Error) => void; timer: number }>();
+// 分片等待器按任务存**数组**：自定义流水线会同时预发下一块，同一任务可能有
+// 两个在途等待器，按帧头 offset 精确配对（自定义构建保留的差异）。
+const downloadChunkWaiters = new Map<string, DownloadChunkWaiter[]>();
 const transferSamples = new Map<string, TransferSpeedSample>();
 // Download task ids the user cancelled from the transfer panel; lets the download
 // loop distinguish a user cancel (notice) from a real failure (error banner).
@@ -512,9 +522,11 @@ function abandonTransferWaiters(message: string) {
     window.clearTimeout(waiter.timer);
     waiter.reject(new Error(message));
   }
-  for (const waiter of downloadChunkWaiters.values()) {
-    window.clearTimeout(waiter.timer);
-    waiter.reject(new Error(message));
+  for (const waiters of downloadChunkWaiters.values()) {
+    for (const waiter of waiters) {
+      window.clearTimeout(waiter.timer);
+      waiter.reject(new Error(message));
+    }
   }
   for (const waiter of completionWatch.waiters.values()) {
     window.clearTimeout(waiter.watchdog);
@@ -525,14 +537,13 @@ function abandonTransferWaiters(message: string) {
 async function cancelTransfer(task: TransferTask) {
   releasePause(task.taskId);
   if (task.direction === "download") {
-    // Reject the pending chunk waiter so the download loop exits immediately
+    // Reject the pending chunk waiters so the download loop exits immediately
     // instead of waiting for its 30s timeout; the backend cancel follows below.
-    const waiter = downloadChunkWaiters.get(task.taskId);
-    if (waiter) {
+    for (const waiter of downloadChunkWaiters.get(task.taskId) ?? []) {
       window.clearTimeout(waiter.timer);
-      downloadChunkWaiters.delete(task.taskId);
       waiter.reject(new Error(t("transferStatus.cancelled")));
     }
+    downloadChunkWaiters.delete(task.taskId);
     // 自主下载没有分块等待器，等的是终态事件：按取消结算它。
     completionWatch.settle(task.taskId, "cancelled");
     cancelledTransferTasks.add(task.taskId);

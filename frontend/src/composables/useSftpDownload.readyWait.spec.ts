@@ -6,14 +6,8 @@
 import { ref } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TransferTask } from "../lib/transferQueue";
+import type { DownloadChunkWaiter } from "./useTransferQueue";
 import { useSftpDownload } from "./useSftpDownload";
-
-type ChunkWaiter = {
-  offset: number;
-  resolve: (bytes: Uint8Array) => void;
-  reject: (error: Error) => void;
-  timer: number;
-};
 
 function mountDownload(status: () => Promise<unknown>, tasks: Record<string, Partial<TransferTask>> = {}) {
   const invoke = vi.fn((method: string) =>
@@ -30,7 +24,7 @@ function mountDownload(status: () => Promise<unknown>, tasks: Record<string, Par
     localCanSave: ref(true),
     transferTasks: tasks as Record<string, TransferTask>,
     cancelledTransferTasks: new Set(),
-    downloadChunkWaiters: new Map<string, ChunkWaiter>(),
+    downloadChunkWaiters: new Map<string, DownloadChunkWaiter[]>(),
     waitWhilePaused: () => undefined,
     waitForTransferCompletion: async () => undefined,
     loadDownloadDir: () => "",

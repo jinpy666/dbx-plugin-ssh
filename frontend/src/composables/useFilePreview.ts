@@ -28,13 +28,17 @@ export function useFilePreview(options: {
   sudoMode: Ref<boolean>;
   canWrite: Ref<boolean>;
   // 双击文件行为偏好（设置·传输「文件浏览」）：preview=预览（默认），
-  // edit=可编辑文本直接进编辑态；不可编辑时静默回落预览。
-  doubleClickAction: Ref<"preview" | "edit">;
+  // edit=可编辑文本直接进编辑态；external=直接交给本机外部编辑器。
+  // 后两者不可用时静默回落预览。
+  doubleClickAction: Ref<"preview" | "edit" | "external">;
+  // 双击动作=external 时调用：返回 true 表示已接管（下载副本 + 监听 + 本机打开），
+  // 返回 false（无本机下载目录/只读连接）时静默回落预览。
+  openExternal?: (entry: PreviewEntry) => boolean;
   loadDirectory: (path?: string) => Promise<void>;
   downloadEntry: (entry: PreviewEntry, forceSudo?: boolean) => Promise<void>;
   pathFromUri: (uri: string) => string;
 }) {
-  const { t, showNotice, showError, session, sudoMode, canWrite, doubleClickAction, loadDirectory, downloadEntry, pathFromUri } = options;
+  const { t, showNotice, showError, session, sudoMode, canWrite, doubleClickAction, openExternal, loadDirectory, downloadEntry, pathFromUri } = options;
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = { png: "png", jpg: "jpeg", jpeg: "jpeg", gif: "gif", webp: "webp", svg: "svg+xml", bmp: "bmp", ico: "x-icon" };
 // 已知二进制扩展名在双击时直接提示不打开；无后缀/改名文件由打开前的内容嗅探兜底。
@@ -85,6 +89,9 @@ async function openEntry(entry: PreviewEntry) {
     return;
   }
   if (entry.kind !== "file") return;
+  // 双击=外部编辑器：整条「下载副本 → 监听 → 本机打开」链路交给上层；
+  // 上层返回 false（本机能力缺失/只读连接）时继续走既有预览链路。
+  if (doubleClickAction.value === "external" && openExternal?.(entry)) return;
   // 多格式车道：图片（>20MiB 走分块预览而非旧 data URI 链）、Office/PDF/
   // 媒体/表格等 CodeMirror 无法渲染的格式分流到新 PreviewPane。
   const resolution = resolvePreview(entry.name);

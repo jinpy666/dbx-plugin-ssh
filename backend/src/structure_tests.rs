@@ -46,7 +46,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +4：持久 shell 的 key 公布行常与启动标记同块到达——run_to_completion 的
     // 标记早退把同块里标记之后的字节交还调用方（exec/sudo_shell.rs 读 key，
     // key 不再经进程参数传递）。
-    ("exec.rs", 5068),
+    // +36：custom 的 SFTP sudo 0700 修复配套（test -x 探测/暂存）与超时尾输出；合并后实测 5104。
+    ("exec.rs", 5104),
     // 纯搬移的结果，总量未增、只是换了位置：
     //   B1：内联测试 → ssh/tests.rs（4,470）
     //   B2a：SFTP/monitor 助手 → ssh/{sftp_session,sftp_ops,sftp_helpers,monitor}.rs
@@ -62,8 +63,8 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     // +15：#108 disable_auto_input 连接字段（结构体/默认/解析/清单对账表）；
     // 解析用例放在 ssh/hook_gate.rs，不再撑大本文件。
     // +51：allow_read_only_sudo 字段/解析/清单对账/默认关闭用例。
-    // +13：#363 serial_baud_custom 字段清单对账 + serial 免 TCP host/port 强校验。
-    ("model.rs", 3647),
+    // +13：#363 serial_baud_custom 字段清单对账 + serial 免 TCP host/port 强校验；合并 custom 后实测 3650。
+    ("model.rs", 3650),
     // V2 监控面板：sftp/relay/* 与 ssh/multi-exec 的路由/参数校验/命令门
     // 已尽量下沉到 ssh/host_transfer.rs 与 multi_exec.rs，主分派表仅增两条臂。
     // +1：ssh/multi-exec 路由传入 emitter（逐目标进度事件）。
@@ -86,11 +87,14 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("task_provider.rs", 2724),
     ("triggers.rs", 2229),
     ("serial_xmodem.rs", 2172),
+    // +21：#374 sftp_name_encoding 白名单扩 gbk/gb18030 的用例分支。
+    // metrics.rs 合并 custom 后实测 1757（内存卡与 ps aux 兜底等）。
+    // +183：PR #380 进程采集解析函数与 6 组单测（aux/meta/displayName/topMemory）。
+    ("metrics.rs", 1940),
     // +5：#374 车道门 is_wire() 泛化 + encode_display/write_path_bytes
     // 编码参数线程（unique_name_raw_path/raw_push_upload_file 签名）。
     ("sftp_ext.rs", 1895),
     ("telnet_session.rs", 1839),
-    // +21：#374 sftp_name_encoding 白名单扩 gbk/gb18030 的用例分支。
     ("preferences.rs", 1672),
     ("sftp_raw.rs", 1635),
     ("serial_session.rs", 1574),
@@ -100,7 +104,6 @@ const LINE_ALLOWLIST: &[(&str, usize)] = &[
     ("monitor.rs", 1529),
     ("mcp_safety.rs", 1509),
     ("vnc_session.rs", 1508),
-    ("metrics.rs", 1476),
     ("file_watch.rs", 1344),
     // +8：channel ledger 接线（local/SOCKS5 direct-tcpip 通道打开/关闭/超时拒绝；
     // 打开失败已由 guarded helper 记录，不重复记）。

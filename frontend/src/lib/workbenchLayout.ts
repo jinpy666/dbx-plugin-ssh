@@ -82,6 +82,8 @@ export interface WorkbenchLayoutPrefs {
   splitRatio?: number;
   sftpPaneOpen?: boolean;
   visibleColumns?: string[];
+  /** SFTP 列顺序（名称列 + 可选列，含隐藏列）；缺省用默认顺序。 */
+  sftpColumnOrder?: string[];
   sftpColumnWidths?: Record<string, number>;
   sftpNameWidth?: number;
   showHidden?: boolean;
@@ -103,6 +105,7 @@ export function sanitizeWorkbenchLayoutPrefs(raw: unknown): WorkbenchLayoutPrefs
   if (typeof source.splitRatio === "number" && Number.isFinite(source.splitRatio) && source.splitRatio >= 35 && source.splitRatio <= 80) prefs.splitRatio = source.splitRatio;
   if (typeof source.sftpPaneOpen === "boolean") prefs.sftpPaneOpen = source.sftpPaneOpen;
   if (Array.isArray(source.visibleColumns) && source.visibleColumns.every((column): column is string => typeof column === "string")) prefs.visibleColumns = source.visibleColumns;
+  if (Array.isArray(source.sftpColumnOrder) && source.sftpColumnOrder.every((column): column is string => typeof column === "string")) prefs.sftpColumnOrder = source.sftpColumnOrder;
   if (source.sftpColumnWidths && typeof source.sftpColumnWidths === "object" && !Array.isArray(source.sftpColumnWidths)) {
     const widths: Record<string, number> = {};
     for (const [column, value] of Object.entries(source.sftpColumnWidths as Record<string, unknown>)) {

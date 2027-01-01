@@ -18,8 +18,10 @@
 //! - mktemp 之后立刻 `chown <登录用户 uid>` + `chmod 600`：SFTP 会话以登录用户
 //!   打开临时件，root 属主 + 0600 反而读不了；chown 后 0600 仍然只有该用户可读，
 //!   不会出现「root 临时件全局可读」的窗口。
-//! - 源目录必须对登录用户可穿越（否则 SFTP 读不到临时件）——`/root` 这类 0700
-//!   目录会在 start 阶段被 SFTP 探测明确报错。
+//! - 源目录必须对登录用户可穿越（否则 SFTP 读不到临时件）。遇到 `/root`、别人的
+//!   0700 家目录这类进不去的目录，暂存改放 [`STAGE_FALLBACK_DIRS`] 里第一个可穿越
+//!   的落地目录（先 `/var/tmp`，避开 tmpfs 省内存），下载管线不变；一个都进不去时
+//!   仍按原路径暂存，由 start 阶段的 SFTP 探测给出明确错误。
 //! - finally 语义：完成 / 失败 / 取消 / 会话关闭四条路径都 best-effort
 //!   `rm -f` 临时件；清理失败只落 stderr 与结果 `warning` 字段，不吞掉原结果。
 //! - 路径校验复用 sudo 族先例（`normalize_remote_path` + `shell_quote`），
@@ -34,6 +36,11 @@ use crate::sudo_fs::{shell_quote, sudo_exec};
 /// Remote staging file name prefix; cleanup refuses any path whose final
 /// component does not start with it.
 pub(crate) const TMP_PREFIX: &str = ".dbx-sudo-dl-";
+
+/// Directories every login user can traverse, tried in order when the source
+/// directory itself is not. `/var/tmp` comes first: it is disk backed, unlike
+/// the tmpfs `/tmp` on many hosts, which matters for a full-size staging copy.
+pub(crate) const STAGE_FALLBACK_DIRS: &[&str] = &["/var/tmp", "/tmp"];
 
 /// Per-command timeouts (exec clamps to 5..300); the copy itself is one
 /// blocking `cat` and takes the largest slice available.
@@ -57,6 +64,57 @@ fn parent_dir(path: &str) -> Option<&str> {
     match trimmed.rsplit_once('/') {
         Some((parent, _)) => Some(if parent.is_empty() { "/" } else { parent }),
         None => None,
+    }
+}
+
+/// Source file's directory in normalized form; the caller uses it to probe
+/// whether the login user can traverse it before deciding where to stage.
+pub(crate) fn source_directory(path: &str) -> Result<String, String> {
+    let source = normalize_remote_path(path)?;
+    parent_dir(&source)
+        .map(str::to_string)
+        .ok_or_else(|| "Refusing to download the filesystem root".to_string())
+}
+
+/// Where the staging temp file has to live for this download.
+///
+/// `None` = next to the source (same filesystem, same space budget as before).
+/// `Some(dir)` = the login user cannot enter the source directory, so staging
+/// moves to the first scratch directory it can enter.
+///
+/// The probe is `test -x` run as the login user, not an SFTP `stat`: stat on
+/// `/home/other` succeeds through the `755` parent even when the account has no
+/// execute bit on `other` itself, which would wrongly report "traversable" and
+/// produce a temp file the SFTP lane can never open.
+pub(crate) async fn pick_stage_dir(
+    runtime: &SshRuntime,
+    session_id: &str,
+    path: &str,
+) -> Option<String> {
+    let parent = source_directory(path).ok()?;
+    if login_user_can_traverse(runtime, session_id, &parent).await {
+        return None;
+    }
+    for candidate in STAGE_FALLBACK_DIRS {
+        if login_user_can_traverse(runtime, session_id, candidate).await {
+            return Some((*candidate).to_string());
+        }
+    }
+    // Nothing traversable: keep the source directory so the staged-start probe
+    // still reports its explicit "not traversable" error.
+    None
+}
+
+/// Kernel-level execute check for one directory, evaluated with the login
+/// user's own credentials (the same check `open()` will do later).
+async fn login_user_can_traverse(runtime: &SshRuntime, session_id: &str, dir: &str) -> bool {
+    let command = format!("test -x {}", shell_quote(dir));
+    match runtime
+        .exec(session_id, None, &command, false, Some(TIMEOUT_QUICK_SECS))
+        .await
+    {
+        Ok(output) => output.get("exitCode").and_then(Value::as_i64) == Some(0),
+        Err(_) => false,
     }
 }
 
@@ -128,13 +186,22 @@ fn parse_id_uid(output: &str) -> Option<u32> {
     output.trim().parse().ok()
 }
 
-/// Stages `path` into a same-directory sudo temp file and returns the
-/// metadata the download registry needs. Any failure after `mktemp` cleans
-/// the temp file up before the error propagates.
+/// Stages `path` into a sudo-owned temp file and returns the metadata the
+/// download registry needs. Any failure after `mktemp` cleans the temp file up
+/// before the error propagates.
+///
+/// `stage_dir` overrides where the temp file lives. Default (`None`) is the
+/// source directory — same filesystem, same space semantics as the source.
+/// When the login user cannot traverse that directory at all (another
+/// account's 0700 home, `/root`), the caller passes a traversable scratch
+/// directory instead: the SFTP session that reads the temp file back runs as
+/// the login user, so a temp file inside a directory it cannot enter is
+/// unreadable no matter who owns the file.
 pub(crate) async fn stage_source(
     runtime: &SshRuntime,
     session_id: &str,
     path: &str,
+    stage_dir: Option<&str>,
 ) -> Result<StagedSource, String> {
     let source = normalize_remote_path(path)?;
     // sudo 族先例：sudo stat 拿 size/kind，顺带把“路径不存在/不可读”挡在
@@ -150,9 +217,13 @@ pub(crate) async fn stage_source(
         ));
     }
     let size = stat.get("size").and_then(Value::as_u64).unwrap_or(0);
-    let Some(directory) = parent_dir(&source) else {
-        return Err("Refusing to download the filesystem root".to_string());
+    let directory = match stage_dir {
+        Some(dir) => dir.trim_end_matches('/').to_string(),
+        None => parent_dir(&source)
+            .ok_or("Refusing to download the filesystem root")?
+            .to_string(),
     };
+    let directory = directory.as_str();
 
     // 登录用户 uid（plain exec）：临时件要 chown 给 SFTP 会话的属主。
     let uid_output = runtime
@@ -244,6 +315,29 @@ pub(crate) async fn discard_tmp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_directory_is_the_probe_target_for_staging() {
+        // 调用方用这个目录判断「登录用户能不能进」再决定暂存放哪。
+        assert_eq!(
+            source_directory("/home/other/notes.txt").unwrap(),
+            "/home/other"
+        );
+        assert_eq!(source_directory("/shadow").unwrap(), "/");
+        assert!(source_directory("/").is_err());
+        // 回退目录固定为可穿越的落地目录，/var/tmp 在 /tmp 之前（避开 tmpfs）。
+        assert_eq!(STAGE_FALLBACK_DIRS, &["/var/tmp", "/tmp"]);
+    }
+
+    #[test]
+    fn fallback_stage_dir_moves_mktemp_out_of_the_source_directory() {
+        // 源目录进不去时 mktemp 必须落在回退目录里，前缀校验跟着换目录。
+        let command = build_mktemp_command("/var/tmp");
+        assert!(command.contains("'/var/tmp'") || command.contains("/var/tmp"));
+        assert!(parse_mktemp_output("/var/tmp/.dbx-sudo-dl-abcd1234\n", "/var/tmp").is_ok());
+        // 仍落在源目录 = 探测会挡住的那种情况，前缀校验不认。
+        assert!(parse_mktemp_output("/home/other/.dbx-sudo-dl-abcd1234\n", "/var/tmp").is_err());
+    }
 
     #[test]
     fn extracts_parent_dir_and_file_name() {

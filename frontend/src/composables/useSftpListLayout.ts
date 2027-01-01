@@ -1,13 +1,14 @@
-import type { SftpEntryKind, SftpEntryTargetKind, SftpColumn } from "../lib/sftpEntries";
-import { COLUMN_MIN_WIDTHS, COLUMN_WIDTH_MAX, NAME_COLUMN_MAX, NAME_COLUMN_MIN, sftpEntryIsDirectoryLike } from "../lib/sftpEntries";
+import type { SftpEntryKind, SftpEntryTargetKind, SftpColumn, SftpListColumn } from "../lib/sftpEntries";
+import { COLUMN_MIN_WIDTHS, COLUMN_WIDTH_MAX, NAME_COLUMN_MAX, NAME_COLUMN_MIN, SFTP_OPTIONAL_COLUMN_ORDER, reorderSftpColumn, sftpEntryIsDirectoryLike } from "../lib/sftpEntries";
 import type { SftpTypeFilter } from "../lib/sftpFileFilters";
 
 type SftpSortColumn = "name" | "size" | "modified";
-import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { filterSftpEntries } from "../lib/sftpFileFilters";
 import { computeWindow } from "../lib/virtualWindow";
-import { sftpCheckTrack, sftpColumnTrack, sftpGridMinWidth, sftpNameTrack } from "../lib/sftpGrid";
+import { sftpCheckTrack, sftpColumnTrack, sftpGridMinWidthForOrder, sftpNameTrack } from "../lib/sftpGrid";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "@lucide/vue";
+import { createSftpScrollMemory } from "../lib/sftpScrollMemory";
 
 /** 复用 Collator 实例（issue #365）：`localeCompare` 每次带 options 会重新构造
  *  collator，50,000 条排序从 ~1.7s 降至 ~140ms。 */
@@ -23,6 +24,8 @@ export function useSftpListLayout(options: {
   entries: Ref<ListingEntry[]>;
   sort: Ref<{ column: SftpSortColumn; direction: "asc" | "desc" }>;
   visibleColumns: Ref<SftpColumn[]>;
+  /** 列顺序（名称列 + 可选列；含隐藏列，供拖拽排序与恢复）。 */
+  columnOrder: Ref<SftpListColumn[]>;
   sftpColumnWidths: Record<SftpColumn, number>;
   sftpNameWidth: Ref<number | null>;
   sftpSearch: Ref<string>;
@@ -30,13 +33,30 @@ export function useSftpListLayout(options: {
   sftpShowHidden: Ref<boolean>;
   session: Ref<{ sessionId?: string } | undefined>;
   sudoMode: Ref<boolean>;
+  /** 每目录滚动位置记忆的命名空间（通常为连接 id，缺省回退 sessionId）。 */
+  scrollNamespace?: () => string;
+  /** 当前目录（目录切换时保存旧目录滚动位置并恢复新目录的）。 */
+  currentPath: Ref<string>;
   /** 单行总高（px，含分隔线）：与 .file-row 的 CSS 档位保持同源（44/32/28）。 */
   rowHeight: Ref<number>;
   loadDirectory: (path?: string) => Promise<void>;
   persistState: () => void;
 }) {
   let sftpResizing: { column: SftpColumn | "name"; startX: number; startWidth: number } | null = null;
-  const { entries, sort, visibleColumns, sftpColumnWidths, sftpNameWidth, sftpSearch, sftpTypeFilter, sftpShowHidden, session, sudoMode, rowHeight, loadDirectory, persistState } = options;
+  /** 拖列宽/拖列顺序结束后抑制浏览器补发的表头 click（避免误触发排序）。 */
+  let suppressColumnSortClick = false;
+  const { entries, sort, visibleColumns, columnOrder, sftpColumnWidths, sftpNameWidth, sftpSearch, sftpTypeFilter, sftpShowHidden, session, sudoMode, scrollNamespace, currentPath, rowHeight, loadDirectory, persistState } = options;
+
+/** 当前可见列按用户拖拽后的顺序排列（名称列始终在，隐藏列不出现在轨道里）。 */
+const orderedVisibleColumns = computed<SftpListColumn[]>(() => {
+  const visible = new Set<SftpColumn>(visibleColumns.value);
+  const ordered = columnOrder.value.filter((column) => column === "name" || visible.has(column));
+  if (!ordered.includes("name")) ordered.unshift("name");
+  for (const column of SFTP_OPTIONAL_COLUMN_ORDER) {
+    if (visible.has(column) && !ordered.includes(column)) ordered.push(column);
+  }
+  return ordered;
+});
 
 const sortedEntries = computed(() => {
   const direction = sort.value.direction === "asc" ? 1 : -1;
@@ -54,17 +74,21 @@ const sortedEntries = computed(() => {
   });
 });
 const sftpGridStyle = computed(() => {
-  // 全部列按比例分配剩余空间，手动拖宽只抬升对应列的最小宽度；
-  // 达到可读下限后才通过 .file-rows 横向滚动兜底。
-  const nameMin = sftpNameWidth.value ?? NAME_COLUMN_MIN;
+  // 可选列固定像素宽：拖拽某列只改本列宽度，不再用 fr 分摊导致其他列跟着变。
+  // 名称列默认弹性填满剩余空间；用户手动拖过名称列后固定像素宽，列间关系
+  // 才稳定（否则弹性名称列会把拖拽量吸收掉）。列顺序跟随用户拖拽结果。
+  const nameWidth = sftpNameWidth.value;
+  const nameMin = nameWidth ?? NAME_COLUMN_MIN;
+  const order = orderedVisibleColumns.value;
   // 复选框列（issue #360 续作）固定窄轨在最前，不参与比例分配与列宽拖拽。
-  const cols: string[] = [sftpCheckTrack(), sftpNameTrack(nameMin)];
-  const list: SftpColumn[] = ["modified", "size", "kind", "owner", "group"];
-  const columns = list.filter((column) => visibleColumns.value.includes(column));
-  for (const column of columns) cols.push(sftpColumnTrack(column, sftpColumnWidths[column]));
+  const cols: string[] = [sftpCheckTrack()];
+  for (const column of order) {
+    if (column === "name") cols.push(nameWidth === null ? sftpNameTrack(nameMin) : `${nameWidth}px`);
+    else cols.push(sftpColumnTrack(column, sftpColumnWidths[column]));
+  }
   return {
     gridTemplateColumns: cols.join(" "),
-    minWidth: `${sftpGridMinWidth(nameMin, columns, sftpColumnWidths)}px`,
+    minWidth: `${sftpGridMinWidthForOrder(order, nameMin, sftpColumnWidths)}px`,
   };
 });
 const sftpFiltersActive = computed(() => sftpSearch.value.trim() !== "" || sftpTypeFilter.value !== "all" || sftpShowHidden.value);
@@ -93,6 +117,32 @@ const windowedEntries = computed(() => visibleEntries.value.slice(virtualFileWin
 function onFileRowsScroll(event: Event) {
   fileScrollTop.value = (event.target as HTMLElement).scrollTop;
 }
+
+// —— 每目录滚动位置记忆 ——
+// 切换目录时先把旧目录的滚动位置记下，等新目录 entries 渲染完（nextTick）
+// 再恢复；同目录刷新不触发（currentPath 未变），新目录无记录则回到顶部。
+// 命名空间优先用连接 id（跨重连仍记得），缺省回退 sessionId。
+const scrollMemory = createSftpScrollMemory();
+watch(
+  [() => scrollNamespace?.() || session.value?.sessionId || "", () => currentPath.value],
+  ([scope, path], previous) => {
+    const [previousScope, previousPath] = previous;
+    if (previousScope === scope && previousPath === path) return;
+    scrollMemory.set(previousScope, previousPath, fileRowsEl.value?.scrollTop ?? fileScrollTop.value);
+    const saved = scrollMemory.get(scope, path);
+    void nextTick(() => {
+      const el = fileRowsEl.value;
+      const target = saved ?? 0;
+      if (!el) {
+        fileScrollTop.value = target;
+        return;
+      }
+      el.scrollTop = target;
+      // 回读实际值：目标超出当前列表可滚范围时浏览器会夹紧。
+      fileScrollTop.value = el.scrollTop;
+    });
+  },
+);
 
 watch(fileRowsEl, (el, previous) => {
   if (previous === el) return;
@@ -146,6 +196,9 @@ function toggleColumn(column: SftpColumn) {
 function onColResizeStart(column: SftpColumn | "name", event: PointerEvent) {
   event.preventDefault();
   event.stopPropagation();
+  // 拖列宽结束后浏览器仍可能给表头按钮补发 click：先置抑制标记，
+  // 由 toggleSort 消费（避免调宽时顺带触发排序）。
+  suppressColumnSortClick = true;
   (event.target as Element).setPointerCapture?.(event.pointerId);
   let startWidth: number;
   if (column === "name") {
@@ -179,17 +232,119 @@ function onColResizeEnd() {
   document.removeEventListener("pointermove", onColResizeMove);
   document.removeEventListener("pointerup", onColResizeEnd);
   document.removeEventListener("pointercancel", onColResizeEnd);
+  // click 若在 pointerup 后同步补发会被 toggleSort 消费；未补发时下个宏任务
+  // 恢复标记，避免影响下一次正常点击排序。
+  window.setTimeout(() => { suppressColumnSortClick = false; }, 0);
   persistState();
+}
+
+// —— 表头列拖拽排序 ——
+// 名称列与可选列都可拖动；拖动中只更新落点指示，松手时才重排列顺序并持久化。
+// 隐藏列仍保留在 columnOrder 中，重新勾选显示时回到原来的相对位置。
+// 采用 pointer 事件而非 HTML5 drag/drop：避免与 SFTP 面板的文件拖入上传
+// 处理器抢事件（拖表头时不再触发上传弹窗）。
+const columnDragSource = ref<SftpListColumn | null>(null);
+const columnDropTarget = ref<{ column: SftpListColumn; position: "before" | "after" } | null>(null);
+/** 插入指示线相对 .file-header 左缘的偏移（px）；null=当前没有合法落点。 */
+const columnDropIndicatorLeft = ref<number | null>(null);
+let columnPointerDrag: { column: SftpListColumn; startX: number; startY: number; active: boolean } | null = null;
+
+function columnDragClass(column: SftpListColumn) {
+  return {
+    dragging: columnDragSource.value === column,
+    "drop-before": columnDropTarget.value?.column === column && columnDropTarget.value.position === "before",
+    "drop-after": columnDropTarget.value?.column === column && columnDropTarget.value.position === "after",
+  };
+}
+function endColumnPointerDrag() {
+  columnPointerDrag = null;
+  columnDragSource.value = null;
+  columnDropTarget.value = null;
+  columnDropIndicatorLeft.value = null;
+  document.body.classList.remove("reordering-col");
+  document.removeEventListener("pointermove", onColPointerMove);
+  document.removeEventListener("pointerup", onColPointerUp);
+  document.removeEventListener("pointercancel", onColPointerCancel);
+}
+function resolveColumnDropTarget(clientX: number, clientY: number): { column: SftpListColumn; position: "before" | "after"; left: number } | null {
+  const source = columnPointerDrag?.column;
+  if (!source) return null;
+  const element = document.elementFromPoint(clientX, clientY)?.closest(".file-header .col-wrap") as HTMLElement | null;
+  const target = element?.dataset.column as SftpListColumn | undefined;
+  if (!element || !target || target === source) return null;
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0) return null;
+  const position = clientX < rect.left + rect.width / 2 ? "before" : "after";
+  const headerRect = element.closest(".file-header")?.getBoundingClientRect();
+  const left = headerRect ? (position === "before" ? rect.left : rect.right) - headerRect.left : 0;
+  return { column: target, position, left };
+}
+function onColPointerMove(event: PointerEvent) {
+  const drag = columnPointerDrag;
+  if (!drag) return;
+  if (!drag.active) {
+    if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+    drag.active = true;
+    columnDragSource.value = drag.column;
+    document.body.classList.add("reordering-col");
+  }
+  event.preventDefault();
+  const target = resolveColumnDropTarget(event.clientX, event.clientY);
+  columnDropTarget.value = target ? { column: target.column, position: target.position } : null;
+  columnDropIndicatorLeft.value = target?.left ?? null;
+}
+function onColPointerUp(event: PointerEvent) {
+  const drag = columnPointerDrag;
+  if (!drag) return;
+  if (!drag.active) {
+    endColumnPointerDrag();
+    return;
+  }
+  const target = resolveColumnDropTarget(event.clientX, event.clientY);
+  endColumnPointerDrag();
+  event.preventDefault();
+  event.stopPropagation();
+  // 拖拽结束后浏览器仍可能补发 click：吞掉这次排序点击（无 click 时下个宏任务恢复）。
+  suppressColumnSortClick = true;
+  window.setTimeout(() => { suppressColumnSortClick = false; }, 0);
+  if (!target || target.column === drag.column) return;
+  const next = reorderSftpColumn(columnOrder.value, drag.column, target.column, target.position);
+  if (next.join("\u0000") === columnOrder.value.join("\u0000")) return;
+  columnOrder.value = next;
+  persistState();
+}
+function onColPointerCancel() {
+  const drag = columnPointerDrag;
+  if (!drag) return;
+  if (drag.active) {
+    suppressColumnSortClick = true;
+    window.setTimeout(() => { suppressColumnSortClick = false; }, 0);
+  }
+  endColumnPointerDrag();
+}
+function onColPointerDown(column: SftpListColumn, event: PointerEvent) {
+  if (event.button !== 0 || sftpResizing) return;
+  if ((event.target as Element | null)?.closest(".col-resizer")) return;
+  if (columnPointerDrag) endColumnPointerDrag();
+  columnPointerDrag = { column, startX: event.clientX, startY: event.clientY, active: false };
+  document.addEventListener("pointermove", onColPointerMove);
+  document.addEventListener("pointerup", onColPointerUp);
+  document.addEventListener("pointercancel", onColPointerCancel);
 }
 
 onBeforeUnmount(() => {
   // 拖拽中卸载：document 级监听不随组件作用域回收，必须显式摘除。
   onColResizeEnd();
+  endColumnPointerDrag();
   fileRowsResizeObserver?.disconnect();
   fileRowsResizeObserver = undefined;
 });
 
 function toggleSort(column: SftpSortColumn) {
+  if (suppressColumnSortClick) {
+    suppressColumnSortClick = false;
+    return;
+  }
   sort.value = sort.value.column === column ? { column, direction: sort.value.direction === "asc" ? "desc" : "asc" } : { column, direction: "asc" };
   // 排序进全局布局偏好（issue #178）：与列宽/面板开合同一防抖写穿通道。
   persistState();
@@ -210,9 +365,13 @@ function sortIcon(column: SftpSortColumn) {
     onFileRowsScroll,
     sftpSearchDraft,
     clearSftpSearch,
+    orderedVisibleColumns,
     sftpGridStyle,
     sftpFiltersActive,
     toggleColumn,
+    columnDropIndicatorLeft,
+    columnDragClass,
+    onColPointerDown,
     onColResizeStart,
     onColResizeMove,
     onColResizeEnd,

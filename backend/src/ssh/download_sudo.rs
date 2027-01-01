@@ -77,7 +77,12 @@ impl SshRuntime {
                 self.transfer_depth_limit()
             ));
         }
-        let staged = sudo_download::stage_source(self, session_id, path).await?;
+        // 同目录暂存要求登录用户能穿越源目录：别人的 0700 家目录进不去时，
+        // root 拷出来的临时件也照样读不到（SFTP 以登录用户开文件）。用
+        // `test -x` 按登录用户真实凭据探一次，进不去就换可穿越的暂存目录。
+        let stage_dir = sudo_download::pick_stage_dir(self, session_id, path).await;
+        let staged =
+            sudo_download::stage_source(self, session_id, path, stage_dir.as_deref()).await?;
         let outcome = self
             .start_sudo_download_staged(
                 session_id,

@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const TERMINAL_REPLAY_LIMIT: usize = 2 * 1024 * 1024;
+/// 传输分块。256 KiB 时实测每块固定开销约 13 ms（`next` RPC + 二进制帧过桥 +
+/// 本地写），与字节数无关——服务端预取把读做快之后，这个固定开销就是吞吐
+/// 天花板（≈20 MB/s）。放大到 1 MiB 把往返次数降到 1/4，稳态再受带宽约束。
 pub const TRANSFER_CHUNK_SIZE: usize = 1024 * 1024;
 pub const MAX_TRANSFER_SIZE: u64 = 16 * 1024 * 1024 * 1024;
 /// Upper bound for the free-text connection remark surfaced on the workbench.

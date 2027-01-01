@@ -4,6 +4,21 @@
 
 This file records user-facing changes for Terminal. Unless noted otherwise, version dates follow the corresponding GitHub Release.
 
+## [Unreleased]
+
+- **外部编辑器双击与冲突保护**：双击 SFTP 文件可按扩展名映射/默认编辑器/系统程序用外部编辑器打开（下载副本 → 本机打开 → 保存回传）；打开时提示并记录远端大小/修改时间基线，回传前先探测远端状态——被他人改动或已消失时弹确认框（覆盖/取消），网络/RPC 异常不误报「已消失」，上传成功后刷新基线。文案七语齐全。
+  **External-editor double-click with conflict protection.** Double-clicking an SFTP file opens it in an external editor (extension mapping / default editor / system program: download copy, open locally, upload back on save); opening shows a notice and records a remote size/mtime baseline, and before uploading back the plugin probes the remote state — a remote change or disappearance prompts for overwrite/cancel, transient RPC errors are not misreported as "missing", and the baseline refreshes after upload. All seven locales included.
+- **SFTP sudo 下载 0700 暂存回退**：源目录对登录用户不可穿越（`/root`、他人 0700 家目录）时按 `test -x` 探测，暂存改放 `/var/tmp`（再退回 `/tmp`），下载管线不变。
+  **SFTP sudo download fallback staging for untraversable 0700 directories.** When the login user cannot traverse the source directory (`/root`, another account's 0700 home), a `test -x` probe moves the staging temp file to `/var/tmp` (then `/tmp`) while keeping the download pipeline unchanged.
+- **SFTP 列表体验**：记住每个连接/目录的滚动位置（LRU 200 条）；表头任意列（含名称列）可拖拽重排并持久化，隐藏列保留原相对位置，拖拽时源列高亮 + 列间插入指示线；列宽拖拽改为固定像素轨道（拖某列不再连带改变其他列、不再触发排序）并补列间分隔线。
+  **SFTP list experience.** Per-connection/per-directory scroll positions are remembered (LRU 200); any header column (including Name) can be drag-reordered and persisted, hidden columns keep their relative position, and dragging highlights the source column plus an insertion indicator between columns; column resizing uses fixed pixel tracks (dragging one column no longer shifts the others or triggers sorting) with visible column separators.
+- **服务器指标进程采集增强**：`ps` 一次采集四张榜共用，`ps -eo` 不可用时 `ps aux` 兜底；按 pid 读取 `/proc/<pid>/{exe,cwd,cmdline}` 推导可辨认短名（`exe`/`cwd`/`displayName` 为可选字段），内存榜扩到前 10，概览页新增「内存使用详细」卡。
+  **Richer server-metrics process collection.** One `ps` snapshot feeds all four lists, with a `ps aux` fallback when `ps -eo` is unavailable; `/proc/<pid>/{exe,cwd,cmdline}` derive recognizable short names (optional `exe`/`cwd`/`displayName`), the memory list grows to top 10, and the overview gains a memory-detail card.
+- **SFTP 下载两段流水线**：拿到第 N 块响应后先发第 N+1 块请求再等/写第 N 块帧（请求与帧交付重叠），并支持同一任务两个在途分块等待器。
+  **Two-stage SFTP download pipeline.** After the N-th chunk response the next chunk request is issued before awaiting/writing the N-th frame (overlapping request and frame delivery), with two in-flight chunk waiters per task.
+- **SFTP 交互修复**：鼠标侧键后退/前进、点击行后补焦使 Delete/F2/Enter 生效、列表刷新同时刷新侧栏树；sudo exec 超时报错附带远端输出尾部 400 字符。
+  **SFTP interaction fixes.** Mouse back/forward side buttons, focus restore after clicking a row so Delete/F2/Enter work, sidebar tree refresh alongside the list, and sudo exec timeouts include the last 400 characters of remote output.
+
 ## [0.7.26] — 2027-01-01
 
 正式版，汇总 0.7.26-beta.1 ～ beta.5：SSH 终端与 SFTP 文件名编码（UTF-8 / GBK / GB18030，#374）· SFTP sudo 会话级持久特权 shell 与 sudo 认证探测快速失败 · 分屏补全 / 交互 / 落屏性能增强 · macOS 中文输入法加固 · 命令历史按使用频次排序与持久化历史敏感过滤收紧 · 传输阶段文案细分与编辑器语法着色扩展（RemoteX fork 吸收轮）· 端口映射僵尸修复（#373）· 本地 PowerShell→WSL 历史回填追加修复（#378）· 批量上传目标目录预填终端 cwd（#370 收尾）。

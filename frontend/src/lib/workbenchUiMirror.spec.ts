@@ -15,6 +15,7 @@ describe("workbenchUiMirror (#178)", () => {
       paneOrder: "sftp-left" as const,
       sftpPaneOpen: true,
       visibleColumns: ["modified", "size", "kind"],
+      sftpColumnOrder: ["name", "modified", "size", "kind", "owner", "group"],
       columnsV2: true,
       columnsV3: true,
       sftpColumnWidths: { size: 140 },
