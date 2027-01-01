@@ -5196,3 +5196,14 @@ badge 留待运行时状态协议明确后再发布」（`docs/HOST_PLUGIN_UI_SP
 ### 0.7.26-beta.5 发布准备（2027-01-01）
 
 版本对齐 `manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`（仅 dbx-plugin-ssh 条目）→ `0.7.26-beta.5`；CHANGELOG 新增 `[0.7.26-beta.5]` 小节（#370 修复一条）。本轮验证（详见提交记录）：`validate_manifests.py ssh --tag ssh-v0.7.26-beta.5`、`scripts/validate_repo.py`、`refresh_structure_allowlist.mjs --check`、`cargo fmt --check` / `clippy --locked --all-targets -- -D warnings` / `cargo test --locked`、前端 typecheck + vitest + build、`scripts/test.sh --skip-host` 全套。
+
+## 0.7.26-beta.1 ～ beta.5 预发与 0.7.26 正式版（2026-12-29 ～ 2027-01-01）
+
+**范围**：五个 beta 周期——0.7.26-beta.1（`ssh-v0.7.26-beta.1` = `1016b27c`，#373 SSH 会话失效后端口映射随会话清理）、0.7.26-beta.2（`ssh-v0.7.26-beta.2` = `e10a9801`，#374 SSH 终端编码与 SFTP 文件名编码 UTF-8 / GBK / GB18030，附带修 #373 清扫回归钉的 HashMap 顺序随机失败）、0.7.26-beta.3（`ssh-v0.7.26-beta.3` = `73777b45`，SFTP sudo 会话级持久特权 shell 与认证探测快速失败 · 分屏补全 / 交互 / 落屏增强 · #378 本地 PowerShell→WSL 历史回填追加修复）、0.7.26-beta.4（`ssh-v0.7.26-beta.4` = `ba216b40`，RemoteX fork 吸收轮：macOS 中文输入法加固 · 命令历史按使用频次排序 · 持久化历史敏感过滤收紧 · 传输阶段文案细分 · 编辑器语法着色扩展）、0.7.26-beta.5（`ssh-v0.7.26-beta.5` = `1d9325cd`，#370 收尾：批量上传目标目录预填终端 cwd）。各 beta 的实施与验证细节见上文对应专题小节；beta.2 / beta.3 的 darwin-arm64 因 GitHub 托管 runner 容量问题改为同 tag、同工具链本机打包（五目标 `check_candidates` 全过）。
+
+**0.7.26 转正**（2027-01-01）：沿用历史流程，插件代码与 `ssh-v0.7.26-beta.5`（`1d9325cd`）完全一致，只改版本（`manifest.json` / `backend/Cargo.toml` / `backend/Cargo.lock`）、`CHANGELOG.md` 的 `[0.7.26]` 小节（汇总五个 beta，条目逐条保留并标注来源 beta）与本文件；tag `ssh-v0.7.26`。
+
+**发布前核对**：
+- HEAD = `origin/main` = `1d9325cd` = `ssh-v0.7.26-beta.5`；beta.1 ～ beta.5 Release 构建产物齐全。
+- `validate_manifests.py ssh --tag ssh-v0.7.26` 通过。
+- 转正重跑（beta.5 基线）：`scripts/validate_repo.py`、结构白名单 `--check`、`cargo metadata --locked` 版本核对、`cargo fmt --check` / `clippy --locked --all-targets -- -D warnings` / `cargo test --locked`（1868 通过 / 0 失败 / 1 ignored）、前端 vue-tsc + vitest（365 文件 / 3756 用例）+ `pnpm run build` 全过。未重跑完整 `scripts/test.sh`（会装进真实 DBX，沿用 beta.5 全套 all green 结论）；正式版发布管线再跑一遍 validate 与五平台构建。
