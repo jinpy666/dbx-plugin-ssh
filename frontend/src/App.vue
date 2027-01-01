@@ -1924,7 +1924,6 @@ const {
   groupColumns: splitPaneGroupColumns,
   setGroupColumns: splitPaneSetGroupColumns,
   movePane: splitPaneMovePane,
-  pickOpen: splitPanePickOpen,
   pickLoading: splitPanePickLoading,
   pickRows: splitPanePickRows,
   pickSaved: splitPanePickSaved,
@@ -4378,13 +4377,14 @@ function onSplitLayoutCreate(rows: number, cols: number): void {
   scheduleFit();
 }
 
-/** 打开会话选择器：paneId=null 走「新建窗格」，否则填充/替换该窗格。 */
+/** 打开会话选择器：paneId=null 走「新建窗格」，否则填充/替换该窗格。
+ *  选择器弹层锚定在目标窗格上（SplitTerminalPane），null 目标仅防御路径。 */
 function openSplitPanePicker(paneId: string | null): void {
   splitPaneMenuOpen.value = false;
   void splitPane.openPicker(paneId);
 }
 
-/** 工具条「挂载其他会话」：新建一格空窗格作为落点后挑会话。 */
+/** 工具条/分屏栏「挂载其他会话」：新建一格空窗格作为落点后挑会话。 */
 function onSplitPanePickNew(): void {
   splitPaneMenuOpen.value = false;
   void splitPane.pickNewPane();
@@ -9856,7 +9856,7 @@ function onDocumentKeydown(event: KeyboardEvent) {
     newFileDialog.value = false;
     return;
   }
-  if (splitPanePickOpen.value) {
+  if (splitPanePickTarget.value) {
     splitPane.closePicker();
     return;
   }
@@ -11126,14 +11126,18 @@ function flagHintsSource(command: string): string {
                 @click="splitPaneSetGroupColumns(choice)"
               >{{ choice === 0 ? t("splitGroupColumnsAuto") : choice }}</button>
             </div>
-            <SplitTerminalPane
-              v-for="(entry, i) in splitPaneRecords"
-              :key="entry.id"
-              :pane="entry"
-              :split="splitPane"
-              :t="t"
-              :no-wrap="terminalBehavior.noWrap"
-              :grid="splitPaneGrid"
+            <template v-for="(entry, i) in splitPaneRecords" :key="entry.id">
+            <!-- 选择会话弹层（#372 设计落地）：钉在目标窗格上的紧凑 Popover（session-menu
+                 同款列表语义），不再铺满整个分屏区；列表内容（复制会话 / 保存连接 /
+                 存活会话）与原覆盖层一致，入口行为不变。 -->
+            <Popover :open="splitPanePickTarget === entry.id" @update:open="(open) => { if (!open) splitPane.closePicker(); }">
+              <PopoverAnchor as-child>
+                <SplitTerminalPane
+                  :pane="entry"
+                  :split="splitPane"
+                  :t="t"
+                  :no-wrap="terminalBehavior.noWrap"
+                  :grid="splitPaneGrid"
               :index="i"
               :active="splitPaneActivePaneId === entry.id"
               :maximized="splitPaneMaximizedPaneId === entry.id"
@@ -11173,8 +11177,9 @@ function flagHintsSource(command: string): string {
                   />
                 </template>
               </template>
-            </SplitTerminalPane>
-            <div v-if="splitPanePickOpen" class="split-picker">
+                </SplitTerminalPane>
+              </PopoverAnchor>
+              <PopoverContent v-if="splitPanePickTarget === entry.id" class="popover session-menu-popover split-pick-popover" align="start" :side-offset="5">
               <header class="split-picker-head">
                 <h3>{{ splitPanePickTitle }}</h3>
                 <button type="button" class="icon-button compact" :title="t('cancel')" :aria-label="t('cancel')" @click="splitPane.closePicker()"><X /></button>
@@ -11213,7 +11218,9 @@ function flagHintsSource(command: string): string {
                 </section>
                 <p v-if="!splitPanePickSaved.length && !splitPanePickRows.length" class="muted split-picker-empty">{{ t("splitPaneNoOtherSessions") }}</p>
               </template>
-            </div>
+              </PopoverContent>
+            </Popover>
+            </template>
             <!-- 工具条悬浮化（图标按钮 + tooltip 承担文案）：绝对定位钉在分屏区
                  右下角，不再作为 flex 项挤占窗格空间（此前 row 模式下带文字按钮
                  会吃掉一整列宽度并换行成高条）。平时半透明，悬停/聚焦显形。 -->
@@ -11226,7 +11233,7 @@ function flagHintsSource(command: string): string {
                    会话打开与逐个 + 完全同管线（复用已认证 transport），只是并行触发。 -->
               <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneQuickFill')" :aria-label="t('splitPaneQuickFill')" @click="splitPane.addPanes(3)"><LayoutGrid /></button>
               <button type="button" class="split-footer-button" :disabled="splitPaneRecords.length >= 3" :title="t('splitPaneAdd')" :aria-label="t('splitPaneAdd')" @click="splitPane.addPane()"><Plus /></button>
-              <button type="button" class="split-footer-button" :title="t('splitPaneMirror')" :aria-label="t('splitPaneMirror')" @click="splitPane.openPicker()"><TerminalIcon /></button>
+              <button type="button" class="split-footer-button" :title="t('splitPaneMirror')" :aria-label="t('splitPaneMirror')" @click="onSplitPanePickNew"><TerminalIcon /></button>
               <SplitQuickMenu :commands="quickCommands" :split="splitPane" :t="t" />
               <SplitTemplateMenu :split="splitPane" :tile-cols="splitTileCols" :set-tile-cols="onSplitTemplateTileCols" :main-connection-id="connectionId" :main-session-id="session?.sessionId" :main-connected="connected" :t="t" :notify="showNotice" @applied="scheduleFit" />
             </div>
